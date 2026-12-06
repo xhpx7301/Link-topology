@@ -2564,6 +2564,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
 
+        if path == "/api/topology/chain/reorder":
+            if not self._require_auth():
+                return
+            body = self._read_json()
+            ids = body.get("ids") if isinstance(body, dict) else None
+            if not isinstance(ids, list) or any(not isinstance(cid, str) for cid in ids):
+                self._send_json(400, {"ok": False, "error": "分组顺序格式无效"})
+                return
+            with TOPO_LOCK:
+                current = TOPOLOGY_STATE["chains"]
+                by_id = {chain["id"]: chain for chain in current}
+                if len(ids) != len(current) or set(ids) != by_id.keys():
+                    self._send_json(409, {"ok": False, "error": "分组列表已变化，请确认当前分组后重试"})
+                    return
+                chains = [by_id[cid] for cid in ids]
+                if chains != current:
+                    _save_topology_unlocked({**TOPOLOGY_STATE, "chains": chains})
+            self._send_json(200, {"ok": True, "chains": chains})
+            return
+
         if path == "/api/topology/chain/delete":
             if not self._require_auth():
                 return
