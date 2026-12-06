@@ -97,6 +97,7 @@ TOPOLOGY_STATE: dict = {
     "nodes": copy.deepcopy(DEFAULT_NODES),
     "links": copy.deepcopy(DEFAULT_LINKS),
     "layout": {},
+    "previousLayout": {},
 }
 NODE_HEARTBEATS: dict[str, dict] = {}
 WECOM_TOKEN_CACHE: dict[str, tuple[str, float]] = {}
@@ -256,6 +257,29 @@ def _normalize_layout_positions(positions: dict, nodes: dict) -> dict[str, dict[
     return clean
 
 
+def _layout_maps(topology: dict):
+    yield from topology["layout"].values()
+    yield from topology["previousLayout"].values()
+
+
+def _has_previous_layout(topology: dict, chain: str) -> bool:
+    previous = topology["previousLayout"].get(chain)
+    return previous is not None and previous != topology["layout"].get(chain, {})
+
+
+def _set_group_layout(topology: dict, chain: str, positions: dict) -> bool:
+    layout = topology["layout"]
+    current = layout.get(chain, {})
+    if current == positions:
+        return False
+    topology["previousLayout"][chain] = current
+    if positions:
+        layout[chain] = positions
+    else:
+        layout.pop(chain, None)
+    return True
+
+
 def _node_column(value: object, default: int) -> int:
     try:
         return max(TEST_POINT_COLUMN, min(4, int(value)))
@@ -297,8 +321,6 @@ def _normalize_topology(data: dict) -> dict:
 
     nodes_raw = data.get("nodes") if isinstance(data.get("nodes"), dict) else copy.deepcopy(DEFAULT_NODES)
     links_raw = data.get("links") if isinstance(data.get("links"), list) else copy.deepcopy(DEFAULT_LINKS)
-    layout_raw = data.get("layout") if isinstance(data.get("layout"), dict) else {}
-
     nodes: dict[str, dict] = {}
     for nid, n in nodes_raw.items():
         if not isinstance(n, dict) or not nid:
@@ -413,15 +435,18 @@ def _normalize_topology(data: dict) -> dict:
         if n["targetHost"]:
             n["ip"] = _mask_host_display(n["targetHost"])
 
-    layout: dict[str, dict[str, dict[str, float]]] = {}
-    for ch, cmap in layout_raw.items():
-        if ch not in valid_all_chains or not isinstance(cmap, dict):
+    layouts: dict[str, dict] = {"layout": {}, "previousLayout": {}}
+    for key, views in layouts.items():
+        raw = data.get(key)
+        if not isinstance(raw, dict):
             continue
-        clean_map = _normalize_layout_positions(cmap, nodes)
-        if clean_map:
-            layout[ch] = clean_map
+        for ch, cmap in raw.items():
+            if ch in valid_all_chains and isinstance(cmap, dict):
+                clean_map = _normalize_layout_positions(cmap, nodes)
+                if clean_map or key == "previousLayout":
+                    views[ch] = clean_map
 
-    return {"layoutVersion": TOPOLOGY_LAYOUT_VERSION, "chains": chains, "nodes": nodes, "links": links, "layout": layout}
+    return {"layoutVersion": TOPOLOGY_LAYOUT_VERSION, "chains": chains, "nodes": nodes, "links": links, **layouts}
 
 
 def _save_topology_unlocked(topology: dict | None = None) -> None:
@@ -1004,6 +1029,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         "nodes": nodes,
         "links": out_links,
         "layout": layout,
+        "restorableLayouts": [chain for chain in topo["previousLayout"] if _has_previous_layout(topo, chain)],
         "heartbeats": hb_copy,
         "alertSettings": safe_alert_settings,
         "alertChannels": alert_channels,
@@ -2483,6 +2509,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for n in TOPOLOGY_STATE["nodes"].values():
                     n["chains"] = [c for c in n.get("chains", ["all"]) if c != cid]
                 TOPOLOGY_STATE["layout"].pop(cid, None)
+                TOPOLOGY_STATE["previousLayout"].pop(cid, None)
                 _save_topology_unlocked()
             self._send_json(200, {"ok": True})
             return
@@ -2540,7 +2567,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 old_col = node["col"]
                 col = _node_column(body.get("col"), old_col)
                 if col != old_col and TEST_POINT_COLUMN in (old_col, col):
-                    for cmap in topology["layout"].values():
+                    for cmap in _layout_maps(topology):
                         cmap.pop(nid, None)
                 node["col"] = col
                 node["entry"] = bool(body.get("entry", node["entry"]))
@@ -2574,7 +2601,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             l["probeNode"] = new_id
                             if not l.get("mirror_of"):
                                 probe_redeploy = True
-                    for cmap in topology["layout"].values():
+                    for cmap in _layout_maps(topology):
                         if nid in cmap:
                             cmap[new_id] = cmap.pop(nid)
                 if settings:
@@ -2712,7 +2739,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     l for l in TOPOLOGY_STATE["links"]
                     if l["id"] not in removed_lids and l.get("mirror_of") not in removed_lids
                 ]
-                for cmap in TOPOLOGY_STATE["layout"].values():
+                for cmap in _layout_maps(TOPOLOGY_STATE):
                     cmap.pop(nid, None)
                 _save_topology_unlocked()
             self._send_json(200, {"ok": True})
@@ -2881,38 +2908,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
 
-        if path == "/api/topology/layout/save":
+        if path in ("/api/topology/layout/save", "/api/topology/layout/reset", "/api/topology/layout/restore"):
             if not self._require_auth():
                 return
             body = self._read_json() or {}
-            chain = str(body.get("chain", "all")).strip()
-            positions = body.get("positions")
+            action = path.rsplit("/", 1)[1]
+            chain = str(body.get("chain", "" if action == "reset" else "all")).strip()
             with TOPO_LOCK:
                 valid_all = {"all"} | {c["id"] for c in TOPOLOGY_STATE["chains"]}
-                if chain not in valid_all or not isinstance(positions, dict):
+                if chain not in valid_all and (action != "reset" or chain):
                     self._send_json(400, {"ok": False, "error": "布局参数无效"})
                     return
-                clean = _normalize_layout_positions(positions, TOPOLOGY_STATE["nodes"])
                 topology = copy.deepcopy(TOPOLOGY_STATE)
-                topology["layout"][chain] = clean
-                _save_topology_unlocked(topology)
-            self._send_json(200, {"ok": True, "positions": clean})
-            return
-
-        if path == "/api/topology/layout/reset":
-            if not self._require_auth():
-                return
-            body = self._read_json() or {}
-            chain = str(body.get("chain", "")).strip()
-            with TOPO_LOCK:
-                valid_all = {"all"} | {c["id"] for c in TOPOLOGY_STATE["chains"]}
-                topology = copy.deepcopy(TOPOLOGY_STATE)
-                if chain in valid_all:
-                    topology["layout"].pop(chain, None)
+                if action == "save":
+                    raw = body.get("positions")
+                    if not isinstance(raw, dict):
+                        self._send_json(400, {"ok": False, "error": "布局参数无效"})
+                        return
+                    positions = _normalize_layout_positions(raw, topology["nodes"])
+                elif action == "restore":
+                    if not _has_previous_layout(topology, chain):
+                        self._send_json(409, {"ok": False, "error": "当前视图没有可返回的布局"})
+                        return
+                    positions = topology["previousLayout"][chain]
                 else:
-                    topology["layout"] = {}
-                _save_topology_unlocked(topology)
-            self._send_json(200, {"ok": True})
+                    positions = {}
+                views = [chain] if chain else list(topology["layout"])
+                changed = False
+                for view in views:
+                    if _set_group_layout(topology, view, positions):
+                        changed = True
+                if changed:
+                    _save_topology_unlocked(topology)
+                restorable = _has_previous_layout(topology, chain)
+            self._send_json(200, {"ok": True, "positions": positions, "canRestore": restorable})
             return
 
         self._send_json(404, {"error": "not_found"})

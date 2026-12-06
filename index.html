@@ -226,6 +226,7 @@
       background: color-mix(in srgb, var(--primary) 10%, var(--surface)); font-size: 12px;
     }
     .edit-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .edit-bar-actions .btn:disabled { cursor: default; opacity: 0.55; }
     .canvas-head, .canvas-foot {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
       padding: 10px 16px; background: color-mix(in srgb, var(--surface) 72%, var(--card)); font-size: 12px;
@@ -661,7 +662,8 @@
             <button id="addNodeBtn" class="btn">+ 新增节点</button>
             <button id="addLinkBtn" class="btn">+ 新增链路</button>
             <button id="saveLayoutBtn" class="btn solid">保存布局</button>
-            <button id="resetLayoutBtn" class="btn">重置当前布局</button>
+            <button id="restoreLayoutBtn" class="btn" title="恢复当前视图上一次保存的布局">返回上次布局</button>
+            <button id="resetLayoutBtn" class="btn" title="按默认拓扑列重新排布当前视图">一键整理布局</button>
             <button id="exitEditBtn" class="btn">退出编辑</button>
           </div>
         </div>
@@ -3621,6 +3623,8 @@
       btn.textContent = state.editMode ? '完成编辑' : '编辑拓扑';
       saveBtn.textContent = state.layoutDirty ? '保存布局 *' : '保存布局';
       saveBtn.disabled = state.layoutSaving;
+      const canRestore = state.draftLayout[state.chain] || state.data?.restorableLayouts?.includes(state.chain);
+      document.getElementById('restoreLayoutBtn').disabled = state.layoutSaving || !canRestore;
       document.getElementById('resetLayoutBtn').disabled = state.layoutSaving;
     }
 
@@ -4063,35 +4067,48 @@
     document.getElementById('exitEditBtn').onclick = toggleEditMode;
     document.getElementById('addNodeBtn').onclick = openAddNodeDrawer;
     document.getElementById('addLinkBtn').onclick = openAddLinkDrawer;
-    async function persistLayout(reset) {
+    async function persistLayout(action) {
       if (state.layoutSaving || state.drag) return;
-      if (reset && !confirm('确定将当前视图的节点坐标恢复为自动排版吗？')) return;
       const chain = state.chain;
       const draft = state.draftLayout[chain];
-      const positions = Object.fromEntries(Object.entries(state.lastPositions)
-        .map(([id, { x, y, columnOffset }]) => [id, { x: x - columnOffset, y }]));
+      if (action === 'restore' && draft) {
+        delete state.draftLayout[chain];
+        state.layoutDirty = Object.keys(state.draftLayout).length > 0;
+        renderAll();
+        showToast('已返回当前视图上次保存的布局');
+        return;
+      }
+      const body = { chain };
+      if (action === 'save') {
+        body.positions = Object.fromEntries(Object.entries(state.lastPositions)
+          .map(([id, { x, y, columnOffset }]) => [id, { x: x - columnOffset, y }]));
+      }
       state.layoutSaving = true;
       updateEditBarUi();
       try {
-        const result = reset ? await apiPost('/api/topology/layout/reset', { chain })
-          : await apiPost('/api/topology/layout/save', { chain, positions });
+        const result = await apiPost(`/api/topology/layout/${action}`, body);
+        const positions = result.positions || {};
         // An older poll must not replace the layout just committed by the server.
         state.topologyRequests = {};
         for (const payload of new Set([state.data, ...Object.values(state.rangeCache)])) {
           if (!payload) continue;
-          if (reset) delete payload.layout?.[chain];
-          else (payload.layout ||= {})[chain] = result.positions;
+          if (Object.keys(positions).length) (payload.layout ||= {})[chain] = positions;
+          else delete payload.layout?.[chain];
+          payload.restorableLayouts = (payload.restorableLayouts || []).filter(view => view !== chain);
+          if (result.canRestore) payload.restorableLayouts.push(chain);
         }
         if (state.draftLayout[chain] === draft) delete state.draftLayout[chain];
         state.layoutDirty = Object.keys(state.draftLayout).length > 0;
         renderAll();
-        showToast(reset ? '已恢复默认自动布局' : '已保存当前分组的拓扑布局');
+        const messages = { save: '已保存当前分组的拓扑布局', reset: '已按默认拓扑列整理', restore: '已返回当前视图的上一份布局' };
+        showToast(messages[action]);
         await fetchData();
       } catch (err) { showToast(err.message, 'err'); }
       finally { state.layoutSaving = false; updateEditBarUi(); }
     }
-    document.getElementById('saveLayoutBtn').onclick = () => persistLayout(false);
-    document.getElementById('resetLayoutBtn').onclick = () => persistLayout(true);
+    document.getElementById('saveLayoutBtn').onclick = () => persistLayout('save');
+    document.getElementById('restoreLayoutBtn').onclick = () => persistLayout('restore');
+    document.getElementById('resetLayoutBtn').onclick = () => persistLayout('reset');
 
     checkAuth();
   </script>
