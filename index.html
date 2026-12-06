@@ -491,6 +491,7 @@
     .field { display: flex; flex-direction: column; gap: 5px; }
     .field label { font-size: 12px; color: var(--muted); font-weight: 500; }
     .field-hint { font-size: 11px; color: var(--muted); line-height: 1.45; }
+    .link-probe-hint { overflow-wrap: anywhere; }
     .switch-row {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
       padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
@@ -2620,6 +2621,36 @@
       }).join('');
     }
 
+    function setupLinkProbeHints(form, nodes, fixedSource, fixedDestination) {
+      const { src, dst, probeNode, probeHost, probeIpv6 } = form.elements;
+      const addressHint = form.querySelector('#probeHostHint');
+      const routeHint = form.querySelector('#probeRouteHint');
+      const familyHint = form.querySelector('#probeFamilyHint');
+      const sync = () => {
+        const source = nodes[src?.value || fixedSource];
+        const destination = nodes[dst?.value || fixedDestination];
+        const runner = nodes[probeNode.value] || (source.kind === 'target' ? destination : source);
+        const endpoint = source.kind === 'target' || runner.id === destination.id ? source : destination;
+        const preset = endpoint.kind === 'target' ? endpoint.targetHost : '';
+        const address = probeHost.value.trim();
+
+        addressHint.textContent = preset
+          ? `填写「${endpoint.name}」的测速地址。已保存 ${preset}，探测端口 ${endpoint.targetPort} 单独填写。`
+          : `填写「${endpoint.name}」供探针访问的 IP 或域名，端口单独填写。`;
+        routeHint.textContent = runner.kind === 'target'
+          ? '请选择一台已部署探针的 VPS 发起探测。'
+          : `实际探测方向：${runner.name} → ${address || endpoint.name}`;
+        const usingIpv6Preset = preset && !preset.includes(':') && endpoint.targetIpv6
+          && (!address || address.toLowerCase() === preset.toLowerCase());
+        familyHint.textContent = usingIpv6Preset && !probeIpv6.checked
+          ? '这个测速点配置为 IPv6。请开启「IPv6 探测」，让探针查询域名的 AAAA 记录。'
+          : '填写域名时，开启「IPv6 探测」使用 AAAA（IPv6），关闭时使用 A（IPv4）。';
+      };
+      for (const field of [src, dst, probeNode, probeIpv6]) field?.addEventListener('change', sync);
+      probeHost.addEventListener('input', sync);
+      sync();
+    }
+
     function openLinkEditDrawer(l) {
       const nodes = state.data.nodes, s = nodes[l.src], d = nodes[l.dst];
       if (!s || !d) return;
@@ -2638,10 +2669,14 @@
         </div>
         <form id="linkEditForm" class="form-grid">
           <div class="note-box" style="border-color:var(--primary)">
-            <strong style="color:var(--fg)">云端自动下发：</strong>修改下方真实探测目标与端口后，对应执行节点的探针将在 30 秒内自动同步生效，无需 SSH 改配置。
+            执行节点的探针将在下次同步时应用链路设置。
           </div>
           <div class="form-row2">
-            <div class="field"><label>真实探测目标（IP 或域名）</label><input name="probeHost" class="input mono" value="${esc(l.probeHost || '')}" placeholder="如：198.51.100.10" /></div>
+            <div class="field">
+              <label for="linkProbeHost">被探测地址（IP 或域名）</label>
+              <input id="linkProbeHost" name="probeHost" class="input mono" value="${esc(l.probeHost || '')}" placeholder="如：198.51.100.10" aria-describedby="probeHostHint" />
+              <div id="probeHostHint" class="field-hint link-probe-hint"></div>
+            </div>
             <div class="field"><label>真实探测端口（ICMP 模式填 0）</label><input name="probePort" type="number" min="0" max="65535" class="input mono" value="${l.probeMode==='icmp' ? 0 : (l.probePort ?? 443)}" required /></div>
           </div>
           <div class="form-row2">
@@ -2656,13 +2691,15 @@
             <div class="field"><label>界面探测方式标签</label><input name="method" class="input" value="${esc(l.method)}" maxlength="20" /></div>
           </div>
           <div class="field">
-            <label>执行探针节点</label>
+            <label>执行探针节点（从哪台 VPS 发起）</label>
             <select name="probeNode" class="select">${probeNodeOpts}</select>
+            <div id="probeRouteHint" class="field-hint link-probe-hint"></div>
           </div>
           <div class="form-row2">
-            <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">IPv6 探测</span><input type="checkbox" name="probeIpv6" ${l.probeIpv6 ? 'checked' : ''} /></label>
+            <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">IPv6 探测</span><input type="checkbox" name="probeIpv6" aria-describedby="probeFamilyHint" ${l.probeIpv6 ? 'checked' : ''} /></label>
             <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">附带 ICMP Ping</span><input type="checkbox" name="probeIcmp" ${l.probeIcmp !== false ? 'checked' : ''} /></label>
           </div>
+          <div id="probeFamilyHint" class="field-hint"></div>
           <div class="form-row2">
             <div class="field"><label>告警延迟阈值 (ms)</label><input name="warnMs" type="number" min="1" max="5000" class="input mono" value="${l.warnMs}" required /></div>
             <div class="field"><label>异常延迟阈值 (ms)</label><input name="errMs" type="number" min="1" max="10000" class="input mono" value="${l.errMs}" required /></div>
@@ -2694,7 +2731,9 @@
           state.selectedLink = null; closeDrawer(); showToast('链路已删除'); await fetchData();
         } catch (err) { showToast(err.message, 'err'); }
       };
-      document.getElementById('linkEditForm').onsubmit = async e => {
+      const form = document.getElementById('linkEditForm');
+      setupLinkProbeHints(form, nodes, l.src, l.dst);
+      form.onsubmit = async e => {
         e.preventDefault();
         const fd = new FormData(e.target);
         const mode = fd.get('probeMode');
@@ -2741,7 +2780,7 @@
       const drawer = document.getElementById('detailDrawer');
       drawer.innerHTML = `
         <div class="drawer-head">
-          <div><h3>+ 新增探测链路</h3><p>填写目标 IP/端口后自动云端下发至对应节点探针，无需 SSH 配置</p></div>
+          <div><h3>+ 新增探测链路</h3><p>保存后，执行节点会在下次同步时收到探测任务。</p></div>
           <button id="closeDrawerBtn" class="btn">关闭</button>
         </div>
         <form id="addLinkForm" class="form-grid">
@@ -2751,7 +2790,11 @@
             <div class="field"><label>目标节点（连线终点）</label><select name="dst" class="select">${opts}</select></div>
           </div>
           <div class="form-row2">
-            <div class="field"><label>真实探测目标（IP 或域名）</label><input name="probeHost" class="input mono" placeholder="如：198.51.100.10 或 ddns.example.com" required /></div>
+            <div class="field">
+              <label for="linkProbeHost">被探测地址（IP 或域名）</label>
+              <input id="linkProbeHost" name="probeHost" class="input mono" placeholder="如：198.51.100.10 或 ddns.example.com" aria-describedby="probeHostHint" required />
+              <div id="probeHostHint" class="field-hint link-probe-hint"></div>
+            </div>
             <div class="field"><label>探测端口（ICMP 模式填 0）</label><input name="probePort" id="addProbePort" type="number" min="0" max="65535" class="input mono" value="443" required /></div>
           </div>
           <div class="form-row2">
@@ -2766,17 +2809,19 @@
             </div>
           </div>
           <div class="field">
-            <label>执行探针节点</label>
+            <label>执行探针节点（从哪台 VPS 发起）</label>
             <select name="probeNode" class="select">${probeNodeOpts}</select>
+            <div id="probeRouteHint" class="field-hint link-probe-hint"></div>
           </div>
           <div class="form-row2">
             <div class="field"><label>界面方式标签</label><input name="method" id="addMethodLbl" class="input" value="TCPing" maxlength="20" /></div>
             <div class="field"><label>离线判定 (秒)</label><input name="staleSec" type="number" min="60" max="3600" class="input mono" value="180" /></div>
           </div>
           <div class="form-row2">
-            <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">IPv6 探测</span><input type="checkbox" name="probeIpv6" /></label>
+            <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">IPv6 探测</span><input type="checkbox" name="probeIpv6" aria-describedby="probeFamilyHint" /></label>
             <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">附带 ICMP Ping</span><input type="checkbox" name="probeIcmp" checked /></label>
           </div>
+          <div id="probeFamilyHint" class="field-hint"></div>
           <div class="form-row2">
             <div class="field"><label>告警延迟阈值 (ms)</label><input name="warnMs" type="number" min="1" max="5000" class="input mono" value="60" required /></div>
             <div class="field"><label>异常延迟阈值 (ms)</label><input name="errMs" type="number" min="1" max="10000" class="input mono" value="150" required /></div>
@@ -2797,6 +2842,7 @@
       const form = document.getElementById('addLinkForm');
       const { src, dst, probeNode } = form.elements;
       dst.selectedIndex = 1;
+      setupLinkProbeHints(form, nodes);
       src.onchange = dst.onchange = () => {
         probeNode.options[0].textContent = defaultProbeNodeLabel(nodes[src.value], nodes[dst.value]);
         probeNode._syncCSelect?.();
@@ -3054,12 +3100,12 @@
         }).join('');
         body.innerHTML = `
           <div class="admin-bar">
-            <div style="font-size:12px;color:var(--muted)">在此配置每条链路的真实探测目标（IP/域名 + 端口），保存后 30 秒内自动云端同步到对应源节点探针。</div>
+            <div style="font-size:12px;color:var(--muted)">配置探针实际访问的 IP 或域名和端口，执行节点会在下次同步时应用修改。</div>
             <button id="adminAddLinkBtn" class="btn solid">+ 新增链路</button>
           </div>
           <div class="tbl-wrap">
             <table class="tbl">
-              <thead><tr><th>链路</th><th>分组</th><th>真实探测目标</th><th>方式</th><th>阈值 (警/异)</th><th>状态</th><th>操作</th></tr></thead>
+              <thead><tr><th>链路</th><th>分组</th><th>被探测地址</th><th>方式</th><th>阈值 (警/异)</th><th>状态</th><th>操作</th></tr></thead>
               <tbody>${rows || '<tr><td colspan="7" style="text-align:center;color:var(--muted)">暂无匹配的链路</td></tr>'}</tbody>
             </table>
           </div>
