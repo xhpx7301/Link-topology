@@ -315,7 +315,8 @@ def verify_password(password: str, cfg: dict) -> bool:
 
 def make_session_cookie(cfg: dict) -> str:
     exp = int(time.time()) + 86400 * 30
-    payload = f"admin:{exp}"
+    user = str(cfg.get("web_username", "admin")).strip() or "admin"
+    payload = f"{user}:{exp}"
     sig = hmac.new(cfg["session_secret"].encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{payload}:{sig}"
 
@@ -327,6 +328,9 @@ def verify_session_cookie(token: str, cfg: dict) -> bool:
     if len(parts) != 3:
         return False
     user, exp_str, sig = parts
+    expected_user = str(cfg.get("web_username", "admin")).strip() or "admin"
+    if not hmac.compare_digest(user, expected_user):
+        return False
     try:
         exp = int(exp_str)
     except ValueError:
@@ -643,6 +647,7 @@ def compute_topology_payload(range_key: str) -> dict:
         "now_cst": dt.datetime.fromtimestamp(now, CST).strftime("%m/%d %H:%M:%S"),
         "range": range_key,
         "domain": cfg.get("domain", ""),
+        "username": str(cfg.get("web_username", "admin")).strip() or "admin",
         "chains": chains,
         "nodes": nodes,
         "links": out_links,
@@ -1274,10 +1279,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/login":
             cfg = get_config()
             body = self._read_json() or {}
+            username = str(body.get("username", "admin")).strip()
             password = str(body.get("password", ""))
-            if not verify_password(password, cfg):
+            expected_user = str(cfg.get("web_username", "admin")).strip() or "admin"
+            if not hmac.compare_digest(username, expected_user) or not verify_password(password, cfg):
                 time.sleep(0.4)
-                self._send_json(401, {"ok": False, "error": "密码错误"})
+                self._send_json(401, {"ok": False, "error": "用户名或密码错误"})
                 return
             tok = make_session_cookie(cfg)
             cookie = f"lm_session={tok}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age={86400*30}"
@@ -1388,30 +1395,42 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "results": res})
             return
 
-        if path == "/api/admin/password":
+        if path in ("/api/admin/password", "/api/admin/account"):
             if not self._require_auth():
                 return
             body = self._read_json() or {}
             cur_pw = str(body.get("current_password", ""))
+            new_user = str(body.get("new_username", "")).strip()
             new_pw = str(body.get("new_password", ""))
             cfg = get_config()
             if not verify_password(cur_pw, cfg):
                 self._send_json(400, {"ok": False, "error": "当前密码错误"})
                 return
-            if len(new_pw) < 6:
-                self._send_json(400, {"ok": False, "error": "新密码长度至少 6 位"})
+            if not new_user and not new_pw:
+                self._send_json(400, {"ok": False, "error": "请填写要修改的新用户名或新密码"})
                 return
-            salt = secrets.token_hex(16)
-            cfg["web_password_salt"] = salt
-            cfg["web_password_hash"] = hash_password(new_pw, salt)
+            if new_user:
+                if not re.match(r"^[A-Za-z0-9._-]{2,32}$", new_user):
+                    self._send_json(400, {"ok": False, "error": "用户名须为 2-32 位字母/数字/._-"})
+                    return
+                cfg["web_username"] = new_user
+            if new_pw:
+                if len(new_pw) < 6:
+                    self._send_json(400, {"ok": False, "error": "新密码长度至少 6 位"})
+                    return
+                salt = secrets.token_hex(16)
+                cfg["web_password_salt"] = salt
+                cfg["web_password_hash"] = hash_password(new_pw, salt)
+                init_pw = CONFIG_PATH.parent / "initial-password.txt"
+                if init_pw.exists():
+                    try:
+                        init_pw.unlink()
+                    except Exception:
+                        pass
             save_config(cfg)
-            init_pw = CONFIG_PATH.parent / "initial-password.txt"
-            if init_pw.exists():
-                try:
-                    init_pw.unlink()
-                except Exception:
-                    pass
-            self._send_json(200, {"ok": True})
+            tok = make_session_cookie(cfg)
+            cookie = f"lm_session={tok}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age={86400*30}"
+            self._send_json(200, {"ok": True, "username": cfg.get("web_username", "admin")}, {"Set-Cookie": cookie})
             return
 
         if path == "/api/admin/import":
@@ -1494,9 +1513,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             body = self._read_json() or {}
             nid = str(body.get("id", "")).strip()
+            new_id = str(body.get("new_id", nid)).strip().lower()
             name = str(body.get("name", "")).strip()[:40]
             if not nid or not name:
                 self._send_json(400, {"ok": False, "error": "节点 ID 与名称不能为空"})
+                return
+            if new_id != nid and not SLUG_RE.match(new_id):
+                self._send_json(400, {"ok": False, "error": "新节点 ID 须为 2-32 位小写字母/数字/-/_"})
                 return
             flag = str(body.get("flag", "HK")).upper()
             if flag not in VALID_FLAGS:
@@ -1506,11 +1529,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 col = max(0, min(4, int(body.get("col", 0))))
             except (ValueError, TypeError):
                 col = 0
+            probe_redeploy = False
             with TOPO_LOCK:
                 valid_all = {"all"} | {c["id"] for c in TOPOLOGY_STATE["chains"]}
                 node = TOPOLOGY_STATE["nodes"].get(nid)
                 if not node:
                     self._send_json(404, {"ok": False, "error": "节点不存在"})
+                    return
+                if new_id != nid and new_id in TOPOLOGY_STATE["nodes"]:
+                    self._send_json(409, {"ok": False, "error": f"节点 ID '{new_id}' 已存在"})
                     return
                 node["name"] = name
                 node["flag"] = flag
@@ -1524,8 +1551,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if "all" not in ch:
                         ch.insert(0, "all")
                     node["chains"] = ch
+                if new_id != nid:
+                    node["id"] = new_id
+                    # Rebuild nodes dict preserving visual order
+                    TOPOLOGY_STATE["nodes"] = {
+                        (new_id if k == nid else k): v
+                        for k, v in TOPOLOGY_STATE["nodes"].items()
+                    }
+                    for l in TOPOLOGY_STATE["links"]:
+                        if l["src"] == nid:
+                            l["src"] = new_id
+                            if not l.get("mirror_of"):
+                                probe_redeploy = True
+                        if l["dst"] == nid:
+                            l["dst"] = new_id
+                    for cmap in TOPOLOGY_STATE["layout"].values():
+                        if nid in cmap:
+                            cmap[new_id] = cmap.pop(nid)
                 _save_topology_unlocked()
-            self._send_json(200, {"ok": True})
+            if new_id != nid:
+                with HB_LOCK:
+                    if nid in NODE_HEARTBEATS:
+                        NODE_HEARTBEATS[new_id] = NODE_HEARTBEATS.pop(nid)
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        conn.execute("UPDATE alert_state SET key = ? WHERE key = ?", (f"dst:{new_id}", f"dst:{nid}"))
+                        conn.commit()
+                    finally:
+                        conn.close()
+            self._send_json(200, {"ok": True, "id": new_id, "renamed": new_id != nid, "probeRedeployNeeded": probe_redeploy})
             return
 
         if path == "/api/topology/node/add":

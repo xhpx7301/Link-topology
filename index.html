@@ -350,8 +350,15 @@
   <div id="loginView" class="login-wrap hidden">
     <form id="loginForm" class="login-card">
       <h1>全网链路拓扑监控</h1>
-      <p>请输入访问密码以查看实时探针与延迟走势</p>
-      <input id="pwInput" type="password" class="input" placeholder="输入访问密码" autocomplete="current-password" required />
+      <p>请输入管理员用户名与密码以查看实时探针与延迟走势</p>
+      <div class="field" style="margin-bottom:10px">
+        <label>用户名</label>
+        <input id="userInput" type="text" class="input" value="admin" placeholder="输入用户名（默认 admin）" autocomplete="username" required />
+      </div>
+      <div class="field">
+        <label>密码</label>
+        <input id="pwInput" type="password" class="input" placeholder="输入访问密码" autocomplete="current-password" required />
+      </div>
       <button type="submit" class="btn-primary">登录看板</button>
       <div id="loginErr" class="login-err"></div>
     </form>
@@ -1228,12 +1235,22 @@
         <div class="drawer-head">
           <div>
             <h3>编辑节点</h3>
-            <p>ID: <span class="mono">${esc(n.id)}</span>（固定标识，改名不影响历史数据与探针）</p>
+            <p>支持修改节点 ID、名称与属性（自动级联更新关联链路与布局，不丢历史曲线）</p>
           </div>
           <button id="closeDrawerBtn" class="btn">关闭</button>
         </div>
         <form id="nodeEditForm" class="form-grid">
-          <div class="field"><label>节点显示名称</label><input name="name" class="input" value="${esc(n.name)}" maxlength="40" required /></div>
+          <div class="form-row2">
+            <div class="field">
+              <label>节点 ID（唯一标识）</label>
+              <input name="new_id" class="input mono" value="${esc(n.id)}" maxlength="32" pattern="[a-z0-9][a-z0-9_-]{1,31}" required />
+            </div>
+            <div class="field">
+              <label>节点显示名称</label>
+              <input name="name" class="input" value="${esc(n.name)}" maxlength="40" required />
+            </div>
+          </div>
+          <div class="field-hint" style="margin-top:-6px">提示：纯落地节点修改 ID 后立即生效；若该节点部署了云同步探针，修改 ID 后需在后台重新执行一次「一键部署」同步新 ID。</div>
           <div class="field"><label>地区国旗</label>${renderFlagPicker(chosenFlag)}</div>
           <div class="form-row2">
             <div class="field"><label>角色标签</label><input name="role" class="input" value="${esc(n.role)}" maxlength="24" /></div>
@@ -1289,16 +1306,26 @@
         const fd = new FormData(e.target);
         const chains = ['all'];
         getChains().forEach(c => { if (fd.get(`chain_${c.id}`)) chains.push(c.id); });
+        const newId = String(fd.get('new_id') || nodeId).trim().toLowerCase();
         try {
-          await apiPost('/api/topology/node/update', {
-            id: nodeId, name: fd.get('name'), flag: chosenFlag, role: fd.get('role'),
+          const res = await apiPost('/api/topology/node/update', {
+            id: nodeId, new_id: newId, name: fd.get('name'), flag: chosenFlag, role: fd.get('role'),
             sub: fd.get('sub'), ip: fd.get('ip'), col: Number(fd.get('col')),
             entry: Boolean(fd.get('entry')), chains,
           });
-          showToast('已保存节点设置');
+          const finalId = res.id || newId;
+          if (state.selectedNode === nodeId) state.selectedNode = finalId;
           state.editingForm = false;
           await fetchData();
-          if (state.adminOpen) closeDrawer(); else openNodeDrawer(nodeId, getVisibleLinks());
+          if (res.probeRedeployNeeded) {
+            showToast('节点 ID 已更新！请点该节点的「一键部署」同步探针', 'ok');
+            closeDrawer();
+            openAdmin('nodes');
+            requestInstallCmd(finalId, 'probe');
+          } else {
+            showToast(res.renamed ? `节点 ID 已更新为 ${finalId}` : '已保存节点设置');
+            if (state.adminOpen) closeDrawer(); else openNodeDrawer(finalId, getVisibleLinks());
+          }
         } catch (err) { showToast(err.message, 'err'); }
       };
       document.getElementById('drawerBackdrop').classList.remove('hidden');
@@ -1916,13 +1943,17 @@
 
             <div style="display:flex;flex-direction:column;gap:14px">
               <form id="pwChangeForm" class="panel-card">
-                <h4>修改看板登录密码</h4>
-                <div class="field"><label>当前密码</label><input name="current_password" type="password" class="input" required autocomplete="current-password" /></div>
+                <h4>管理员账号与密码</h4>
+                <div class="field-hint">可单独修改用户名、单独修改密码，或同时修改（新密码留空则仅改用户名）。</div>
                 <div class="form-row2">
-                  <div class="field"><label>新密码 (≥6位)</label><input name="new_password" type="password" class="input" required minlength="6" autocomplete="new-password" /></div>
-                  <div class="field"><label>确认新密码</label><input name="confirm_password" type="password" class="input" required minlength="6" autocomplete="new-password" /></div>
+                  <div class="field"><label>登录用户名 (2-32位)</label><input name="new_username" type="text" class="input mono" value="${esc(state.data.username || 'admin')}" pattern="[A-Za-z0-9._-]{2,32}" required autocomplete="username" /></div>
+                  <div class="field"><label>当前密码（校验身份）</label><input name="current_password" type="password" class="input" required autocomplete="current-password" /></div>
                 </div>
-                <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn solid">更新密码</button></div>
+                <div class="form-row2">
+                  <div class="field"><label>新密码（留空则不改，≥6位）</label><input name="new_password" type="password" class="input" minlength="6" autocomplete="new-password" /></div>
+                  <div class="field"><label>确认新密码</label><input name="confirm_password" type="password" class="input" minlength="6" autocomplete="new-password" /></div>
+                </div>
+                <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn solid">保存账号设置</button></div>
               </form>
 
               <div class="panel-card">
@@ -1965,14 +1996,22 @@
         document.getElementById('pwChangeForm').onsubmit = async e => {
           e.preventDefault();
           const fd = new FormData(e.target);
-          if (fd.get('new_password') !== fd.get('confirm_password')) { showToast('两次输入的新密码不一致', 'err'); return; }
+          const newUser = String(fd.get('new_username') || '').trim();
+          const newPw = String(fd.get('new_password') || '');
+          const confirmPw = String(fd.get('confirm_password') || '');
+          if (newPw && newPw !== confirmPw) { showToast('两次输入的新密码不一致', 'err'); return; }
+          if (!newPw && newUser === (state.data.username || 'admin')) { showToast('用户名和密码均未发生变化', 'err'); return; }
           try {
-            await apiPost('/api/admin/password', {
+            const res = await apiPost('/api/admin/account', {
               current_password: fd.get('current_password'),
-              new_password: fd.get('new_password'),
+              new_username: newUser,
+              new_password: newPw,
             });
-            e.target.reset();
-            showToast('登录密码已更新');
+            state.data.username = res.username || newUser;
+            e.target.querySelector('input[name="current_password"]').value = '';
+            e.target.querySelector('input[name="new_password"]').value = '';
+            e.target.querySelector('input[name="confirm_password"]').value = '';
+            showToast(newPw ? `账号设置已更新（用户名：${state.data.username}）` : `用户名已修改为：${state.data.username}`);
           } catch (err) { showToast(err.message, 'err'); }
         };
         document.getElementById('exportTopoCfgBtn').onclick = async () => {
@@ -2067,8 +2106,9 @@
       e.preventDefault();
       const err = document.getElementById('loginErr');
       err.textContent = '';
+      const username = document.getElementById('userInput').value.trim();
       const pw = document.getElementById('pwInput').value;
-      const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) });
+      const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: pw }) });
       if (r.ok) { document.getElementById('pwInput').value = ''; await checkAuth(); }
       else { const j = await r.json().catch(() => ({})); err.textContent = j.error || '登录失败'; }
     };

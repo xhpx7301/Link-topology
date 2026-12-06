@@ -41,6 +41,7 @@ cfg = {
     "retention_days": 7,
     "push_token": secrets.token_hex(24),
     "session_secret": secrets.token_hex(32),
+    "web_username": "admin",
     "web_password_salt": salt,
     "web_password_hash": pw_hash,
     "alert": {

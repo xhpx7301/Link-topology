@@ -5,6 +5,7 @@
   "retention_days": 7,
   "push_token": "REPLACE_WITH_RANDOM_HEX_TOKEN",
   "session_secret": "REPLACE_WITH_RANDOM_HEX_SECRET",
+  "web_username": "admin",
   "web_password_salt": "GENERATED_BY_INSTALLER",
   "web_password_hash": "GENERATED_BY_INSTALLER",
   "alert": {
