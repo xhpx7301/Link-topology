@@ -193,6 +193,65 @@
       padding: 1px 6px; border-radius: 999px; flex-shrink: 0;
     }
 
+    /* Probe details toolbar & Komari-style list mode */
+    .detail-toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--card);
+    }
+    .filter-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .fpill {
+      display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+      font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+    .fpill:hover { border-color: var(--primary); color: var(--fg); }
+    .fpill.active { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); }
+    .fpill .fbadge { font-family: ui-monospace, monospace; font-size: 11px; opacity: 0.85; }
+    .detail-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .search-mini {
+      width: 170px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--fg); font-size: 12px; outline: none;
+    }
+    .search-mini:focus { border-color: var(--primary); }
+    .sort-mini {
+      padding: 5px 9px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--fg); font-size: 12px; outline: none; cursor: pointer;
+    }
+    .view-seg {
+      display: inline-flex; align-items: center; padding: 2px; border-radius: 9px;
+      border: 1px solid var(--border); background: var(--surface);
+    }
+    .view-seg button {
+      border: none; background: transparent; color: var(--muted); padding: 4px 8px;
+      border-radius: 7px; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+    }
+    .view-seg button.active { background: var(--card); color: var(--primary); box-shadow: 0 1px 3px rgba(0,0,0,0.18); font-weight: 600; }
+    .probe-list-wrap {
+      border-radius: 12px; border: 1px solid var(--border); background: var(--card); overflow-x: auto;
+    }
+    table.probe-list { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    table.probe-list th, table.probe-list td {
+      padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; vertical-align: middle;
+    }
+    table.probe-list th {
+      background: color-mix(in srgb, var(--surface) 80%, var(--card)); color: var(--muted);
+      font-weight: 600; font-size: 12px; user-select: none;
+    }
+    table.probe-list th.sortable { cursor: pointer; }
+    table.probe-list th.sortable:hover { color: var(--primary); }
+    table.probe-list tbody tr { cursor: pointer; transition: background 0.12s ease; }
+    table.probe-list tbody tr:hover { background: color-mix(in srgb, var(--surface) 75%, transparent); }
+    table.probe-list tbody tr.selected { background: color-mix(in srgb, var(--primary) 10%, var(--card)); }
+    table.probe-list tbody tr:last-child td { border-bottom: none; }
+    .rtt-bar-track {
+      width: 68px; height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; margin-top: 4px;
+    }
+    .rtt-bar-fill { height: 100%; border-radius: 999px; }
+    .empty-box {
+      padding: 32px 16px; text-align: center; color: var(--muted); font-size: 13px;
+      border-radius: 12px; border: 1px dashed var(--border); background: var(--card);
+    }
+
     /* Drawer & Forms */
     .backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,0.48); backdrop-filter: blur(2px); }
     .drawer {
@@ -395,9 +454,33 @@
       <section style="display:flex;flex-direction:column;gap:10px;">
         <div class="section-head">
           <h2>活跃探测明细</h2>
-          <span>每 15 秒自动刷新 · 点击卡片查看详细走势或编辑阈值</span>
+          <span>每 15 秒自动刷新 · 点击条目查看详细走势或编辑阈值</span>
+        </div>
+        <div class="detail-toolbar">
+          <div id="detailFilters" class="filter-pills"></div>
+          <div class="detail-controls">
+            <input id="detailSearch" type="search" class="search-mini" placeholder="搜索节点 / 分组 / 方式…" />
+            <select id="detailSort" class="sort-mini" aria-label="排序方式">
+              <option value="default">默认顺序</option>
+              <option value="rtt_desc">延迟：高 → 低</option>
+              <option value="rtt_asc">延迟：低 → 高</option>
+              <option value="loss_desc">丢包 / 失败：高 → 低</option>
+              <option value="status">异常状态优先</option>
+            </select>
+            <div id="viewModeSeg" class="view-seg" role="group" aria-label="视图切换">
+              <button data-vmode="cards" class="active" title="卡片视图">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="1.5" width="5" height="5" rx="1"/><rect x="9.5" y="1.5" width="5" height="5" rx="1"/><rect x="1.5" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/></svg>
+                <span>卡片</span>
+              </button>
+              <button data-vmode="list" title="列表视图">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="2" y1="4" x2="14" y2="4"/><line x1="2" y1="8" x2="14" y2="8"/><line x1="2" y1="12" x2="14" y2="12"/></svg>
+                <span>列表</span>
+              </button>
+            </div>
+          </div>
         </div>
         <div id="cardsGrid" class="cards-grid"></div>
+        <div id="listViewWrap" class="probe-list-wrap hidden"></div>
       </section>
     </main>
   </div>
@@ -469,6 +552,10 @@
       selectedNode: null,
       selectedLink: null,
       focusLinks: new Set(),
+      detailFilter: 'all', // all | abnormal | loss | muted
+      detailSort: 'default', // default | rtt_desc | rtt_asc | loss_desc | status
+      detailQuery: '',
+      viewMode: localStorage.getItem('lm_view_mode') === 'list' ? 'list' : 'cards',
       data: null,
       pollTimer: null,
       drag: null,
@@ -869,15 +956,169 @@
       if (wasMoved) { state.suppressClickUntil = Date.now() + 250; renderTopology(getVisibleLinks()); }
     });
 
+    function miniSparkline(series, col) {
+      const pts = (series || []).filter(p => p.rtt !== null);
+      if (pts.length < 2) return `<span style="color:var(--muted);font-size:11px">--</span>`;
+      const w = 92, h = 22, pad = 2;
+      const vals = pts.map(p => p.rtt);
+      const mn = Math.min(...vals), mx = Math.max(...vals);
+      const span = Math.max(mx - mn, 1);
+      const coords = pts.map((p, i) => {
+        const x = pad + (i / (pts.length - 1)) * (w - pad * 2);
+        const y = h - pad - ((p.rtt - mn) / span) * (h - pad * 2);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      });
+      return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block"><polyline fill="none" stroke="${col}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${coords.join(' ')}"/></svg>`;
+    }
+
+    function filterAndSortLinks(realLinks, nodes) {
+      const q = (state.detailQuery || '').trim().toLowerCase();
+      let list = realLinks.filter(l => {
+        if (state.detailFilter === 'abnormal' && l.status === 'ok') return false;
+        if (state.detailFilter === 'loss' && !(l.tcpFail > 0 || l.icmpLoss > 0)) return false;
+        if (state.detailFilter === 'muted' && l.alertEnabled !== false) return false;
+        if (q) {
+          const s = nodes[l.src], d = nodes[l.dst];
+          const hay = `${s?.name||''} ${d?.name||''} ${s?.id||''} ${d?.id||''} ${l.method||''} ${chainName(l.chain)} ${l.port||''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      const stRank = { error: 0, warning: 1, unknown: 2, ok: 3 };
+      const rttVal = (l, fallback) => (l.status === 'unknown' || l.current === null ? fallback : l.current);
+      if (state.detailSort === 'rtt_desc') {
+        list = [...list].sort((a, b) => rttVal(b, 999999) - rttVal(a, 999999));
+      } else if (state.detailSort === 'rtt_asc') {
+        list = [...list].sort((a, b) => rttVal(a, 999999) - rttVal(b, 999999));
+      } else if (state.detailSort === 'loss_desc') {
+        list = [...list].sort((a, b) => (b.tcpFail + b.icmpLoss) - (a.tcpFail + a.icmpLoss) || rttVal(b, 0) - rttVal(a, 0));
+      } else if (state.detailSort === 'status') {
+        list = [...list].sort((a, b) => (stRank[a.status] ?? 9) - (stRank[b.status] ?? 9) || rttVal(b, 0) - rttVal(a, 0));
+      }
+      return list;
+    }
+
     function renderCards(links) {
       const nodes = state.data.nodes;
       const realLinks = links.filter(l => !l.isMirror);
+
+      // Render filter pills with live counts
+      const cntAll = realLinks.length;
+      const cntAbn = realLinks.filter(l => l.status !== 'ok').length;
+      const cntLoss = realLinks.filter(l => l.tcpFail > 0 || l.icmpLoss > 0).length;
+      const cntMute = realLinks.filter(l => l.alertEnabled === false).length;
+      const fDefs = [
+        { id: 'all', label: '全部', cnt: cntAll },
+        { id: 'abnormal', label: '异常 / 告警', cnt: cntAbn },
+        { id: 'loss', label: '有丢包 / 失败', cnt: cntLoss },
+        ...(cntMute > 0 || state.detailFilter === 'muted' ? [{ id: 'muted', label: '已静音', cnt: cntMute }] : []),
+      ];
+      const fBox = document.getElementById('detailFilters');
+      fBox.innerHTML = fDefs.map(f => `
+        <button data-df="${f.id}" class="fpill ${state.detailFilter===f.id?'active':''}">
+          <span>${f.label}</span><span class="fbadge">${f.cnt}</span>
+        </button>`).join('');
+      fBox.querySelectorAll('button').forEach(b => {
+        b.onclick = () => { state.detailFilter = b.getAttribute('data-df'); renderCards(getVisibleLinks()); };
+      });
+
+      document.getElementById('detailSort').value = state.detailSort;
+      document.querySelectorAll('#viewModeSeg button').forEach(b => b.classList.toggle('active', b.getAttribute('data-vmode') === state.viewMode));
+
+      const filtered = filterAndSortLinks(realLinks, nodes);
       const grid = document.getElementById('cardsGrid');
-      grid.innerHTML = realLinks.map(l => {
+      const listWrap = document.getElementById('listViewWrap');
+
+      const openCardLink = lid => {
+        state.selectedNode = null; state.selectedLink = lid; renderAll();
+        const lk = links.find(x => x.id === lid);
+        if (lk) openLinkDrawer(lk);
+      };
+
+      if (state.viewMode === 'list') {
+        grid.classList.add('hidden');
+        listWrap.classList.remove('hidden');
+        if (!filtered.length) {
+          listWrap.innerHTML = `<div class="empty-box" style="border:none">当前筛选条件下暂无匹配链路</div>`;
+          return;
+        }
+        const rowsHtml = filtered.map(l => {
+          const s = nodes[l.src], d = nodes[l.dst], col = stCol(l.status);
+          if (!s || !d) return '';
+          const sel = state.focusLinks.has(l.id);
+          const rttTxt = l.status === 'unknown' ? '--' : (l.current === null ? '超时' : `${l.current} ms`);
+          const pct = (l.current !== null && l.errMs > 0) ? Math.min(100, Math.max(4, Math.round((l.current / l.errMs) * 100))) : (l.current === null ? 100 : 0);
+          const avgP95 = (l.avg !== null && l.p95 !== null) ? `${l.avg} / ${l.p95} ms` : '--';
+          const tcpCol = l.tcpFail >= 10 ? 'var(--err)' : l.tcpFail > 0 ? 'var(--warn)' : 'var(--fg)';
+          const icmpCol = l.icmpLoss >= 15 ? 'var(--err)' : l.icmpLoss > 0 ? 'var(--warn)' : 'var(--fg)';
+          return `<tr data-row-link="${esc(l.id)}" class="${sel ? 'selected' : ''}">
+            <td>
+              <div style="display:flex;align-items:center;gap:6px">
+                <span class="pill" style="color:${col};padding:2px 8px"><span class="dot" style="width:6px;height:6px;background:${col}"></span>${stLbl(l.status)}</span>
+                ${l.alertEnabled === false ? '<span class="mute-tag">🔕</span>' : ''}
+              </div>
+            </td>
+            <td>
+              <div style="display:flex;align-items:center;gap:6px;font-weight:600">
+                ${flagHtml(s.flag)}<span>${esc(s.name)}</span><span style="color:var(--muted)">→</span>${flagHtml(d.flag)}<span>${esc(d.name)}</span>
+              </div>
+              <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">${esc(l.method)} · :${esc(l.port)} · ${esc(d.ip || '')}</div>
+            </td>
+            <td><span class="pill" style="padding:2px 8px;color:var(--muted)">${esc(chainName(l.chain))}</span></td>
+            <td>${miniSparkline(l.series, col)}</td>
+            <td>
+              <div class="mono" style="font-weight:700;color:${col}">${rttTxt}</div>
+              <div class="rtt-bar-track"><div class="rtt-bar-fill" style="width:${pct}%;background:${col}"></div></div>
+            </td>
+            <td class="mono" style="color:var(--muted)">${avgP95}</td>
+            <td class="mono" style="font-weight:600;color:${tcpCol}">${l.tcpFail.toFixed(2)}%</td>
+            <td class="mono" style="font-weight:600;color:${icmpCol}">${l.icmpLoss.toFixed(2)}%</td>
+          </tr>`;
+        }).join('');
+        const arrowFor = key => state.detailSort === key ? ' ↓' : (key === 'rtt_desc' && state.detailSort === 'rtt_asc' ? ' ↑' : '');
+        listWrap.innerHTML = `
+          <table class="probe-list">
+            <thead>
+              <tr>
+                <th class="sortable" data-hsort="status">状态${arrowFor('status')}</th>
+                <th>链路</th>
+                <th>分组</th>
+                <th>走势</th>
+                <th class="sortable" data-hsort="rtt">当前延迟${arrowFor('rtt_desc')}</th>
+                <th>均值 / P95</th>
+                <th class="sortable" data-hsort="loss_desc">TCP 失败率${arrowFor('loss_desc')}</th>
+                <th class="sortable" data-hsort="loss_desc">ICMP 丢包</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>`;
+        listWrap.querySelectorAll('[data-row-link]').forEach(tr => {
+          tr.onclick = () => openCardLink(tr.getAttribute('data-row-link'));
+        });
+        listWrap.querySelectorAll('[data-hsort]').forEach(th => {
+          th.onclick = () => {
+            const k = th.getAttribute('data-hsort');
+            if (k === 'rtt') state.detailSort = state.detailSort === 'rtt_desc' ? 'rtt_asc' : 'rtt_desc';
+            else state.detailSort = state.detailSort === k ? 'default' : k;
+            renderCards(getVisibleLinks());
+          };
+        });
+        return;
+      }
+
+      listWrap.classList.add('hidden');
+      grid.classList.remove('hidden');
+      if (!filtered.length) {
+        grid.innerHTML = `<div class="empty-box" style="grid-column:1/-1">当前筛选条件下暂无匹配链路</div>`;
+        return;
+      }
+      grid.innerHTML = filtered.map(l => {
         const s = nodes[l.src], d = nodes[l.dst], col = stCol(l.status);
         if (!s || !d) return '';
         const sel = state.focusLinks.has(l.id);
         const rtt = l.status === 'unknown' ? '--' : (l.current === null ? '超时' : `${l.current} ms`);
+        const tcpCol = l.tcpFail >= 10 ? 'var(--err)' : l.tcpFail > 0 ? 'var(--warn)' : 'var(--fg)';
+        const icmpCol = l.icmpLoss >= 15 ? 'var(--err)' : l.icmpLoss > 0 ? 'var(--warn)' : 'var(--fg)';
         return `
           <div data-card-link="${esc(l.id)}" class="probe-card ${sel ? 'selected' : ''}">
             <div class="card-top">
@@ -889,19 +1130,14 @@
             </div>
             <div class="card-metrics">
               <div><div class="lbl">${esc(l.method)}</div><div class="val mono" style="color:${col}">${rtt}</div></div>
-              <div><div class="lbl">TCP 失败率</div><div class="val mono">${l.tcpFail.toFixed(2)}%</div></div>
-              <div><div class="lbl">ICMP 丢包</div><div class="val mono">${l.icmpLoss.toFixed(2)}%</div></div>
+              <div><div class="lbl">TCP 失败率</div><div class="val mono" style="color:${tcpCol}">${l.tcpFail.toFixed(2)}%</div></div>
+              <div><div class="lbl">ICMP 丢包</div><div class="val mono" style="color:${icmpCol}">${l.icmpLoss.toFixed(2)}%</div></div>
             </div>
           </div>
         `;
       }).join('');
       grid.querySelectorAll('[data-card-link]').forEach(el => {
-        el.onclick = () => {
-          const lid = el.getAttribute('data-card-link');
-          state.selectedNode = null; state.selectedLink = lid; renderAll();
-          const lk = links.find(x => x.id === lid);
-          if (lk) openLinkDrawer(lk);
-        };
+        el.onclick = () => openCardLink(el.getAttribute('data-card-link'));
       });
     }
 
@@ -1864,6 +2100,15 @@
       resizeTimer = setTimeout(() => renderTopology(getVisibleLinks()), 120);
     });
     document.getElementById('clearSelectionBtn').onclick = () => { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); };
+    document.getElementById('detailSearch').oninput = e => { state.detailQuery = e.target.value; renderCards(getVisibleLinks()); };
+    document.getElementById('detailSort').onchange = e => { state.detailSort = e.target.value; renderCards(getVisibleLinks()); };
+    document.querySelectorAll('#viewModeSeg button').forEach(b => {
+      b.onclick = () => {
+        state.viewMode = b.getAttribute('data-vmode');
+        localStorage.setItem('lm_view_mode', state.viewMode);
+        renderCards(getVisibleLinks());
+      };
+    });
     document.getElementById('drawerBackdrop').onclick = closeDrawer;
     document.getElementById('topoSvg').onclick = () => { if (!state.editMode && (state.selectedNode || state.selectedLink)) { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); } };
 
