@@ -1615,7 +1615,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "ts": int(time.time())})
             return
 
-        if path == "/" or path == "/index.html":
+        if path in ("/", "/index.html", "/login"):
             raw, gz, etag = get_index_cached()
             if self.headers.get("If-None-Match") == etag:
                 self.send_response(304)

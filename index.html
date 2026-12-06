@@ -569,16 +569,17 @@
   <div id="loginView" class="login-wrap hidden">
     <form id="loginForm" class="login-card">
       <h1>全网链路拓扑监控</h1>
-      <p>请输入管理员用户名与密码以查看实时探针与延迟走势</p>
+      <p>请输入管理员用户名与密码以管理节点、链路与告警设置</p>
       <div class="field" style="margin-bottom:10px">
         <label>用户名</label>
-        <input id="userInput" type="text" class="input" value="admin" placeholder="输入用户名（默认 admin）" autocomplete="username" required />
+        <input id="userInput" type="text" class="input" value="" placeholder="请输入管理员用户名" autocomplete="username" required />
       </div>
       <div class="field">
         <label>密码</label>
         <input id="pwInput" type="password" class="input" placeholder="输入访问密码" autocomplete="current-password" required />
       </div>
       <button type="submit" class="btn-primary">登录看板</button>
+      <button type="button" id="backPublicBtn" class="btn hidden" style="width:100%;margin-top:10px;padding:9px">← 返回公开状态页</button>
       <div id="loginErr" class="login-err"></div>
     </form>
   </div>
@@ -1039,21 +1040,70 @@
       return j;
     }
 
+    function isLoginRoute() {
+      return window.location.pathname === '/login' || window.location.hash === '#/login';
+    }
+
+    function resetAuthCaches() {
+      state.rangeCache = {};
+      state.eventsCache = null;
+      state.backupsCache = null;
+      state.activeCmd = null;
+      state.selectedNode = null;
+      state.selectedLink = null;
+      state.editMode = false;
+      state.draftLayout = {};
+      state.layoutDirty = false;
+    }
+
+    function showLoginView(pushUrl = false) {
+      if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+      closeDrawer();
+      closeAdmin();
+      if (state.themePopOpen) { state.themePopOpen = false; renderThemePopover(); }
+      document.getElementById('appView').classList.add('hidden');
+      document.getElementById('loginView').classList.remove('hidden');
+      document.getElementById('backPublicBtn').classList.toggle('hidden', !state.publicReadonly);
+      document.getElementById('loginErr').textContent = '';
+      const uIn = document.getElementById('userInput');
+      if (!uIn.value) {
+        const saved = localStorage.getItem('lm_last_user');
+        if (saved) uIn.value = saved;
+      }
+      if (pushUrl && !isLoginRoute()) {
+        history.pushState({ view: 'login', fromApp: true }, '', '/login');
+      }
+      setTimeout(() => { (uIn.value ? document.getElementById('pwInput') : uIn).focus(); }, 30);
+    }
+
+    async function showAppView(pushUrl = false) {
+      document.getElementById('loginView').classList.add('hidden');
+      document.getElementById('appView').classList.remove('hidden');
+      if (pushUrl && isLoginRoute()) {
+        history.pushState({ view: 'app' }, '', '/');
+      }
+      applyRoleVisibility();
+      if (!state.data || Boolean(state.data.readonly) !== !state.isAdmin) {
+        await fetchData();
+      } else {
+        renderAll();
+      }
+      if (!state.pollTimer) state.pollTimer = setInterval(fetchData, 15000);
+    }
+
     async function checkAuth() {
       const r = await fetch('/api/auth/me');
       const j = await r.json();
       state.isAdmin = Boolean(j.authenticated);
       state.publicReadonly = Boolean(j.public_readonly);
-      if (state.isAdmin || state.publicReadonly) {
-        document.getElementById('loginView').classList.add('hidden');
-        document.getElementById('appView').classList.remove('hidden');
-        applyRoleVisibility();
-        await fetchData();
-        if (!state.pollTimer) state.pollTimer = setInterval(fetchData, 15000);
+      if (state.isAdmin) {
+        if (isLoginRoute()) history.replaceState({ view: 'app' }, '', '/');
+        await showAppView(false);
+      } else if (state.publicReadonly) {
+        if (isLoginRoute()) showLoginView(false);
+        else await showAppView(false);
       } else {
-        document.getElementById('appView').classList.add('hidden');
-        document.getElementById('loginView').classList.remove('hidden');
-        if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+        showLoginView(false);
       }
     }
 
@@ -3237,14 +3287,43 @@
       const username = document.getElementById('userInput').value.trim();
       const pw = document.getElementById('pwInput').value;
       const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: pw }) });
-      if (r.ok) { document.getElementById('pwInput').value = ''; await checkAuth(); }
-      else { const j = await r.json().catch(() => ({})); err.textContent = j.error || '登录失败'; }
+      if (r.ok) {
+        localStorage.setItem('lm_last_user', username);
+        document.getElementById('pwInput').value = '';
+        resetAuthCaches();
+        state.data = null;
+        if (isLoginRoute()) history.replaceState({ view: 'app' }, '', '/');
+        await checkAuth();
+      } else {
+        const j = await r.json().catch(() => ({}));
+        err.textContent = j.error || '登录失败';
+      }
     };
-    document.getElementById('logoutBtn').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); closeDrawer(); closeAdmin(); checkAuth(); };
-    document.getElementById('adminLoginBtn').onclick = () => {
-      document.getElementById('appView').classList.add('hidden');
-      document.getElementById('loginView').classList.remove('hidden');
+    document.getElementById('logoutBtn').onclick = async () => {
+      await fetch('/api/logout', { method: 'POST' });
+      closeDrawer();
+      closeAdmin();
+      resetAuthCaches();
+      state.data = null;
+      if (isLoginRoute()) history.replaceState({ view: 'app' }, '', '/');
+      await checkAuth();
     };
+    document.getElementById('adminLoginBtn').onclick = () => showLoginView(true);
+    document.getElementById('backPublicBtn').onclick = () => {
+      if (history.state && history.state.fromApp) { history.back(); return; }
+      showAppView(true);
+    };
+    window.addEventListener('popstate', () => {
+      if (state.isAdmin) {
+        if (isLoginRoute()) history.replaceState({ view: 'app' }, '', '/');
+        showAppView(false);
+      } else if (state.publicReadonly) {
+        if (isLoginRoute()) showLoginView(false);
+        else showAppView(false);
+      } else {
+        showLoginView(false);
+      }
+    });
     document.getElementById('flowToggleBtn').onclick = () => {
       state.flowAnim = !state.flowAnim;
       localStorage.setItem('lm_theme_local', '1');
