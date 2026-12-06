@@ -2100,9 +2100,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 sig = sign_install_params(command_kind, node, port, exp, cfg)
                 qs = urllib.parse.urlencode({"node": node, "kind": command_kind, "port": str(port), "exp": str(exp), "sig": sig})
                 return (
-                    f'( if link_script=$(curl -fsSL "{base_url}/api/install.sh?{qs}"); then '
-                    "printf '%s\\n' \"$link_script\" | sudo sh; else "
-                    "echo '[link-monitor] 下载命令脚本失败。请检查与主控的连接，或在后台重新生成命令。' >&2; exit 1; fi )"
+                    f'( link_script=$(curl -fsSL "{base_url}/api/install.sh?{qs}") && '
+                    "printf '%s\\n' \"$link_script\" | sudo sh )"
                 )
 
             result = {"ok": True, "command": signed_command(kind), "expires_in": 600}
