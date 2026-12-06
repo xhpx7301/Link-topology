@@ -1538,11 +1538,15 @@ def backup_loop() -> None:
 def build_install_script(kind: str, node: str, port: int, base_url: str, exp: str, sig: str, cfg: dict) -> str:
     push_token = cfg.get("push_token", "")
     qs = urllib.parse.urlencode({"node": node, "kind": kind, "port": str(port), "exp": exp, "sig": sig})
+    header = """#!/bin/sh
+set -eu
+step='准备执行'
+trap 'status=$?; if [ "$status" -ne 0 ]; then echo "[link-monitor] ${step}失败（退出码 ${status}）。请查看上方错误。" >&2; fi' 0
+"""
 
     if kind == "uninstall":
-        return f"""#!/bin/sh
-set -eu
-echo "[link-monitor] Uninstalling probe agent..."
+        return header + """echo "[link-monitor] 正在卸载云同步探针…"
+step='停止探针并清理定时任务'
 if command -v systemctl >/dev/null 2>&1; then
   systemctl disable --now link-probe.timer 2>/dev/null || true
   systemctl stop link-probe.service 2>/dev/null || true
@@ -1552,21 +1556,22 @@ fi
 if command -v crontab >/dev/null 2>&1; then
   (crontab -l 2>/dev/null | grep -v 'link-probe' || true) | crontab - 2>/dev/null || true
 fi
+step='移除探针文件、配置和缓存'
 rm -f /usr/local/sbin/link-probe.py /usr/local/sbin/link-probe.sh /etc/link-probe.json /etc/link-probe.env /var/cache/link-probe-targets.json /var/cache/link-probe-targets.tsv
-echo "[link-monitor] Probe agent cleanly uninstalled."
+echo "[link-monitor] 探针卸载完成。"
 """
 
     if kind == "echo":
-        return f"""#!/bin/sh
-set -eu
-echo "[link-monitor] Installing 1-Byte TCP Echo responder on port {port}..."
+        return header + f"""echo "[link-monitor] 正在安装 1 字节 TCP Echo 应答服务，端口 {port}…"
+step='下载 Echo 服务端脚本'
 mkdir -p /usr/local/sbin
 curl -fsSL "{base_url}/api/probe-agent?type=echo&{qs}" -o /usr/local/sbin/link-echo.py
 chmod 755 /usr/local/sbin/link-echo.py
+step='启动 Echo 应答服务'
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   cat > /etc/systemd/system/link-echo.service <<'UNIT'
 [Unit]
-Description=Link Monitor 1-Byte TCP Echo Responder
+Description=Link Monitor 1 字节 TCP Echo 应答服务
 After=network-online.target
 
 [Service]
@@ -1580,28 +1585,28 @@ WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload
   systemctl enable --now link-echo.service
-  systemctl is-active link-echo.service
+  systemctl is-active --quiet link-echo.service
 else
   nohup python3 /usr/local/sbin/link-echo.py {port} >/dev/null 2>&1 &
 fi
-echo "[link-monitor] Echo responder active on *:{port}."
+echo "[link-monitor] Echo 服务端安装完成，监听端口 {port}。"
 """
 
     # Default: kind == "probe"
-    return f"""#!/bin/sh
-set -eu
-NODE_ID="{node}"
+    return header + f"""NODE_ID="{node}"
 SERVER_URL="{base_url}"
 PUSH_TOKEN="{push_token}"
 
-echo "[link-monitor] Installing cloud-synced probe for node: $NODE_ID"
+echo "[link-monitor] 正在为节点 $NODE_ID 安装云同步探针…"
+step='下载探针脚本'
 mkdir -p /usr/local/sbin /var/cache
 
 if command -v python3 >/dev/null 2>&1; then
-  AGENT_TYPE="py"
+  AGENT_TYPE="Python"
   AGENT_PATH="/usr/local/sbin/link-probe.py"
   curl -fsSL "${{SERVER_URL}}/api/probe-agent?type=py&{qs}" -o "$AGENT_PATH"
   chmod 755 "$AGENT_PATH"
+  step='写入探针配置'
   cat > /etc/link-probe.json <<EOF
 {{
   "node_id": "${{NODE_ID}}",
@@ -1614,10 +1619,11 @@ EOF
   chmod 600 /etc/link-probe.json
   RUN_CMD="/usr/bin/env python3 ${{AGENT_PATH}} /etc/link-probe.json"
 else
-  AGENT_TYPE="sh"
+  AGENT_TYPE="Shell"
   AGENT_PATH="/usr/local/sbin/link-probe.sh"
   curl -fsSL "${{SERVER_URL}}/api/probe-agent?type=sh&{qs}" -o "$AGENT_PATH"
   chmod 755 "$AGENT_PATH"
+  step='写入探针配置'
   cat > /etc/link-probe.env <<EOF
 NODE_ID="${{NODE_ID}}"
 SERVER_URL="${{SERVER_URL}}"
@@ -1627,10 +1633,12 @@ EOF
   RUN_CMD="/bin/sh ${{AGENT_PATH}}"
 fi
 
+step='配置定时任务'
+echo "[link-monitor] 正在配置探针定时任务…"
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   cat > /etc/systemd/system/link-probe.service <<UNIT
 [Unit]
-Description=Link Monitor Cloud-Synced Probe (${{NODE_ID}})
+Description=Link Monitor 云同步探针（${{NODE_ID}}）
 After=network-online.target
 
 [Service]
@@ -1639,7 +1647,7 @@ ExecStart=${{RUN_CMD}}
 UNIT
   cat > /etc/systemd/system/link-probe.timer <<'TIMER'
 [Unit]
-Description=Run Link Monitor Probe every 30s
+Description=每 30 秒运行一次 Link Monitor 探针
 
 [Timer]
 OnBootSec=15s
@@ -1652,19 +1660,20 @@ WantedBy=timers.target
 TIMER
   systemctl daemon-reload
   systemctl enable --now link-probe.timer
-  SCHED="systemd timer (30s)"
+  SCHED="systemd 定时器（每 30 秒）"
 else
   (crontab -l 2>/dev/null | grep -v 'link-probe' || true; echo "* * * * * ${{RUN_CMD}} >/dev/null 2>&1") | crontab -
   if command -v rc-service >/dev/null 2>&1; then
     rc-update add crond default >/dev/null 2>&1 || true
     rc-service crond start >/dev/null 2>&1 || true
   fi
-  SCHED="crond (60s)"
+  SCHED="crond（每分钟）"
 fi
 
-echo "[link-monitor] Running initial cloud-sync & probe..."
+step='首次云端同步和探测'
+echo "[link-monitor] 正在进行首次云端同步和探测…"
 $RUN_CMD
-echo "[link-monitor] Installed successfully! node=${{NODE_ID}} agent=${{AGENT_TYPE}} schedule=${{SCHED}} (0 MB idle RAM)"
+echo "[link-monitor] 探针安装完成。节点 $NODE_ID，类型 $AGENT_TYPE，调度方式 $SCHED。"
 """
 
 
@@ -1964,7 +1973,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError:
                 port = 18707
             if kind not in ("probe", "uninstall", "echo") or not verify_install_params(kind, node, port, exp_s, sig, cfg):
-                self._send_text(403, "# Invalid or expired install link. Please regenerate from the Admin panel.\n")
+                self._send_text(403, "# 安装或卸载链接无效或已过期，请在后台重新生成命令。\n")
                 return
             script = build_install_script(kind, node, port, self._public_base_url(), exp_s, sig, cfg)
             self._send_text(200, script, "text/x-shellscript; charset=utf-8")
@@ -1983,7 +1992,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError:
                 port = 18707
             if not verify_install_params(kind, node, port, exp_s, sig, cfg):
-                self._send_text(403, "# Invalid or expired signature\n")
+                self._send_text(403, "# 下载签名无效或已过期，请在后台重新生成命令。\n")
                 return
             file_map = {
                 "py": PROBE_DIR / "link-probe.py",
@@ -1992,7 +2001,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             }
             target_file = file_map.get(agent_type)
             if not target_file or not target_file.exists():
-                self._send_text(404, "# Agent file not found on server\n")
+                self._send_text(404, "# 主控上缺少所需的探针或 Echo 文件。\n")
                 return
             self._send_text(200, target_file.read_text(encoding="utf-8"))
             return
@@ -2090,7 +2099,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             def signed_command(command_kind: str) -> str:
                 sig = sign_install_params(command_kind, node, port, exp, cfg)
                 qs = urllib.parse.urlencode({"node": node, "kind": command_kind, "port": str(port), "exp": str(exp), "sig": sig})
-                return f'curl -fsSL "{base_url}/api/install.sh?{qs}" | sudo sh'
+                return (
+                    f'( if link_script=$(curl -fsSL "{base_url}/api/install.sh?{qs}"); then '
+                    "printf '%s\\n' \"$link_script\" | sudo sh; else "
+                    "echo '[link-monitor] 下载命令脚本失败。请检查与主控的连接，或在后台重新生成命令。' >&2; exit 1; fi )"
+                )
 
             result = {"ok": True, "command": signed_command(kind), "expires_in": 600}
             if kind == "probe":
