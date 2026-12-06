@@ -157,6 +157,10 @@
     .edge-path, .node-group, .pill-group { transition: opacity 0.18s ease; cursor: pointer; }
     .editing .node-group { cursor: grab; }
     .editing .node-group.dragging { cursor: grabbing; }
+    .dash-flow { animation: dashFlow 1.4s linear infinite; }
+    .dash-flow-slow { animation: dashFlow 2.2s linear infinite; }
+    @keyframes dashFlow { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 0; } }
+    @media (prefers-reduced-motion: reduce) { .dash-flow, .dash-flow-slow { animation: none; } }
     .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
     .legend span { display: inline-flex; align-items: center; gap: 6px; }
     .zoom-box {
@@ -269,7 +273,7 @@
     .kpi-box .k-val { font-size: 20px; font-weight: 700; margin-top: 4px; }
     .kpi-box .k-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
     .chart-box { border-radius: 12px; border: 1px solid var(--border); background: var(--surface); padding: 14px; }
-    .chart-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding-top: 10px; margin-top: 8px; border-top: 1px solid var(--border); font-size: 12px; }
+    .chart-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding-top: 10px; margin-top: 8px; border-top: 1px solid var(--border); font-size: 12px; }
     .peer-btn {
       width: 100%; text-align: left; border-radius: 12px; border: 1px solid var(--border);
       background: var(--surface); color: var(--fg); padding: 12px; cursor: pointer;
@@ -394,6 +398,7 @@
           <button id="editTopoBtn" class="btn">编辑拓扑</button>
           <button id="themeBtn" class="btn">浅色</button>
           <button id="refreshBtn" class="btn">刷新</button>
+          <button id="adminLoginBtn" class="btn solid hidden">管理员登录</button>
           <button id="logoutBtn" class="btn">退出</button>
         </div>
       </div>
@@ -432,7 +437,8 @@
             <span id="selectionHint" class="pill" style="color:var(--muted)">单击节点或连线高亮 · 再次点击查看详情</span>
             <button id="clearSelectionBtn" class="btn hidden">取消高亮</button>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button id="flowToggleBtn" class="btn active">流动动效</button>
             <button id="curveToggleBtn" class="btn active">平滑流线</button>
             <button id="targetToggleBtn" class="btn">显示 IP 与端口</button>
             <span id="graphCount" class="pill mono" style="color:var(--muted)">节点 0 · 实测链路 0</span>
@@ -506,6 +512,8 @@
         <button data-atab="nodes" class="tab-btn active">节点与一键部署</button>
         <button data-atab="links" class="tab-btn">链路与探测目标</button>
         <button data-atab="chains" class="tab-btn">分组管理</button>
+        <button data-atab="events" class="tab-btn">事件日志</button>
+        <button data-atab="backups" class="tab-btn">备份与恢复</button>
         <button data-atab="settings" class="tab-btn">告警与系统</button>
       </div>
       <div id="adminBody" class="admin-body"></div>
@@ -545,15 +553,21 @@
       chain: 'all',
       range: '30m',
       smooth: true,
+      flowAnim: localStorage.getItem('lm_flow_anim') !== '0',
       showPorts: false,
       zoom: 1,
       autoZoom: true,
+      isAdmin: false,
+      publicReadonly: false,
       editMode: false,
       editingForm: false,
       drawerOpen: false,
       adminOpen: false,
       adminTab: 'nodes',
-      activeCmd: null, // { title, cmd, note }
+      activeCmd: null,
+      eventsCache: null,
+      backupsCache: null,
+      e2eSummary: '', // { title, cmd, note }
       layoutDirty: false,
       draftLayout: {},
       selectedNode: null,
@@ -602,9 +616,12 @@
     async function checkAuth() {
       const r = await fetch('/api/auth/me');
       const j = await r.json();
-      if (j.authenticated) {
+      state.isAdmin = Boolean(j.authenticated);
+      state.publicReadonly = Boolean(j.public_readonly);
+      if (state.isAdmin || state.publicReadonly) {
         document.getElementById('loginView').classList.add('hidden');
         document.getElementById('appView').classList.remove('hidden');
+        applyRoleVisibility();
         await fetchData();
         if (!state.pollTimer) state.pollTimer = setInterval(fetchData, 15000);
       } else {
@@ -612,6 +629,15 @@
         document.getElementById('loginView').classList.remove('hidden');
         if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
       }
+    }
+
+    function applyRoleVisibility() {
+      const ro = !state.isAdmin;
+      document.getElementById('adminBtn').classList.toggle('hidden', ro);
+      document.getElementById('editTopoBtn').classList.toggle('hidden', ro);
+      document.getElementById('logoutBtn').classList.toggle('hidden', ro);
+      document.getElementById('adminLoginBtn').classList.toggle('hidden', !ro);
+      if (ro && state.editMode) state.editMode = false;
     }
 
     async function fetchData() {
@@ -625,7 +651,7 @@
         document.getElementById('connDot').style.background = 'var(--ok)';
         document.getElementById('connText').textContent = '数据源已连接';
         renderAll();
-        if (state.adminOpen && !state.editingForm && state.adminTab !== 'settings') renderAdminBody();
+        if (state.adminOpen && !state.editingForm && ['nodes', 'links', 'chains'].includes(state.adminTab)) renderAdminBody();
         if (state.drawerOpen && !state.editingForm) {
           if (state.selectedLink) {
             const lk = getVisibleLinks().find(x => x.id === state.selectedLink);
@@ -783,6 +809,41 @@
 
       state.focusLinks = focusLinks;
 
+      // Compute end-to-end total RTT across traced multi-hop path(s)
+      state.e2eSummary = '';
+      if (hasFocus && focusLinks.size >= 2) {
+        const subLinks = links.filter(l => focusLinks.has(l.id));
+        const subReal = subLinks.filter(l => !l.isMirror);
+        if (subReal.length >= 2) {
+          const srcs = new Set(subLinks.map(l => l.src));
+          const dsts = new Set(subLinks.map(l => l.dst));
+          const roots = [...srcs].filter(id => !dsts.has(id));
+          const leaves = new Set([...dsts].filter(id => !srcs.has(id)));
+          const totals = [];
+          const dfs = (cur, accRtt, realHops, seen) => {
+            const outs = subLinks.filter(l => l.src === cur);
+            if (!outs.length || leaves.has(cur)) {
+              if (realHops >= 2) totals.push(Math.round(accRtt * 10) / 10);
+              return;
+            }
+            outs.forEach(l => {
+              if (seen.has(l.dst)) return;
+              if (!l.isMirror && (l.current === null || l.status === 'unknown')) return;
+              const nextRtt = l.isMirror ? accRtt : (accRtt + Number(l.current || 0));
+              const nextHops = l.isMirror ? realHops : (realHops + 1);
+              const nextSeen = new Set(seen); nextSeen.add(l.dst);
+              dfs(l.dst, nextRtt, nextHops, nextSeen);
+            });
+          };
+          roots.forEach(r => dfs(r, 0, 0, new Set([r])));
+          if (totals.length === 1) state.e2eSummary = ` · 端到端全程 ≈ ${totals[0].toFixed(1)} ms`;
+          else if (totals.length > 1) {
+            const lo = Math.min(...totals).toFixed(1), hi = Math.max(...totals).toFixed(1);
+            state.e2eSummary = lo === hi ? ` · 端到端全程 ≈ ${lo} ms` : ` · 端到端全程 ${lo} ~ ${hi} ms`;
+          }
+        }
+      }
+
       const parts = [`
         <defs>
           <marker id="ar-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--muted)" opacity="0.85"/></marker>
@@ -790,13 +851,15 @@
           <marker id="ar-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--warn)"/></marker>
           <marker id="ar-err" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--err)"/></marker>
           <marker id="ar-ent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--entry)"/></marker>
+          <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.8" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
         </defs>
       `];
 
+      const animOn = state.flowAnim && !state.editMode;
       activeNodes.filter(n => n.entry).forEach(n => {
         const p = positions[n.id];
         const op = (hasFocus && !focusNodes.has(n.id)) ? 0.18 : 0.9;
-        parts.push(`<g style="opacity:${op}"><circle cx="${p.x-52}" cy="${p.cy}" r="4.5" fill="none" stroke="var(--entry)" stroke-width="1.6"/><line x1="${p.x-45}" y1="${p.cy}" x2="${p.x-9}" y2="${p.cy}" stroke="var(--entry)" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#ar-ent)"/></g>`);
+        parts.push(`<g style="opacity:${op}"><circle cx="${p.x-52}" cy="${p.cy}" r="4.5" fill="none" stroke="var(--entry)" stroke-width="1.6"/><line x1="${p.x-45}" y1="${p.cy}" x2="${p.x-9}" y2="${p.cy}" stroke="var(--entry)" stroke-width="1.6" stroke-dasharray="4 4" class="${animOn ? 'dash-flow-slow' : ''}" marker-end="url(#ar-ent)"/></g>`);
       });
 
       const inSrcsByDst = new Map();
@@ -838,7 +901,18 @@
         else if (l.status === 'warning') { stroke = 'var(--warn)'; marker = 'url(#ar-warn)'; sw = isFoc ? 2.8 : 2.1; }
         else if (isFoc) { stroke = 'var(--primary)'; marker = 'url(#ar-act)'; sw = 2.6; }
 
-        parts.push(`<g class="edge-path" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.16 : 1}"><path d="${pathD}" fill="none" stroke="transparent" stroke-width="14"/><path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${sw}" ${dash ? `stroke-dasharray="${dash}"` : ''} marker-end="${marker}"/></g>`);
+        const dashCls = (animOn && (l.status === 'error' || l.isMirror)) ? 'dash-flow' : '';
+        let flowDot = '';
+        if (animOn && !isDim && (l.status === 'ok' || l.status === 'warning')) {
+          const rttNum = Number(l.current || 15);
+          const dur = rttNum < 20 ? 2.5 : rttNum < 60 ? 3.7 : 5.0;
+          const phase = ((idx * 0.43) % dur).toFixed(2);
+          const dotColor = l.status === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--ok)');
+          const dotR = isFoc ? 3.2 : 2.3;
+          flowDot = `<circle r="${dotR}" fill="${dotColor}" opacity="${isFoc ? 0.95 : 0.72}" filter="url(#glow)"><animateMotion dur="${dur}s" begin="-${phase}s" repeatCount="indefinite" path="${pathD}"/></circle>`;
+        }
+
+        parts.push(`<g class="edge-path" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.16 : 1}"><path d="${pathD}" fill="none" stroke="transparent" stroke-width="14"/><path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${sw}" ${dash ? `stroke-dasharray="${dash}"` : ''} class="${dashCls}" marker-end="${marker}"/>${flowDot}</g>`);
         if (!l.isMirror) {
           const mutePrefix = l.alertEnabled === false ? '🔕 ' : '';
           const lbl = l.status === 'unknown' ? `${mutePrefix}等待` : (l.current === null ? `${mutePrefix}断连` : (state.showPorts ? `${mutePrefix}${l.current}ms :${l.port}` : `${mutePrefix}${l.current} ms`));
@@ -1056,6 +1130,9 @@
           const rttTxt = l.status === 'unknown' ? '--' : (l.current === null ? '超时' : `${l.current} ms`);
           const pct = (l.current !== null && l.errMs > 0) ? Math.min(100, Math.max(4, Math.round((l.current / l.errMs) * 100))) : (l.current === null ? 100 : 0);
           const avgP95 = (l.avg !== null && l.p95 !== null) ? `${l.avg} / ${l.p95} ms` : '--';
+          const jitterTxt = (l.jitter !== null && l.jitter !== undefined) ? `${l.jitter} ms` : '--';
+          const slaTxt = (l.sla !== null && l.sla !== undefined) ? `${l.sla.toFixed(2)}%` : '--';
+          const slaCol = (l.sla !== null && l.sla < 95) ? 'var(--err)' : (l.sla !== null && l.sla < 99.5) ? 'var(--warn)' : 'var(--ok)';
           const tcpCol = l.tcpFail >= 10 ? 'var(--err)' : l.tcpFail > 0 ? 'var(--warn)' : 'var(--fg)';
           const icmpCol = l.icmpLoss >= 15 ? 'var(--err)' : l.icmpLoss > 0 ? 'var(--warn)' : 'var(--fg)';
           return `<tr data-row-link="${esc(l.id)}" class="${sel ? 'selected' : ''}">
@@ -1078,6 +1155,8 @@
               <div class="rtt-bar-track"><div class="rtt-bar-fill" style="width:${pct}%;background:${col}"></div></div>
             </td>
             <td class="mono" style="color:var(--muted)">${avgP95}</td>
+            <td class="mono" style="color:var(--muted)">${jitterTxt}</td>
+            <td class="mono" style="font-weight:600;color:${slaCol}">${slaTxt}</td>
             <td class="mono" style="font-weight:600;color:${tcpCol}">${l.tcpFail.toFixed(2)}%</td>
             <td class="mono" style="font-weight:600;color:${icmpCol}">${l.icmpLoss.toFixed(2)}%</td>
           </tr>`;
@@ -1093,6 +1172,8 @@
                 <th>走势</th>
                 <th class="sortable" data-hsort="rtt">当前延迟${arrowFor('rtt_desc')}</th>
                 <th>均值 / P95</th>
+                <th>抖动</th>
+                <th>可用率</th>
                 <th class="sortable" data-hsort="loss_desc">TCP 失败率${arrowFor('loss_desc')}</th>
                 <th class="sortable" data-hsort="loss_desc">ICMP 丢包</th>
               </tr>
@@ -1183,8 +1264,7 @@
             <p class="mono">IP ${esc(n.ip || '-')} · ID ${esc(n.id)}</p>
           </div>
           <div class="drawer-actions">
-            <button id="nodeDeployBtn" class="btn">一键部署</button>
-            <button id="editNodeBtn" class="btn">编辑</button>
+            ${state.isAdmin ? '<button id="nodeDeployBtn" class="btn">一键部署</button><button id="editNodeBtn" class="btn">编辑</button>' : ''}
             <button id="closeDrawerBtn" class="btn">关闭</button>
           </div>
         </div>
@@ -1193,12 +1273,14 @@
         <div class="note-box"><strong style="color:var(--fg)">云端同步探针：</strong>上游节点自动拉取后台最新探测目标（0 MB 空闲常驻），通过 HTTPS 推送至主控端保存 7 天历史。</div>
       `;
       document.getElementById('closeDrawerBtn').onclick = closeDrawer;
-      document.getElementById('editNodeBtn').onclick = () => openNodeEditDrawer(nodeId);
-      document.getElementById('nodeDeployBtn').onclick = () => {
-        closeDrawer();
-        openAdmin('nodes');
-        requestInstallCmd(nodeId, 'probe');
-      };
+      if (state.isAdmin) {
+        document.getElementById('editNodeBtn').onclick = () => openNodeEditDrawer(nodeId);
+        document.getElementById('nodeDeployBtn').onclick = () => {
+          closeDrawer();
+          openAdmin('nodes');
+          requestInstallCmd(nodeId, 'probe');
+        };
+      }
       drawer.querySelectorAll('[data-jump]').forEach(b => {
         b.onclick = () => {
           const lid = b.getAttribute('data-jump');
@@ -1448,7 +1530,7 @@
             <p class="mono">探针：${esc(l.method)} (:${esc(l.port)}) · IP ${esc(d.ip)}</p>
           </div>
           <div class="drawer-actions">
-            <button id="editLinkBtn" class="btn">编辑</button>
+            ${state.isAdmin ? '<button id="editLinkBtn" class="btn">编辑</button>' : ''}
             <button id="closeDrawerBtn" class="btn">关闭</button>
           </div>
         </div>
@@ -1473,12 +1555,14 @@
             <div><div style="color:var(--muted);font-family:sans-serif">最低</div><div style="font-weight:600;margin-top:2px">${fmtVal(l.min)}</div></div>
             <div><div style="color:var(--muted);font-family:sans-serif">P95</div><div style="font-weight:600;margin-top:2px">${fmtVal(l.p95)}</div></div>
             <div><div style="color:var(--muted);font-family:sans-serif">峰值</div><div style="font-weight:600;margin-top:2px">${fmtVal(l.max)}</div></div>
+            <div><div style="color:var(--muted);font-family:sans-serif">抖动</div><div style="font-weight:600;margin-top:2px">${fmtVal(l.jitter)}</div></div>
+            <div><div style="color:var(--muted);font-family:sans-serif">可用率 SLA</div><div style="font-weight:600;margin-top:2px;color:${l.sla!==null&&l.sla<99?'var(--warn)':'var(--ok)'}">${l.sla!==null&&l.sla!==undefined?l.sla.toFixed(2)+'%':'--'}</div></div>
           </div>
         </div>
         <div class="note-box"><strong style="color:var(--fg)">链路说明：</strong>${esc(l.note || '无')}</div>
       `;
       document.getElementById('closeDrawerBtn').onclick = closeDrawer;
-      document.getElementById('editLinkBtn').onclick = () => openLinkEditDrawer(editTarget);
+      if (state.isAdmin) document.getElementById('editLinkBtn').onclick = () => openLinkEditDrawer(editTarget);
       document.getElementById('drawerBackdrop').classList.remove('hidden');
       drawer.classList.remove('hidden');
     }
@@ -1916,12 +2000,176 @@
         return;
       }
 
+      if (state.adminTab === 'events') {
+        body.innerHTML = `<div class="note-box">正在加载事件日志…</div>`;
+        fetch('/api/admin/events?limit=120').then(r => r.json()).then(res => {
+          if (state.adminTab !== 'events') return;
+          const evs = res.events || [];
+          const lvlBadge = lvl => {
+            if (lvl === 'error') return `<span class="pill" style="color:var(--err);padding:2px 8px">异常</span>`;
+            if (lvl === 'warning') return `<span class="pill" style="color:var(--warn);padding:2px 8px">告警</span>`;
+            if (lvl === 'recover') return `<span class="pill" style="color:var(--ok);padding:2px 8px">恢复</span>`;
+            return `<span class="pill" style="color:var(--primary);padding:2px 8px">系统</span>`;
+          };
+          const fmtDur = sec => {
+            if (!sec || sec < 1) return '-';
+            if (sec < 60) return `${sec} 秒`;
+            const m = Math.floor(sec / 60), s = sec % 60;
+            return m >= 60 ? `${Math.floor(m/60)} 小时 ${m%60} 分` : `${m} 分 ${s} 秒`;
+          };
+          const rows = evs.map(ev => `<tr>
+            <td class="mono" style="color:var(--muted)">${esc(ev.ts_cst)}</td>
+            <td>${lvlBadge(ev.level)}</td>
+            <td style="font-weight:600">${esc(ev.title)}</td>
+            <td class="mono" style="color:var(--muted)">${fmtDur(ev.durationSec)}</td>
+            <td style="white-space:normal;min-width:260px;max-width:440px;color:var(--muted);font-size:12px">${esc(ev.detail)}</td>
+          </tr>`).join('');
+          body.innerHTML = `
+            <div class="admin-bar">
+              <div style="font-size:12px;color:var(--muted)">保留最近 30 天内的链路异常、根因收敛、故障恢复与备份事件记录。</div>
+              <div style="display:flex;gap:6px">
+                <button id="refreshEventsBtn" class="btn">刷新日志</button>
+                <button id="clearEventsBtn" class="btn danger">清空日志</button>
+              </div>
+            </div>
+            ${evs.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>时间</th><th>级别</th><th>事件标题</th><th>持续时长</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-box">暂无告警或系统事件记录</div>`}
+          `;
+          document.getElementById('refreshEventsBtn').onclick = () => renderAdminBody();
+          document.getElementById('clearEventsBtn').onclick = async () => {
+            if (!confirm('确定清空全部历史事件日志吗？')) return;
+            try { await apiPost('/api/admin/events/clear', {}); showToast('事件日志已清空'); renderAdminBody(); }
+            catch (e) { showToast(e.message, 'err'); }
+          };
+        }).catch(e => { body.innerHTML = `<div class="empty-box">加载失败: ${esc(e.message)}</div>`; });
+        return;
+      }
+
+      if (state.adminTab === 'backups') {
+        body.innerHTML = `<div class="note-box">正在加载备份列表…</div>`;
+        fetch('/api/admin/backups').then(r => r.json()).then(res => {
+          if (state.adminTab !== 'backups') return;
+          const baks = res.backups || [];
+          const bs = res.settings || {};
+          const fmtSz = b => b < 1024 ? `${b} B` : b < 1048576 ? `${(b/1024).toFixed(1)} KB` : `${(b/1048576).toFixed(2)} MB`;
+          const rows = baks.map(b => `<tr>
+            <td class="mono" style="font-weight:600">${esc(b.name)}</td>
+            <td><span class="pill" style="padding:2px 8px;color:${b.reason==='auto'?'var(--primary)':'var(--ok)'}">${b.reason==='auto'?'自动定时':'手动备份'}</span></td>
+            <td class="mono">${fmtSz(b.size)}</td>
+            <td class="mono" style="color:var(--muted)">${esc(b.ts_cst)}</td>
+            <td>
+              <div style="display:flex;gap:5px">
+                <a class="btn sm" href="/api/admin/backups/download?name=${encodeURIComponent(b.name)}" style="text-decoration:none">下载</a>
+                <button class="btn sm" data-rst-topo="${esc(b.name)}">恢复配置</button>
+                <button class="btn sm" data-rst-all="${esc(b.name)}">全量恢复</button>
+                <button class="btn sm danger" data-del-bak="${esc(b.name)}">删除</button>
+              </div>
+            </td>
+          </tr>`).join('');
+          body.innerHTML = `
+            <div class="settings-grid">
+              <div class="panel-card">
+                <h4>手动立即备份</h4>
+                <div class="field-hint">使用 SQLite 在线热备（sqlite3.backup），安全打包 topology.json 与历史监控库。</div>
+                <div class="form-row2">
+                  <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">包含历史数据库</span><input type="checkbox" id="manIncDb" checked /></label>
+                  <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">同步推送配置到 TG</span><input type="checkbox" id="manTgPush" /></label>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button id="runManualBackupBtn" class="btn solid">立即备份</button>
+                  <button id="exportTopoCfgBtn" class="btn">导出纯 JSON</button>
+                  <button id="importTopoCfgBtn" class="btn">导入纯 JSON</button>
+                  <input type="file" id="importFileInput" accept=".json,application/json" class="hidden" />
+                </div>
+              </div>
+
+              <form id="autoBackupForm" class="panel-card">
+                <h4>定时自动备份策略</h4>
+                <label class="switch-row" style="cursor:pointer"><span>启用定时自动备份</span><input type="checkbox" name="enabled" ${bs.enabled!==false?'checked':''} /></label>
+                <div class="form-row2">
+                  <div class="field"><label>备份间隔 (小时)</label><input name="interval_hours" type="number" min="1" max="720" class="input mono" value="${bs.interval_hours || 24}" /></div>
+                  <div class="field"><label>本地保留份数</label><input name="retention_count" type="number" min="1" max="100" class="input mono" value="${bs.retention_count || 14}" /></div>
+                </div>
+                <div class="form-row2">
+                  <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">热备历史库</span><input type="checkbox" name="include_db" ${bs.include_db!==false?'checked':''} /></label>
+                  <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">自动推 TG 配置</span><input type="checkbox" name="telegram_push" ${bs.telegram_push?'checked':''} /></label>
+                </div>
+                <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn solid">保存自动备份策略</button></div>
+              </form>
+            </div>
+            <div style="font-size:13px;font-weight:600">服务端历史备份快照 (${baks.length})</div>
+            ${baks.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>备份归档</th><th>类型</th><th>大小</th><th>创建时间 (CST)</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-box">尚无本地归档，点击上方「立即备份」生成首份快照</div>`}
+          `;
+          document.getElementById('runManualBackupBtn').onclick = async () => {
+            const btn = document.getElementById('runManualBackupBtn');
+            btn.disabled = true; btn.textContent = '备份中…';
+            try {
+              const r = await apiPost('/api/admin/backups/create', {
+                include_db: document.getElementById('manIncDb').checked,
+                telegram_push: document.getElementById('manTgPush').checked,
+              });
+              const tgNote = r.backup?.telegram ? (r.backup.telegram.ok ? ' · 已推送至 Telegram' : ` · TG 推送失败(${r.backup.telegram.msg})`) : '';
+              showToast(`备份完成：${r.backup.name}${tgNote}`);
+              renderAdminBody();
+            } catch (e) { showToast(e.message, 'err'); btn.disabled = false; btn.textContent = '立即备份'; }
+          };
+          document.getElementById('autoBackupForm').onsubmit = async e => {
+            e.preventDefault();
+            const fd = new FormData(e.target);
+            try {
+              await apiPost('/api/admin/backups/settings', {
+                enabled: Boolean(fd.get('enabled')),
+                interval_hours: Number(fd.get('interval_hours')),
+                retention_count: Number(fd.get('retention_count')),
+                include_db: Boolean(fd.get('include_db')),
+                telegram_push: Boolean(fd.get('telegram_push')),
+              });
+              showToast('自动备份策略已保存');
+            } catch (err) { showToast(err.message, 'err'); }
+          };
+          document.getElementById('exportTopoCfgBtn').onclick = async () => {
+            const r = await fetch('/api/admin/export');
+            const blob = new Blob([await r.text()], { type: 'application/json' });
+            const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'link-topology-config.json'; a.click();
+          };
+          const fileIn = document.getElementById('importFileInput');
+          document.getElementById('importTopoCfgBtn').onclick = () => fileIn.click();
+          fileIn.onchange = async () => {
+            const f = fileIn.files[0];
+            if (!f) return;
+            if (!confirm(`确定导入「${f.name}」覆盖当前拓扑配置吗？`)) { fileIn.value = ''; return; }
+            try { await apiPost('/api/admin/import', JSON.parse(await f.text())); showToast('配置已导入并生效'); await fetchData(); }
+            catch (err) { showToast('导入失败: ' + err.message, 'err'); }
+            fileIn.value = '';
+          };
+          body.querySelectorAll('[data-rst-topo]').forEach(b => b.onclick = async () => {
+            const nm = b.getAttribute('data-rst-topo');
+            if (!confirm(`确定从「${nm}」恢复拓扑配置吗？（保留当前监控历史库）`)) return;
+            try { await apiPost('/api/admin/backups/restore', { name: nm, restore_db: false }); showToast('已恢复拓扑配置'); await fetchData(); }
+            catch (e) { showToast(e.message, 'err'); }
+          });
+          body.querySelectorAll('[data-rst-all]').forEach(b => b.onclick = async () => {
+            const nm = b.getAttribute('data-rst-all');
+            if (!confirm(`确定从「${nm}」全量恢复（含拓扑配置与历史监控数据库）吗？`)) return;
+            try { await apiPost('/api/admin/backups/restore', { name: nm, restore_db: true }); showToast('已完成全量恢复'); await fetchData(); }
+            catch (e) { showToast(e.message, 'err'); }
+          });
+          body.querySelectorAll('[data-del-bak]').forEach(b => b.onclick = async () => {
+            const nm = b.getAttribute('data-del-bak');
+            if (!confirm(`确定删除备份「${nm}」吗？`)) return;
+            try { await apiPost('/api/admin/backups/delete', { name: nm }); showToast('备份已删除'); renderAdminBody(); }
+            catch (e) { showToast(e.message, 'err'); }
+          });
+        }).catch(e => { body.innerHTML = `<div class="empty-box">加载失败: ${esc(e.message)}</div>`; });
+        return;
+      }
+
       if (state.adminTab === 'settings') {
         const s = state.data.alertSettings || {};
+        const ch = state.data.alertChannels || {};
         body.innerHTML = `
           <div class="settings-grid">
             <form id="alertSettingsForm" class="panel-card">
-              <h4>告警策略与通道开关</h4>
+              <h4>告警策略与公开访问</h4>
               <label class="switch-row" style="cursor:pointer"><span>启用全局告警通知</span><input type="checkbox" name="enabled" ${s.enabled!==false?'checked':''} /></label>
               <div class="form-row2">
                 <label class="switch-row" style="cursor:pointer"><span>企业微信推送</span><input type="checkbox" name="wecom" ${s.wecom!==false?'checked':''} /></label>
@@ -1935,9 +2183,31 @@
                 <div class="field"><label>同告警冷却 (秒)</label><input name="cooldown_seconds" type="number" min="60" max="86400" class="input mono" value="${s.cooldown_seconds || 1800}" /></div>
                 <div class="field"><label>根因收敛最少链路数</label><input name="root_cause_min_links" type="number" min="2" max="20" class="input mono" value="${s.root_cause_min_links || 2}" /></div>
               </div>
+              <label class="switch-row" style="cursor:pointer">
+                <div><div style="font-size:13px;font-weight:500">开启公开只读状态页</div><div class="field-hint">开启后未登录访客可查看脱敏拓扑（隐藏真实目标 IP、编辑与后台入口）</div></div>
+                <input type="checkbox" name="public_readonly" ${state.data.publicReadonly?'checked':''} />
+              </label>
+              <details style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--card)">
+                <summary style="cursor:pointer;font-size:12.5px;font-weight:600">告警通道凭据配置（留空则保留现有配置）</summary>
+                <div class="form-grid" style="margin-top:10px">
+                  <div class="field-hint">Telegram：${ch.tgConfigured ? (ch.tgViaFile ? '已通过宿主机密钥文件配置' : '已配置') : '未配置'} · 企业微信：${ch.wecomConfigured ? (ch.wecomViaFile ? '已通过宿主机密钥文件配置' : '已配置') : '未配置'}</div>
+                  <div class="form-row2">
+                    <div class="field"><label>Telegram Bot Token</label><input name="telegram_bot_token" type="password" class="input mono" placeholder="${ch.tgConfigured?'已配置（留空不修改）':'输入 Bot Token'}" /></div>
+                    <div class="field"><label>Telegram Chat IDs (逗号分隔)</label><input name="telegram_chat_ids" class="input mono" value="${esc(ch.tgChatIds || '')}" placeholder="如：123456789" /></div>
+                  </div>
+                  <div class="form-row2">
+                    <div class="field"><label>企业微信 CorpID</label><input name="wecom_corp_id" class="input mono" value="${esc(ch.wecomCorpId || '')}" placeholder="ww..." /></div>
+                    <div class="field"><label>企业微信 AgentID</label><input name="wecom_agent_id" type="number" class="input mono" value="${ch.wecomAgentId || ''}" placeholder="1000005" /></div>
+                  </div>
+                  <div class="form-row2">
+                    <div class="field"><label>企业微信 Secret</label><input name="wecom_secret" type="password" class="input mono" placeholder="${ch.wecomConfigured?'已配置（留空不修改）':'输入 Secret'}" /></div>
+                    <div class="field"><label>企微 API 代理地址</label><input name="wecom_proxy_base" class="input mono" value="${esc(ch.wecomProxyBase || 'https://qyapi.weixin.qq.com')}" /></div>
+                  </div>
+                </div>
+              </details>
               <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">
                 <button type="button" id="testAlertBtn" class="btn">发送测试告警</button>
-                <button type="submit" class="btn solid">保存告警设置</button>
+                <button type="submit" class="btn solid">保存系统设置</button>
               </div>
             </form>
 
@@ -1955,16 +2225,6 @@
                 </div>
                 <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn solid">保存账号设置</button></div>
               </form>
-
-              <div class="panel-card">
-                <h4>拓扑配置备份与恢复</h4>
-                <div class="field-hint">导出完整的 topology.json（含分组、节点、探测目标和坐标），可用于迁移或灾备还原。</div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap">
-                  <button type="button" id="exportTopoCfgBtn" class="btn">导出配置 JSON</button>
-                  <button type="button" id="importTopoCfgBtn" class="btn">导入配置 JSON</button>
-                  <input type="file" id="importFileInput" accept=".json,application/json" class="hidden" />
-                </div>
-              </div>
             </div>
           </div>
         `;
@@ -1976,12 +2236,19 @@
               enabled: Boolean(fd.get('enabled')),
               wecom: Boolean(fd.get('wecom')),
               telegram: Boolean(fd.get('telegram')),
+              public_readonly: Boolean(fd.get('public_readonly')),
               fail_streak: Number(fd.get('fail_streak')),
               recover_streak: Number(fd.get('recover_streak')),
               cooldown_seconds: Number(fd.get('cooldown_seconds')),
               root_cause_min_links: Number(fd.get('root_cause_min_links')),
+              telegram_bot_token: fd.get('telegram_bot_token'),
+              telegram_chat_ids: fd.get('telegram_chat_ids'),
+              wecom_corp_id: fd.get('wecom_corp_id'),
+              wecom_agent_id: fd.get('wecom_agent_id'),
+              wecom_secret: fd.get('wecom_secret'),
+              wecom_proxy_base: fd.get('wecom_proxy_base'),
             });
-            showToast('告警设置已保存');
+            showToast('系统与告警设置已保存');
             await fetchData();
           } catch (err) { showToast(err.message, 'err'); }
         };
@@ -2013,26 +2280,6 @@
             e.target.querySelector('input[name="confirm_password"]').value = '';
             showToast(newPw ? `账号设置已更新（用户名：${state.data.username}）` : `用户名已修改为：${state.data.username}`);
           } catch (err) { showToast(err.message, 'err'); }
-        };
-        document.getElementById('exportTopoCfgBtn').onclick = async () => {
-          const r = await fetch('/api/admin/export');
-          const txt = await r.text();
-          const blob = new Blob([txt], { type: 'application/json' });
-          const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'link-topology-config.json'; a.click();
-        };
-        const fileIn = document.getElementById('importFileInput');
-        document.getElementById('importTopoCfgBtn').onclick = () => fileIn.click();
-        fileIn.onchange = async () => {
-          const f = fileIn.files[0];
-          if (!f) return;
-          if (!confirm(`确定导入「${f.name}」覆盖当前拓扑配置吗？`)) { fileIn.value = ''; return; }
-          try {
-            const parsed = JSON.parse(await f.text());
-            await apiPost('/api/admin/import', parsed);
-            showToast('配置已导入并生效');
-            await fetchData();
-          } catch (err) { showToast('导入失败: ' + err.message, 'err'); }
-          fileIn.value = '';
         };
       }
     }
@@ -2070,21 +2317,25 @@
       }
 
       document.querySelectorAll('#rangeTabs button').forEach(b => b.classList.toggle('active', b.getAttribute('data-range') === state.range));
+      document.getElementById('flowToggleBtn').classList.toggle('active', state.flowAnim);
       document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
       document.getElementById('targetToggleBtn').classList.toggle('active', state.showPorts);
       document.getElementById('zoomLabel').textContent = `${Math.round(state.zoom * 100)}%`;
+
+      updateEditBarUi();
+      renderTopology(links);
 
       const hint = document.getElementById('selectionHint'), clr = document.getElementById('clearSelectionBtn');
       if (state.editMode) {
         hint.textContent = '编辑模式：拖动节点调位置 · 点击节点/连线直接编辑';
         clr.classList.add('hidden');
       } else if (state.selectedNode && state.data.nodes[state.selectedNode]) {
-        hint.textContent = `当前节点：${state.data.nodes[state.selectedNode].name}（再次点击查看详情）`;
+        hint.textContent = `当前节点：${state.data.nodes[state.selectedNode].name}${state.e2eSummary}（再次点击查看详情）`;
         clr.classList.remove('hidden');
       } else if (state.selectedLink) {
         const lk = links.find(x => x.id === state.selectedLink);
         if (lk && state.data.nodes[lk.src] && state.data.nodes[lk.dst]) {
-          hint.textContent = `当前链路：${state.data.nodes[lk.src].name} → ${state.data.nodes[lk.dst].name}（再次点击查看详情）`;
+          hint.textContent = `当前链路：${state.data.nodes[lk.src].name} → ${state.data.nodes[lk.dst].name}${state.e2eSummary}（再次点击查看详情）`;
           clr.classList.remove('hidden');
         } else {
           state.selectedLink = null;
@@ -2096,8 +2347,6 @@
         clr.classList.add('hidden');
       }
 
-      updateEditBarUi();
-      renderTopology(links);
       renderCards(links);
     }
 
@@ -2113,6 +2362,15 @@
       else { const j = await r.json().catch(() => ({})); err.textContent = j.error || '登录失败'; }
     };
     document.getElementById('logoutBtn').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); closeDrawer(); closeAdmin(); checkAuth(); };
+    document.getElementById('adminLoginBtn').onclick = () => {
+      document.getElementById('appView').classList.add('hidden');
+      document.getElementById('loginView').classList.remove('hidden');
+    };
+    document.getElementById('flowToggleBtn').onclick = () => {
+      state.flowAnim = !state.flowAnim;
+      localStorage.setItem('lm_flow_anim', state.flowAnim ? '1' : '0');
+      renderAll();
+    };
     document.getElementById('themeBtn').onclick = () => {
       const cur = document.documentElement.getAttribute('data-theme');
       const next = cur === 'dark' ? 'light' : 'dark';

@@ -26,8 +26,11 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import sys
+import tarfile
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -40,6 +43,7 @@ CONFIG_PATH = Path(os.environ.get("LINK_MONITOR_CONFIG", "/etc/link-monitor/conf
 TOPOLOGY_PATH = Path(os.environ.get("LINK_MONITOR_TOPOLOGY", "/etc/link-monitor/topology.json"))
 DATA_DIR = Path(os.environ.get("LINK_MONITOR_DATA_DIR", "/var/lib/link-monitor"))
 DB_PATH = DATA_DIR / "metrics.db"
+BACKUP_DIR = DATA_DIR / "backups"
 INDEX_HTML = APP_DIR / "index.html"
 PROBE_DIR = APP_DIR / "probe"
 
@@ -76,6 +80,7 @@ ALERT_LOCK = threading.Lock()
 TOPO_LOCK = threading.Lock()
 CFG_LOCK = threading.Lock()
 HB_LOCK = threading.Lock()
+BACKUP_LOCK = threading.Lock()
 WECOM_TOKEN_LOCK = threading.Lock()
 
 CONFIG_CACHE: dict = {}
@@ -389,23 +394,81 @@ def init_db() -> None:
                     bad_streak INTEGER NOT NULL DEFAULT 0,
                     ok_streak INTEGER NOT NULL DEFAULT 0,
                     last_alert_ts INTEGER NOT NULL DEFAULT 0,
-                    last_level TEXT NOT NULL DEFAULT 'ok'
+                    last_level TEXT NOT NULL DEFAULT 'ok',
+                    alert_started_ts INTEGER NOT NULL DEFAULT 0
                 );
+
+                CREATE TABLE IF NOT EXISTS alert_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts INTEGER NOT NULL,
+                    level TEXT NOT NULL,
+                    event_key TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    detail TEXT NOT NULL,
+                    duration_sec INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_alert_events_ts ON alert_events(ts);
                 """
+            )
+            try:
+                conn.execute("ALTER TABLE alert_state ADD COLUMN alert_started_ts INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def log_alert_event(level: str, event_key: str, title: str, detail: str, duration_sec: int = 0) -> None:
+    now = int(time.time())
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            conn.execute(
+                "INSERT INTO alert_events(ts, level, event_key, title, detail, duration_sec) VALUES (?, ?, ?, ?, ?, ?)",
+                (now, level, event_key, title[:160], detail[:500], max(0, int(duration_sec))),
             )
             conn.commit()
         finally:
             conn.close()
 
 
+def list_alert_events(limit: int = 100) -> list[dict]:
+    limit = max(1, min(300, int(limit)))
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            rows = conn.execute(
+                "SELECT id, ts, level, event_key, title, detail, duration_sec FROM alert_events ORDER BY ts DESC, id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        finally:
+            conn.close()
+    return [
+        {
+            "id": r[0],
+            "ts": r[1],
+            "ts_cst": dt.datetime.fromtimestamp(r[1], CST).strftime("%m/%d %H:%M:%S"),
+            "level": r[2],
+            "key": r[3],
+            "title": r[4],
+            "detail": r[5],
+            "durationSec": r[6],
+        }
+        for r in rows
+    ]
+
+
 def prune_old_samples() -> None:
     cfg = get_config()
     retention_days = int(cfg.get("retention_days", 7))
     cutoff = int(time.time()) - retention_days * 86400
+    event_cutoff = int(time.time()) - 30 * 86400
     with DB_LOCK:
         conn = db_connect()
         try:
             conn.execute("DELETE FROM samples WHERE ts < ?", (cutoff,))
+            conn.execute("DELETE FROM alert_events WHERE ts < ?", (event_cutoff,))
             conn.commit()
         finally:
             conn.close()
@@ -450,7 +513,7 @@ def node_label(nodes: dict[str, dict], nid: str) -> str:
     return n["name"] if n else nid
 
 
-def compute_topology_payload(range_key: str) -> dict:
+def compute_topology_payload(range_key: str, is_admin: bool = True) -> dict:
     topo = get_topology_snapshot()
     cfg = get_config()
     chains = topo["chains"]
@@ -535,8 +598,15 @@ def compute_topology_payload(range_key: str) -> dict:
             min_rtt = round(s_rtts[0], 1)
             max_rtt = round(s_rtts[-1], 1)
             p95_rtt = round(s_rtts[min(len(s_rtts) - 1, int(len(s_rtts) * 0.95))], 1)
+            if len(ok_rtts) >= 2:
+                diffs = [abs(ok_rtts[i] - ok_rtts[i - 1]) for i in range(1, len(ok_rtts))]
+                jitter_rtt = round(sum(diffs) / len(diffs), 1)
+            else:
+                jitter_rtt = 0.0
         else:
-            avg_rtt = min_rtt = max_rtt = p95_rtt = None
+            avg_rtt = min_rtt = max_rtt = p95_rtt = jitter_rtt = None
+
+        sla_pct = round(((total_probes - failed_probes) / total_probes) * 100.0, 2) if total_probes else None
 
         buckets = 60
         series: list[dict] = []
@@ -567,6 +637,8 @@ def compute_topology_payload(range_key: str) -> dict:
             "min": min_rtt,
             "max": max_rtt,
             "p95": p95_rtt,
+            "jitter": jitter_rtt,
+            "sla": sla_pct,
             "tcpFail": win_fail_pct,
             "recentFail": recent_fail_pct,
             "failedProbes": failed_probes,
@@ -622,6 +694,26 @@ def compute_topology_payload(range_key: str) -> dict:
                 "message": f"链路 {src_name} → {dst_name} {('异常' if l['status']=='error' else '告警')}：当前 {rtt_s}，近 5 分钟失败率 {l['recentFail']:.1f}%，近 5 分钟 ICMP 丢包 {l['recentIcmpLoss']:.1f}%",
             })
 
+    if not is_admin:
+        # Strip sensitive target hosts and admin metadata for public read-only view
+        sanitized_links = []
+        for l in out_links:
+            c = dict(l)
+            for secret_k in ("probeHost", "probePort", "probeMode", "probeIpv6", "probeIcmp"):
+                c.pop(secret_k, None)
+            sanitized_links.append(c)
+        return {
+            "now": now,
+            "now_cst": dt.datetime.fromtimestamp(now, CST).strftime("%m/%d %H:%M:%S"),
+            "range": range_key,
+            "readonly": True,
+            "chains": chains,
+            "nodes": nodes,
+            "links": sanitized_links,
+            "layout": layout,
+            "alerts": active_alerts,
+        }
+
     # Merge probe heartbeats with latest DB push timestamps per source node
     with HB_LOCK:
         hb_copy = copy.deepcopy(NODE_HEARTBEATS)
@@ -642,10 +734,35 @@ def compute_topology_payload(range_key: str) -> dict:
         "root_cause_min_links": min_rc,
     }
 
+    tg_file_ok = bool(acfg.get("telegram_token_file") and Path(str(acfg.get("telegram_token_file"))).exists())
+    wc_file_ok = bool(acfg.get("wecom_config_file") and Path(str(acfg.get("wecom_config_file"))).exists())
+    alert_channels = {
+        "tgConfigured": bool(acfg.get("telegram_bot_token")) or tg_file_ok,
+        "tgViaFile": tg_file_ok,
+        "tgChatIds": ",".join(str(x) for x in (acfg.get("telegram_chat_ids") or [])),
+        "wecomConfigured": bool(acfg.get("wecom_corp_id") and acfg.get("wecom_secret")) or wc_file_ok,
+        "wecomViaFile": wc_file_ok,
+        "wecomCorpId": str(acfg.get("wecom_corp_id", "")),
+        "wecomAgentId": int(acfg.get("wecom_agent_id") or 0),
+        "wecomProxyBase": str(acfg.get("wecom_proxy_base", "https://qyapi.weixin.qq.com")),
+        "wecomToUser": str(acfg.get("wecom_to_user", "@all")),
+    }
+
+    bcfg = cfg.get("backup", {})
+    backup_settings = {
+        "enabled": bool(bcfg.get("enabled", True)),
+        "interval_hours": int(bcfg.get("interval_hours", 24)),
+        "retention_count": int(bcfg.get("retention_count", 14)),
+        "include_db": bool(bcfg.get("include_db", True)),
+        "telegram_push": bool(bcfg.get("telegram_push", False)),
+    }
+
     return {
         "now": now,
         "now_cst": dt.datetime.fromtimestamp(now, CST).strftime("%m/%d %H:%M:%S"),
         "range": range_key,
+        "readonly": False,
+        "publicReadonly": bool(cfg.get("public_readonly", False)),
         "domain": cfg.get("domain", ""),
         "username": str(cfg.get("web_username", "admin")).strip() or "admin",
         "chains": chains,
@@ -654,15 +771,15 @@ def compute_topology_payload(range_key: str) -> dict:
         "layout": layout,
         "heartbeats": hb_copy,
         "alertSettings": safe_alert_settings,
+        "alertChannels": alert_channels,
+        "backupSettings": backup_settings,
         "alerts": active_alerts,
     }
 
 
-def _send_telegram(html_msg: str, acfg: dict) -> tuple[bool, str]:
+def _resolve_telegram_creds(acfg: dict) -> tuple[str, list]:
     token = str(acfg.get("telegram_bot_token", "")).strip()
     chat_ids = list(acfg.get("telegram_chat_ids") or [])
-
-    # Optional external config files (e.g. shared bot secrets on host)
     cfg_file = str(acfg.get("telegram_config_file", "")).strip()
     tok_file = str(acfg.get("telegram_token_file", "")).strip()
     if cfg_file and Path(cfg_file).exists():
@@ -671,7 +788,11 @@ def _send_telegram(html_msg: str, acfg: dict) -> tuple[bool, str]:
             chat_ids = list(j.get("allowed_user_ids") or j.get("chat_ids") or [])
     if not token and tok_file and Path(tok_file).exists():
         token = Path(tok_file).read_text(encoding="utf-8").strip()
+    return token, chat_ids
 
+
+def _send_telegram(html_msg: str, acfg: dict) -> tuple[bool, str]:
+    token, chat_ids = _resolve_telegram_creds(acfg)
     if not token or not chat_ids:
         return False, "Telegram token or chat_ids not configured"
 
@@ -688,6 +809,36 @@ def _send_telegram(html_msg: str, acfg: dict) -> tuple[bool, str]:
             body = json.loads(resp.read().decode("utf-8"))
             if not body.get("ok"):
                 return False, f"chat {cid}: {body}"
+    return True, "ok"
+
+
+def _send_telegram_document(filename: str, content: bytes, caption: str, acfg: dict) -> tuple[bool, str]:
+    token, chat_ids = _resolve_telegram_creds(acfg)
+    if not token or not chat_ids:
+        return False, "Telegram not configured"
+    boundary = "----LinkMonitorBoundary" + secrets.token_hex(8)
+    url = f"https://api.telegram.org/bot{token}/sendDocument"
+    for cid in chat_ids:
+        parts = [
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{cid}\r\n".encode(),
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n{caption}\r\n".encode(),
+            (
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\n"
+                f"Content-Type: application/octet-stream\r\n\r\n"
+            ).encode() + content + b"\r\n",
+            f"--{boundary}--\r\n".encode(),
+        ]
+        body_bytes = b"".join(parts)
+        req = urllib.request.Request(
+            url,
+            data=body_bytes,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+            if not res.get("ok"):
+                return False, f"chat {cid}: {res}"
     return True, "ok"
 
 
@@ -874,7 +1025,7 @@ def _evaluate_alerts() -> None:
                 "recover_lines": rec_lines,
             }
 
-        notifications: list[tuple[str, list[str]]] = []
+        notifications: list[tuple[str, list[str], str, str, int]] = []
         with DB_LOCK:
             conn = db_connect()
             try:
@@ -883,10 +1034,10 @@ def _evaluate_alerts() -> None:
                     if lvl == "suppressed":
                         continue
                     row = conn.execute(
-                        "SELECT status, bad_streak, ok_streak, last_alert_ts, last_level FROM alert_state WHERE key = ?",
+                        "SELECT status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts FROM alert_state WHERE key = ?",
                         (key,),
                     ).fetchone()
-                    status, bad_s, ok_s, last_ts, last_lvl = row if row else ("ok", 0, 0, 0, "ok")
+                    status, bad_s, ok_s, last_ts, last_lvl, started_ts = row if row else ("ok", 0, 0, 0, "ok", 0)
 
                     if lvl in ("warning", "error"):
                         bad_s += 1
@@ -894,8 +1045,11 @@ def _evaluate_alerts() -> None:
                         should_notify = False
                         if status == "ok" and bad_s >= fail_streak_req:
                             status = "alerting"
+                            started_ts = now
                             should_notify = True
                         elif status == "alerting":
+                            if not started_ts:
+                                started_ts = last_ts or now
                             if lvl == "error" and last_lvl == "warning":
                                 should_notify = True
                             elif (now - last_ts) >= cooldown:
@@ -903,38 +1057,217 @@ def _evaluate_alerts() -> None:
                         if should_notify:
                             last_ts = now
                             last_lvl = lvl
-                            notifications.append((info["title"], info["lines"]))
+                            notifications.append((info["title"], info["lines"], lvl, key, 0))
                     else:
                         bad_s = 0
                         if status == "alerting":
                             ok_s += 1
                             if ok_s >= recover_streak_req:
+                                dur = max(0, now - started_ts) if started_ts else 0
                                 status = "ok"
                                 ok_s = 0
                                 last_lvl = "ok"
-                                notifications.append((info["recover_title"], info["recover_lines"]))
+                                started_ts = 0
+                                rec_lines = list(info["recover_lines"])
+                                if dur >= 60:
+                                    mins, secs = divmod(dur, 60)
+                                    rec_lines.insert(1, f"异常持续：{mins} 分 {secs} 秒")
+                                notifications.append((info["recover_title"], rec_lines, "recover", key, dur))
 
                     conn.execute(
                         """
-                        INSERT INTO alert_state(key, status, bad_streak, ok_streak, last_alert_ts, last_level)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                        INSERT INTO alert_state(key, status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(key) DO UPDATE SET
                             status=excluded.status,
                             bad_streak=excluded.bad_streak,
                             ok_streak=excluded.ok_streak,
                             last_alert_ts=excluded.last_alert_ts,
-                            last_level=excluded.last_level
+                            last_level=excluded.last_level,
+                            alert_started_ts=excluded.alert_started_ts
                         """,
-                        (key, status, bad_s, ok_s, last_ts, last_lvl),
+                        (key, status, bad_s, ok_s, last_ts, last_lvl, started_ts),
                     )
                 conn.commit()
             finally:
                 conn.close()
 
-        for title, lines in notifications:
+        for title, lines, ev_lvl, ev_key, dur in notifications:
+            log_alert_event(ev_lvl, ev_key, title, " | ".join(lines), dur)
             dispatch_alert(title, lines)
     finally:
         ALERT_LOCK.release()
+
+
+# ---- Manual & Scheduled Hot Backup Engine ----
+BACKUP_NAME_RE = re.compile(r"^link-monitor-[a-z]+-\d{8}-\d{6}\.tar\.gz$")
+
+
+def list_backups() -> list[dict]:
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    items = []
+    for p in sorted(BACKUP_DIR.glob("link-monitor-*.tar.gz"), reverse=True):
+        if not BACKUP_NAME_RE.match(p.name):
+            continue
+        st = p.stat()
+        parts = p.name.split("-")
+        reason = parts[2] if len(parts) >= 4 else "manual"
+        items.append({
+            "name": p.name,
+            "reason": reason,
+            "size": st.st_size,
+            "ts": int(st.st_mtime),
+            "ts_cst": dt.datetime.fromtimestamp(st.st_mtime, CST).strftime("%Y-%m-%d %H:%M:%S"),
+        })
+    return items
+
+
+def create_backup(reason: str = "manual", include_db: bool = True, telegram_push: bool = False) -> dict:
+    reason_clean = re.sub(r"[^a-z]", "", reason.lower()) or "manual"
+    cfg = get_config()
+    bcfg = cfg.get("backup", {})
+    retention = max(1, min(100, int(bcfg.get("retention_count", 14))))
+
+    with BACKUP_LOCK:
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        now_dt = dt.datetime.now(CST)
+        stamp = now_dt.strftime("%Y%m%d-%H%M%S")
+        archive_name = f"link-monitor-{reason_clean}-{stamp}.tar.gz"
+        archive_path = BACKUP_DIR / archive_name
+
+        topo_bytes = json.dumps(get_topology_snapshot(), ensure_ascii=False, indent=2).encode("utf-8")
+
+        with tempfile.TemporaryDirectory(prefix="lm-bak-") as td:
+            td_path = Path(td)
+            (td_path / "topology.json").write_bytes(topo_bytes)
+            meta = {
+                "created_at": now_dt.strftime("%Y-%m-%d %H:%M:%S CST"),
+                "reason": reason_clean,
+                "include_db": bool(include_db),
+                "domain": cfg.get("domain", ""),
+            }
+            (td_path / "manifest.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            if include_db and DB_PATH.exists():
+                db_dst = td_path / "metrics.db"
+                with DB_LOCK:
+                    src_conn = sqlite3.connect(str(DB_PATH), timeout=15)
+                    dst_conn = sqlite3.connect(str(db_dst))
+                    try:
+                        src_conn.backup(dst_conn)
+                    finally:
+                        dst_conn.close()
+                        src_conn.close()
+
+            tmp_tar = archive_path.with_suffix(".gz.tmp")
+            with tarfile.open(tmp_tar, "w:gz") as tf:
+                for fn in ("manifest.json", "topology.json", "metrics.db"):
+                    fp = td_path / fn
+                    if fp.exists():
+                        tf.add(fp, arcname=fn)
+            os.chmod(tmp_tar, 0o600)
+            os.replace(tmp_tar, archive_path)
+
+        # Rotate old archives
+        all_files = sorted(BACKUP_DIR.glob("link-monitor-*.tar.gz"), reverse=True)
+        for old_f in all_files[retention:]:
+            try:
+                old_f.unlink()
+            except Exception:
+                pass
+
+        tg_status = None
+        if telegram_push:
+            try:
+                cap = f"📦 Link-Topology 备份 ({reason_clean}) · {now_dt.strftime('%Y-%m-%d %H:%M:%S CST')}\n仅含 topology.json（零密钥），可直接导入恢复。"
+                ok, msg = _send_telegram_document(f"topology-{stamp}.json", topo_bytes, cap, cfg.get("alert", {}))
+                tg_status = {"ok": ok, "msg": msg}
+            except Exception as exc:
+                tg_status = {"ok": False, "msg": str(exc)}
+
+        st = archive_path.stat()
+        log_alert_event("info", "backup", f"📦 已创建备份 ({'自动' if reason_clean=='auto' else '手动'})", f"{archive_name} ({round(st.st_size/1024, 1)} KB)", 0)
+        return {
+            "name": archive_name,
+            "reason": reason_clean,
+            "size": st.st_size,
+            "ts": int(st.st_mtime),
+            "ts_cst": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+            "telegram": tg_status,
+        }
+
+
+def restore_backup(name: str, restore_db: bool = False) -> dict:
+    if not BACKUP_NAME_RE.match(name):
+        raise ValueError("无效的备份文件名")
+    archive_path = BACKUP_DIR / name
+    if not archive_path.exists():
+        raise FileNotFoundError("备份文件不存在")
+
+    with BACKUP_LOCK:
+        with tempfile.TemporaryDirectory(prefix="lm-rst-") as td:
+            td_path = Path(td)
+            with tarfile.open(archive_path, "r:gz") as tf:
+                for member in tf.getmembers():
+                    if member.name in ("topology.json", "metrics.db") and member.isfile():
+                        data = tf.extractfile(member)
+                        if data:
+                            (td_path / member.name).write_bytes(data.read())
+
+            topo_file = td_path / "topology.json"
+            if not topo_file.exists():
+                raise ValueError("备份包缺少 topology.json")
+            loaded = json.loads(topo_file.read_text(encoding="utf-8"))
+            with TOPO_LOCK:
+                TOPOLOGY_STATE.clear()
+                TOPOLOGY_STATE.update(_normalize_topology(loaded))
+                _save_topology_unlocked()
+
+            db_restored = False
+            db_file = td_path / "metrics.db"
+            if restore_db and db_file.exists():
+                with DB_LOCK:
+                    src_conn = sqlite3.connect(str(db_file))
+                    dst_conn = sqlite3.connect(str(DB_PATH), timeout=15)
+                    try:
+                        src_conn.backup(dst_conn)
+                        db_restored = True
+                    finally:
+                        dst_conn.close()
+                        src_conn.close()
+
+    log_alert_event("info", "backup", "♻️ 已从备份恢复配置", f"快照：{name}（{'含历史库' if db_restored else '仅拓扑配置'}）", 0)
+    return {"ok": True, "db_restored": db_restored}
+
+
+def delete_backup(name: str) -> None:
+    if not BACKUP_NAME_RE.match(name):
+        raise ValueError("无效的备份文件名")
+    p = BACKUP_DIR / name
+    if not p.exists():
+        raise FileNotFoundError("备份文件不存在")
+    p.unlink()
+
+
+def backup_loop() -> None:
+    while True:
+        time.sleep(600)
+        try:
+            cfg = get_config()
+            bcfg = cfg.get("backup", {})
+            if not bcfg.get("enabled", True):
+                continue
+            interval_sec = max(3600, int(bcfg.get("interval_hours", 24)) * 3600)
+            existing = list_backups()
+            last_auto = next((b["ts"] for b in existing if b["reason"] == "auto"), 0)
+            if (int(time.time()) - last_auto) >= interval_sec:
+                create_backup(
+                    reason="auto",
+                    include_db=bool(bcfg.get("include_db", True)),
+                    telegram_push=bool(bcfg.get("telegram_push", False)),
+                )
+        except Exception as exc:
+            print(f"[backup] auto backup error: {exc}", flush=True)
 
 
 def build_install_script(kind: str, node: str, port: int, base_url: str, exp: str, sig: str, cfg: dict) -> str:
@@ -1162,16 +1495,72 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/api/auth/me":
-            self._send_json(200, {"authenticated": self._is_authenticated()})
+            cfg = get_config()
+            self._send_json(200, {
+                "authenticated": self._is_authenticated(),
+                "public_readonly": bool(cfg.get("public_readonly", False)),
+            })
             return
 
         if path == "/api/topology":
-            if not self._require_auth():
+            cfg = get_config()
+            is_auth = self._is_authenticated()
+            if not is_auth and not cfg.get("public_readonly", False):
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
                 return
             range_key = qs.get("range", ["30m"])[0]
             if range_key not in RANGE_SECONDS:
                 range_key = "30m"
-            self._send_json(200, compute_topology_payload(range_key))
+            self._send_json(200, compute_topology_payload(range_key, is_admin=is_auth))
+            return
+
+        if path == "/api/admin/events":
+            if not self._require_auth():
+                return
+            try:
+                lim = int(qs.get("limit", ["100"])[0])
+            except ValueError:
+                lim = 100
+            self._send_json(200, {"ok": True, "events": list_alert_events(lim)})
+            return
+
+        if path == "/api/admin/backups":
+            if not self._require_auth():
+                return
+            cfg = get_config()
+            bcfg = cfg.get("backup", {})
+            self._send_json(200, {
+                "ok": True,
+                "backups": list_backups(),
+                "settings": {
+                    "enabled": bool(bcfg.get("enabled", True)),
+                    "interval_hours": int(bcfg.get("interval_hours", 24)),
+                    "retention_count": int(bcfg.get("retention_count", 14)),
+                    "include_db": bool(bcfg.get("include_db", True)),
+                    "telegram_push": bool(bcfg.get("telegram_push", False)),
+                },
+            })
+            return
+
+        if path == "/api/admin/backups/download":
+            if not self._require_auth():
+                return
+            name = qs.get("name", [""])[0].strip()
+            if not BACKUP_NAME_RE.match(name):
+                self._send_json(400, {"ok": False, "error": "无效的文件名"})
+                return
+            fp = BACKUP_DIR / name
+            if not fp.exists():
+                self._send_json(404, {"ok": False, "error": "备份不存在"})
+                return
+            raw = fp.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
             return
 
         if path == "/api/admin/export":
@@ -1367,6 +1756,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             body = self._read_json() or {}
             cfg = get_config()
+            if "public_readonly" in body:
+                cfg["public_readonly"] = bool(body["public_readonly"])
             acfg = cfg.setdefault("alert", {})
             try:
                 acfg["enabled"] = bool(body.get("enabled", acfg.get("enabled", True)))
@@ -1378,6 +1769,97 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 acfg["root_cause_min_links"] = max(2, min(20, int(body.get("root_cause_min_links", acfg.get("root_cause_min_links", 2)))))
             except (ValueError, TypeError):
                 self._send_json(400, {"ok": False, "error": "告警参数无效"})
+                return
+            # Optional web-configured channel credentials (blank secret keeps existing)
+            if "telegram_bot_token" in body and str(body["telegram_bot_token"]).strip():
+                acfg["telegram_bot_token"] = str(body["telegram_bot_token"]).strip()
+            if "telegram_chat_ids" in body:
+                raw_ids = str(body["telegram_chat_ids"]).strip()
+                if raw_ids:
+                    acfg["telegram_chat_ids"] = [x.strip() for x in re.split(r"[,;\s]+", raw_ids) if x.strip()]
+            if "wecom_corp_id" in body and str(body["wecom_corp_id"]).strip():
+                acfg["wecom_corp_id"] = str(body["wecom_corp_id"]).strip()
+            if "wecom_agent_id" in body:
+                try:
+                    aid = int(body["wecom_agent_id"] or 0)
+                    if aid > 0:
+                        acfg["wecom_agent_id"] = aid
+                except (ValueError, TypeError):
+                    pass
+            if "wecom_secret" in body and str(body["wecom_secret"]).strip():
+                acfg["wecom_secret"] = str(body["wecom_secret"]).strip()
+            if "wecom_proxy_base" in body and str(body["wecom_proxy_base"]).strip():
+                acfg["wecom_proxy_base"] = str(body["wecom_proxy_base"]).strip()
+            if "wecom_to_user" in body and str(body["wecom_to_user"]).strip():
+                acfg["wecom_to_user"] = str(body["wecom_to_user"]).strip()
+            save_config(cfg)
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/admin/events/clear":
+            if not self._require_auth():
+                return
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    conn.execute("DELETE FROM alert_events")
+                    conn.commit()
+                finally:
+                    conn.close()
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/admin/backups/create":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            try:
+                info = create_backup(
+                    reason="manual",
+                    include_db=bool(body.get("include_db", True)),
+                    telegram_push=bool(body.get("telegram_push", False)),
+                )
+                self._send_json(200, {"ok": True, "backup": info})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/admin/backups/restore":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            try:
+                res = restore_backup(str(body.get("name", "")).strip(), restore_db=bool(body.get("restore_db", False)))
+                self._send_json(200, res)
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/admin/backups/delete":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            try:
+                delete_backup(str(body.get("name", "")).strip())
+                self._send_json(200, {"ok": True})
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/admin/backups/settings":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            cfg = get_config()
+            bcfg = cfg.setdefault("backup", {})
+            try:
+                bcfg["enabled"] = bool(body.get("enabled", bcfg.get("enabled", True)))
+                bcfg["interval_hours"] = max(1, min(720, int(body.get("interval_hours", bcfg.get("interval_hours", 24)))))
+                bcfg["retention_count"] = max(1, min(100, int(body.get("retention_count", bcfg.get("retention_count", 14)))))
+                bcfg["include_db"] = bool(body.get("include_db", bcfg.get("include_db", True)))
+                bcfg["telegram_push"] = bool(body.get("telegram_push", bcfg.get("telegram_push", False)))
+            except (ValueError, TypeError):
+                self._send_json(400, {"ok": False, "error": "备份参数无效"})
                 return
             save_config(cfg)
             self._send_json(200, {"ok": True})
@@ -1392,6 +1874,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if cfg.get("domain"):
                 lines.append(f"看板：https://{cfg['domain']}")
             res = dispatch_alert("🔔 全网链路拓扑监控告警测试", lines, force=True)
+            log_alert_event("info", "test", "🔔 告警通道测试", json.dumps(res, ensure_ascii=False), 0)
             self._send_json(200, {"ok": True, "results": res})
             return
 
@@ -1859,6 +2342,7 @@ def main() -> None:
     load_topology()
     init_db()
     threading.Thread(target=prune_loop, daemon=True).start()
+    threading.Thread(target=backup_loop, daemon=True).start()
     listen_host = cfg.get("listen_host", "127.0.0.1")
     listen_port = int(cfg.get("listen_port", 18860))
     server = ThreadedHTTPServer((listen_host, listen_port), Handler)

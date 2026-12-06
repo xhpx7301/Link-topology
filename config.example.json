@@ -6,8 +6,16 @@
   "push_token": "REPLACE_WITH_RANDOM_HEX_TOKEN",
   "session_secret": "REPLACE_WITH_RANDOM_HEX_SECRET",
   "web_username": "admin",
+  "public_readonly": false,
   "web_password_salt": "GENERATED_BY_INSTALLER",
   "web_password_hash": "GENERATED_BY_INSTALLER",
+  "backup": {
+    "enabled": true,
+    "interval_hours": 24,
+    "retention_count": 14,
+    "include_db": true,
+    "telegram_push": false
+  },
   "alert": {
     "enabled": true,
     "wecom": false,
