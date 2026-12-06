@@ -533,6 +533,9 @@
     }
     .admin-head h2 { margin: 0; font-size: 16px; }
     .admin-tabs { display: flex; align-items: center; gap: 6px; padding: 10px 20px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 60%, var(--card)); overflow-x: auto; }
+    .admin-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; padding: 12px 20px 0; }
+    .admin-filters .input { flex: 0 1 240px; min-width: 0; }
+    .admin-group-filter { flex: 0 1 180px; min-width: 135px; }
     .admin-body { padding: 18px 20px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 16px; }
     .admin-body.anim-in { animation: panelFade 0.15s ease; }
     .admin-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
@@ -765,6 +768,12 @@
         <button data-atab="backups" class="tab-btn">备份与恢复</button>
         <button data-atab="settings" class="tab-btn">系统与账号</button>
       </div>
+      <div id="adminFilters" class="admin-filters hidden">
+        <input id="adminNodeSearch" class="input" type="search" aria-label="搜索节点" placeholder="搜索节点名称或 ID" />
+        <div class="admin-group-filter">
+          <select id="adminGroupFilter" class="select" aria-label="按分组筛选"><option value="all">全部分组</option></select>
+        </div>
+      </div>
       <div id="adminBody" class="admin-body"></div>
     </div>
   </div>
@@ -847,6 +856,7 @@
       drawerOpen: false,
       adminOpen: false,
       adminTab: 'nodes',
+      adminFilters: { nodes: { query: '', group: 'all' }, links: { query: '', group: 'all' } },
       activeCmd: null,
       eventsCache: null,
       backupsCache: null,
@@ -1074,6 +1084,10 @@
     function resetAuthCaches() {
       state.rangeCache = {};
       state.topologyRequests = {};
+      for (const filters of Object.values(state.adminFilters)) {
+        filters.query = '';
+        filters.group = 'all';
+      }
       state.eventsCache = null;
       state.backupsCache = null;
       state.activeCmd = null;
@@ -2821,11 +2835,35 @@
     function closeAdmin() {
       state.adminOpen = false;
       state.activeCmd = null;
+      closeAllCustomSelects();
       document.getElementById('adminBackdrop').classList.add('hidden');
     }
 
     function renderAdminTabs() {
       document.querySelectorAll('#adminTabs button').forEach(b => b.classList.toggle('active', b.getAttribute('data-atab') === state.adminTab));
+    }
+
+    function syncAdminFilters(filters) {
+      const bar = document.getElementById('adminFilters');
+      bar.classList.toggle('hidden', !filters);
+      if (!filters) return;
+
+      const search = document.getElementById('adminNodeSearch');
+      if (search.value !== filters.query) search.value = filters.query;
+      const group = document.getElementById('adminGroupFilter');
+      const chains = getChains();
+      const signature = JSON.stringify(chains);
+      const optionsChanged = group.dataset.chainSignature !== signature;
+      if (optionsChanged) {
+        group.dataset.chainSignature = signature;
+        group.replaceChildren(new Option('全部分组', 'all'), ...chains.map(c => new Option(c.name, c.id)));
+      }
+      if (filters.group !== 'all' && !chains.some(c => c.id === filters.group)) filters.group = 'all';
+      if (optionsChanged || group.value !== filters.group) {
+        group.value = filters.group;
+        group._syncCSelect?.();
+      }
+      group.parentElement.querySelector('.cselect-btn')?.setAttribute('aria-label', `按分组筛选，当前为${group.selectedOptions[0].textContent}`);
     }
 
     async function requestInstallCmd(nodeId, kind = 'probe', echoPort = 18707) {
@@ -2860,6 +2898,13 @@
     function renderAdminBody(animate = true) {
       if (!state.data) return;
       const body = document.getElementById('adminBody');
+      const filters = state.adminFilters[state.adminTab];
+      syncAdminFilters(filters);
+      const query = filters?.query.trim().toLowerCase() || '';
+      const group = filters?.group || 'all';
+      const matchesNode = id => !query || Boolean(id && (
+        id.toLowerCase().includes(query) || state.data.nodes[id]?.name?.toLowerCase().includes(query)
+      ));
       if (animate) {
         body.classList.remove('anim-in');
         void body.offsetWidth;
@@ -2886,7 +2931,8 @@
             <div class="field-hint">${esc(active.notes[active.kind])}</div>
           </div>` : '';
 
-        const rows = nodes.map(n => {
+        const filteredNodes = nodes.filter(n => matchesNode(n.id) && (group === 'all' || n.chains?.includes(group)));
+        const rows = filteredNodes.map(n => {
           const isTarget = n.kind === 'target';
           const outCnt = realLinks.filter(l => (l.probeNode || l.src) === n.id).length;
           const hb = hbs[n.id];
@@ -2931,7 +2977,7 @@
           <div class="tbl-wrap">
             <table class="tbl">
               <thead><tr><th>节点名称</th><th>节点 ID</th><th>角色</th><th>脱敏 IP</th><th>探针任务</th><th>探针状态</th><th>操作</th></tr></thead>
-              <tbody>${rows}</tbody>
+              <tbody>${rows || '<tr><td colspan="7" style="text-align:center;color:var(--muted)">暂无匹配的节点</td></tr>'}</tbody>
             </table>
           </div>
         `;
@@ -2961,7 +3007,9 @@
       }
 
       if (state.adminTab === 'links') {
-        const rows = realLinks.map(l => {
+        const filteredLinks = realLinks.filter(l => (group === 'all' || l.chain === group)
+          && (matchesNode(l.src) || matchesNode(l.dst) || matchesNode(l.probeNode)));
+        const rows = filteredLinks.map(l => {
           const s = state.data.nodes[l.src], d = state.data.nodes[l.dst];
           const col = stCol(l.status);
           const runner = l.probeNode && l.probeNode !== l.src ? ` <span style="color:var(--primary)">(由 ${esc(state.data.nodes[l.probeNode]?.name || l.probeNode)} 执行)</span>` : '';
@@ -2991,7 +3039,7 @@
           <div class="tbl-wrap">
             <table class="tbl">
               <thead><tr><th>链路</th><th>分组</th><th>真实探测目标</th><th>方式</th><th>阈值 (警/异)</th><th>状态</th><th>操作</th></tr></thead>
-              <tbody>${rows}</tbody>
+              <tbody>${rows || '<tr><td colspan="7" style="text-align:center;color:var(--muted)">暂无匹配的链路</td></tr>'}</tbody>
             </table>
           </div>
         `;
@@ -3914,8 +3962,19 @@
     // Admin modal bindings (close via top-right button or Esc only — ignore backdrop click)
     document.getElementById('adminBtn').onclick = () => openAdmin('nodes');
     document.getElementById('closeAdminBtn').onclick = closeAdmin;
+    function updateAdminFilter(key, value) {
+      const filters = state.adminFilters[state.adminTab];
+      if (!filters) return;
+      filters[key] = value;
+      renderAdminBody(false);
+      document.getElementById('adminBody').scrollTop = 0;
+    }
+    const adminNodeSearch = document.getElementById('adminNodeSearch');
+    adminNodeSearch.onfocus = () => closeAllCustomSelects();
+    adminNodeSearch.oninput = e => updateAdminFilter('query', e.target.value);
+    document.getElementById('adminGroupFilter').onchange = e => updateAdminFilter('group', e.target.value);
     document.querySelectorAll('#adminTabs button').forEach(b => {
-      b.onclick = () => { state.adminTab = b.getAttribute('data-atab'); renderAdminTabs(); renderAdminBody(); };
+      b.onclick = () => { closeAllCustomSelects(); state.adminTab = b.getAttribute('data-atab'); renderAdminTabs(); renderAdminBody(); };
     });
 
     // Topology edit mode actions
