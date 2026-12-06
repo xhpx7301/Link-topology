@@ -1304,17 +1304,31 @@
         else if (peers.length >= 3) t = 0.26 + (lane / (peers.length - 1)) * 0.48;
         else t = idx % 3 === 0 ? 0.44 : idx % 3 === 1 ? 0.56 : 0.50;
 
-        let pathD, mx, my;
+        let pathD, sampleAt;
         if (state.smooth) {
-          const cx1 = x1 + dx, cy1 = y1, cx2 = x2 - dx, cy2 = y2, u = 1 - t;
+          const cx1 = x1 + dx, cy1 = y1, cx2 = x2 - dx, cy2 = y2;
           pathD = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
-          mx = u*u*u*x1 + 3*u*u*t*cx1 + 3*u*t*t*cx2 + t*t*t*x2;
-          my = u*u*u*y1 + 3*u*u*t*cy1 + 3*u*t*t*cy2 + t*t*t*y2;
+          sampleAt = tau => {
+            const u = 1 - tau;
+            return [
+              u*u*u*x1 + 3*u*u*tau*cx1 + 3*u*tau*tau*cx2 + tau*tau*tau*x2,
+              u*u*u*y1 + 3*u*u*tau*cy1 + 3*u*tau*tau*cy2 + tau*tau*tau*y2,
+            ];
+          };
         } else {
           const midX = x1 + (x2 - x1) * t;
           pathD = `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}`;
-          mx = midX; my = y1 + (y2 - y1) * 0.5;
+          const l1 = Math.abs(midX - x1), l2 = Math.abs(y2 - y1), l3 = Math.abs(x2 - midX);
+          const totalL = Math.max(1, l1 + l2 + l3);
+          sampleAt = tau => {
+            const dist = tau * totalL;
+            if (dist <= l1) return [x1 + (midX - x1) * (l1 ? dist / l1 : 0), y1];
+            if (dist <= l1 + l2) return [midX, y1 + (y2 - y1) * (l2 ? (dist - l1) / l2 : 0)];
+            return [midX + (x2 - midX) * (l3 ? (dist - l1 - l2) / l3 : 0), y2];
+          };
         }
+        const [mx0, my0] = sampleAt(t);
+        const segLen = Math.hypot(x2 - x1, y2 - y1);
         const isFoc = focusLinks.has(l.id), isDim = hasFocus && !isFoc;
         let stroke = 'color-mix(in srgb, var(--muted) 55%, transparent)', marker = 'url(#ar-ok)', sw = 1.6, dash = l.isMirror ? '5 4' : '';
         if (l.status === 'error') { stroke = 'var(--err)'; marker = 'url(#ar-err)'; sw = isFoc ? 2.8 : 2.1; dash = '6 4'; }
@@ -1324,7 +1338,6 @@
         const dashCls = (animOn && (l.status === 'error' || l.isMirror)) ? 'dash-flow' : '';
         let flowDot = '';
         if (animOn && !isDim && (l.status === 'ok' || l.status === 'warning')) {
-          const segLen = Math.hypot(x2 - x1, y2 - y1);
           const spd = Math.max(0.2, Math.min(2.0, Number(state.flowSpeed) || 0.6));
           const rttFactor = Number(l.current || 15) < 30 ? 1.0 : Number(l.current) < 80 ? 1.15 : 1.3;
           const dur = +((Math.max(4.6, Math.min(11.0, segLen / 48)) * rttFactor) / spd).toFixed(2);
@@ -1339,11 +1352,72 @@
           const mutePrefix = l.alertEnabled === false ? '🔕 ' : '';
           const lbl = l.status === 'unknown' ? `${mutePrefix}等待` : (l.current === null ? `${mutePrefix}断连` : (state.showPorts ? `${mutePrefix}${l.current}ms ${l.port === 'ICMP' ? 'ICMP' : ':' + l.port}` : `${mutePrefix}${l.current} ms`));
           const pw = Math.max(58, lbl.length * 7.6 + 16), ph = 22;
-          pills.push({ l, lbl, pw, ph, mx, my, isFoc, isDim });
+          pills.push({ l, lbl, pw, ph, mx: mx0, my: my0, tPref: t, sampleAt, segLen, isFoc, isDim });
         }
       });
 
-      for (let iter = 0; iter < 12; iter++) {
+      // Smart node-aware & pill-aware label placement along each link path
+      const nodeBoxes = activeNodes.map(n => {
+        const p = positions[n.id];
+        return { l: p.x - 8, r: p.x + p.w + 8, t: p.y - 6, b: p.y + p.h + 6 };
+      });
+      const overlapArea = (ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) => {
+        const ox = Math.min(ax2, bx2) - Math.max(ax1, bx1);
+        if (ox <= 0) return 0;
+        const oy = Math.min(ay2, by2) - Math.max(ay1, by1);
+        return oy > 0 ? ox * oy : 0;
+      };
+      const evalSpot = (cx, cy, pw, ph, placed, tauDiff) => {
+        const x1 = cx - pw / 2, x2 = cx + pw / 2, y1 = cy - ph / 2, y2 = cy + ph / 2;
+        let nodeOv = 0, pillOv = 0;
+        for (let k = 0; k < nodeBoxes.length; k++) {
+          const nb = nodeBoxes[k];
+          nodeOv += overlapArea(x1, y1, x2, y2, nb.l, nb.t, nb.r, nb.b);
+        }
+        for (let k = 0; k < placed.length; k++) {
+          const o = placed[k];
+          pillOv += overlapArea(x1 - 3, y1 - 2, x2 + 3, y2 + 2, o.mx - o.pw / 2 - 3, o.my - o.ph / 2 - 2, o.mx + o.pw / 2 + 3, o.my + o.ph / 2 + 2);
+        }
+        let boundPen = 0;
+        if (x1 < 8 || x2 > width - 8 || y1 < 8 || y2 > height - 8) boundPen = 40000;
+        return { cost: nodeOv * 2000 + pillOv * 35 + boundPen + tauDiff * 24, nodeOv, pillOv };
+      };
+
+      const orderedPills = [...pills].sort((a, b) => a.segLen - b.segLen);
+      const placedPills = [];
+      const candBase = [0.50, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82, 0.30, 0.70, 0.38, 0.62, 0.46, 0.54, 0.22, 0.78, 0.14, 0.86];
+      orderedPills.forEach(p => {
+        const taus = [p.tPref, ...candBase];
+        let best = { x: p.mx, y: p.my, cost: Infinity, nodeOv: Infinity, pillOv: Infinity };
+        const topPts = [];
+        for (let i = 0; i < taus.length; i++) {
+          const tau = taus[i];
+          const [cx, cy] = p.sampleAt(tau);
+          const sc = evalSpot(cx, cy, p.pw, p.ph, placedPills, Math.abs(tau - p.tPref));
+          if (sc.cost < best.cost) best = { x: cx, y: cy, ...sc };
+          if (topPts.length < 4 || sc.cost < topPts[topPts.length - 1].cost) {
+            topPts.push({ x: cx, y: cy, tau, cost: sc.cost });
+            topPts.sort((u, v) => u.cost - v.cost);
+            if (topPts.length > 4) topPts.pop();
+          }
+          if (sc.nodeOv === 0 && sc.pillOv === 0 && i === 0) break;
+        }
+        if (best.nodeOv > 0 || best.pillOv > 0) {
+          const nudges = [-16, 16, -26, 26];
+          for (const pt of topPts) {
+            for (const dy of nudges) {
+              const sc = evalSpot(pt.x, pt.y + dy, p.pw, p.ph, placedPills, Math.abs(pt.tau - p.tPref) + Math.abs(dy) * 0.04);
+              if (sc.cost < best.cost) best = { x: pt.x, y: pt.y + dy, ...sc };
+            }
+          }
+        }
+        p.mx = best.x;
+        p.my = best.y;
+        placedPills.push(p);
+      });
+
+      // Gentle node-aware relaxation pass for any remaining tight pill-pill overlaps
+      for (let iter = 0; iter < 10; iter++) {
         let moved = false;
         for (let i = 0; i < pills.length; i++) {
           for (let j = i + 1; j < pills.length; j++) {
@@ -1351,21 +1425,34 @@
             const ox = (a.pw + b.pw) / 2 + 6 - Math.abs(a.mx - b.mx);
             const oy = (a.ph + b.ph) / 2 + 4 - Math.abs(a.my - b.my);
             if (ox > 0 && oy > 0) {
-              const push = oy / 2 + 0.5;
+              const push = oy / 2 + 0.6;
               if (a.my <= b.my) { a.my -= push; b.my += push; }
               else { a.my += push; b.my -= push; }
               moved = true;
             }
           }
+          const a = pills[i];
+          for (let k = 0; k < nodeBoxes.length; k++) {
+            const nb = nodeBoxes[k];
+            const ax1 = a.mx - a.pw / 2, ax2 = a.mx + a.pw / 2, ay1 = a.my - a.ph / 2, ay2 = a.my + a.ph / 2;
+            if (ax2 > nb.l && ax1 < nb.r && ay2 > nb.t && ay1 < nb.b) {
+              const pushUp = ay2 - nb.t + 1;
+              const pushDn = nb.b - ay1 + 1;
+              const pushLt = ax2 - nb.l + 1;
+              const pushRt = nb.r - ax1 + 1;
+              const mPush = Math.min(pushUp, pushDn, pushLt, pushRt);
+              if (mPush === pushUp) a.my -= pushUp;
+              else if (mPush === pushDn) a.my += pushDn;
+              else if (mPush === pushLt) a.mx -= pushLt;
+              else a.mx += pushRt;
+              moved = true;
+            }
+          }
+          a.mx = Math.max(a.pw / 2 + 6, Math.min(width - a.pw / 2 - 6, a.mx));
+          a.my = Math.max(a.ph / 2 + 6, Math.min(height - a.ph / 2 - 6, a.my));
         }
         if (!moved) break;
       }
-
-      pills.forEach(({ l, lbl, pw, ph, mx, my, isFoc, isDim }) => {
-        const bc = l.status === 'error' ? 'var(--err)' : l.status === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--border)');
-        const tc = l.status === 'unknown' ? 'var(--muted)' : (l.status === 'ok' && isFoc ? 'var(--primary)' : stCol(l.status));
-        parts.push(`<g class="pill-group" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.18 : 1}"><rect x="${mx-pw/2}" y="${my-ph/2}" width="${pw}" height="${ph}" rx="11" fill="var(--card)" stroke="${bc}" stroke-width="${isFoc ? 1.6 : 1.1}"/><text x="${mx}" y="${my+4}" text-anchor="middle" font-size="12" font-family="ui-monospace,monospace" font-weight="600" fill="${tc}">${esc(lbl)}</text></g>`);
-      });
 
       activeNodes.forEach(n => {
         const p = positions[n.id], st = nodeSt[n.id];
@@ -1392,6 +1479,12 @@
             <circle cx="${p.x+p.w-16}" cy="${p.cy}" r="3.4" fill="${dc}"/>
           </g>
         `);
+      });
+
+      pills.forEach(({ l, lbl, pw, ph, mx, my, isFoc, isDim }) => {
+        const bc = l.status === 'error' ? 'var(--err)' : l.status === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--border)');
+        const tc = l.status === 'unknown' ? 'var(--muted)' : (l.status === 'ok' && isFoc ? 'var(--primary)' : stCol(l.status));
+        parts.push(`<g class="pill-group" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.18 : 1}"><rect x="${mx-pw/2}" y="${my-ph/2}" width="${pw}" height="${ph}" rx="11" fill="var(--card)" stroke="${bc}" stroke-width="${isFoc ? 1.6 : 1.1}"/><text x="${mx}" y="${my+4}" text-anchor="middle" font-size="12" font-family="ui-monospace,monospace" font-weight="600" fill="${tc}">${esc(lbl)}</text></g>`);
       });
 
       svg.innerHTML = parts.join('');
