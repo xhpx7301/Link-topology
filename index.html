@@ -250,13 +250,16 @@
       background-size: 28px 28px;
     }
     .dot-grid svg { display: block; margin: 0 auto; }
-    .edge-path, .node-group, .pill-group { transition: opacity 0.18s ease; cursor: pointer; }
+    .edge-path, .node-group, .pill-group { transition: opacity 0.16s ease; cursor: pointer; }
     .editing .node-group { cursor: grab; }
     .editing .node-group.dragging { cursor: grabbing; }
-    .dash-flow { animation: dashFlow 1.4s linear infinite; }
-    .dash-flow-slow { animation: dashFlow 2.2s linear infinite; }
+    .dash-flow { animation: dashFlow var(--dash-dur, 3.6s) linear infinite; }
+    .dash-flow-slow { animation: dashFlow var(--dash-slow-dur, 5.5s) linear infinite; }
     @keyframes dashFlow { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 0; } }
-    @media (prefers-reduced-motion: reduce) { .dash-flow, .dash-flow-slow { animation: none; } }
+    @keyframes popFade { from { opacity: 0; transform: translateY(-4px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+    @keyframes panelFade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes drawerIn { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: translateX(0); } }
+    @media (prefers-reduced-motion: reduce) { .dash-flow, .dash-flow-slow, .cselect-menu, .theme-popover, .drawer, .admin-modal { animation: none; } }
     .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
     .legend span { display: inline-flex; align-items: center; gap: 6px; }
     .zoom-box {
@@ -295,7 +298,7 @@
       box-shadow: var(--shadow); padding: 4px; max-height: 240px; overflow-y: auto;
       display: none; flex-direction: column; gap: 2px;
     }
-    .cselect.open .cselect-menu { display: flex; }
+    .cselect.open .cselect-menu { display: flex; animation: popFade 0.14s cubic-bezier(0.22, 1, 0.36, 1); }
     .cselect-opt {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
       padding: 7px 10px; border-radius: 8px; border: none; background: transparent;
@@ -319,10 +322,18 @@
     /* Theme & Wallpaper Popover */
     .theme-pop-wrap { position: relative; }
     .theme-popover {
-      position: absolute; right: 0; top: calc(100% + 8px); z-index: 60; width: 320px;
+      position: absolute; right: 0; top: calc(100% + 8px); z-index: 60; width: 336px;
       background: var(--card); border: 1px solid var(--border); border-radius: 14px;
       box-shadow: var(--shadow); padding: 14px; display: flex; flex-direction: column; gap: 12px;
+      animation: popFade 0.15s cubic-bezier(0.22, 1, 0.36, 1);
     }
+    .speed-pills { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+    .speed-pill {
+      padding: 4px 6px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface);
+      color: var(--muted); font-size: 11px; cursor: pointer; text-align: center; transition: all 0.14s ease;
+    }
+    .speed-pill:hover { border-color: var(--primary); color: var(--fg); }
+    .speed-pill.active { background: color-mix(in srgb, var(--primary) 16%, var(--surface)); border-color: var(--primary); color: var(--primary); font-weight: 600; }
     .theme-swatches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
     .swatch-btn {
       display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 7px 6px;
@@ -427,11 +438,12 @@
     }
 
     /* Drawer & Forms */
-    .backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,0.48); backdrop-filter: blur(2px); }
+    .backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(2,6,23,0.52); }
     .drawer {
       position: fixed; top: 0; right: 0; z-index: 50; height: 100%; width: 100%; max-width: 470px;
       background: var(--card); border-left: 1px solid var(--border); box-shadow: var(--shadow);
       overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px;
+      animation: drawerIn 0.16s cubic-bezier(0.22, 1, 0.36, 1); will-change: transform, opacity;
     }
     .drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
     .drawer-head h3 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -486,10 +498,11 @@
     }
 
     /* Admin Modal */
-    .admin-backdrop { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,0.56); backdrop-filter: blur(2px); display: flex; align-items: center; justify-content: center; padding: 18px; }
+    .admin-backdrop { position: fixed; inset: 0; z-index: 30; background: rgba(2,6,23,0.58); display: flex; align-items: center; justify-content: center; padding: 18px; }
     .admin-modal {
       width: 100%; max-width: 1120px; max-height: 88vh; background: var(--card); border: 1px solid var(--border);
       border-radius: 16px; box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden;
+      animation: popFade 0.16s cubic-bezier(0.22, 1, 0.36, 1);
     }
     .admin-head {
       display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px;
@@ -498,6 +511,7 @@
     .admin-head h2 { margin: 0; font-size: 16px; }
     .admin-tabs { display: flex; align-items: center; gap: 6px; padding: 10px 20px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 60%, var(--card)); overflow-x: auto; }
     .admin-body { padding: 18px 20px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 16px; }
+    .admin-body.anim-in { animation: panelFade 0.15s ease; }
     .admin-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
     .tbl-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; }
     table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
@@ -699,9 +713,10 @@
         <button data-atab="nodes" class="tab-btn active">节点与一键部署</button>
         <button data-atab="links" class="tab-btn">链路与探测目标</button>
         <button data-atab="chains" class="tab-btn">分组管理</button>
+        <button data-atab="notify" class="tab-btn">通知设置</button>
         <button data-atab="events" class="tab-btn">事件日志</button>
         <button data-atab="backups" class="tab-btn">备份与恢复</button>
-        <button data-atab="settings" class="tab-btn">告警与系统</button>
+        <button data-atab="settings" class="tab-btn">系统与账号</button>
       </div>
       <div id="adminBody" class="admin-body"></div>
     </div>
@@ -750,6 +765,7 @@
       range: '30m',
       smooth: true,
       flowAnim: localStorage.getItem('lm_flow_anim') !== '0',
+      flowSpeed: Math.max(0.2, Math.min(2.0, Number(localStorage.getItem('lm_flow_speed') ?? 0.6) || 0.6)),
       showPorts: false,
       zoom: 1,
       autoZoom: true,
@@ -758,6 +774,9 @@
       bgOpacity: Number(localStorage.getItem('lm_bg_opacity') ?? 0.35),
       bgBlur: Number(localStorage.getItem('lm_bg_blur') ?? 2),
       themePopOpen: false,
+      rangeCache: {},
+      lastChainSig: '',
+      searchTimer: null,
       isAdmin: false,
       publicReadonly: false,
       editMode: false,
@@ -797,6 +816,9 @@
       const th = validIds.includes(state.theme) ? state.theme : 'dark';
       state.theme = th;
       document.documentElement.setAttribute('data-theme', th);
+      const spd = Math.max(0.2, Math.min(2.0, Number(state.flowSpeed) || 0.6));
+      document.documentElement.style.setProperty('--dash-dur', `${(2.2 / spd).toFixed(2)}s`);
+      document.documentElement.style.setProperty('--dash-slow-dur', `${(3.4 / spd).toFixed(2)}s`);
       const bgEl = document.getElementById('canvasBgImg');
       const maskEl = document.getElementById('canvasBgMask');
       if (bgEl && maskEl) {
@@ -1004,17 +1026,23 @@
       if (ro && state.editMode) state.editMode = false;
     }
 
-    async function fetchData() {
+    async function fetchData(targetRange = null) {
       if (state.drag) return;
+      const reqRange = targetRange || state.range;
       try {
-        const r = await fetch(`/api/topology?range=${encodeURIComponent(state.range)}`);
+        const r = await fetch(`/api/topology?range=${encodeURIComponent(reqRange)}`);
         if (r.status === 401) { checkAuth(); return; }
-        state.data = await r.json();
+        const fresh = await r.json();
+        state.rangeCache[reqRange] = fresh;
+        if (reqRange !== state.range) return;
+        state.data = fresh;
         if (state.data.ui && localStorage.getItem('lm_theme_local') !== '1') {
           state.theme = state.data.ui.theme || 'dark';
           state.bgImage = state.data.ui.bgImage || '';
           state.bgOpacity = Number(state.data.ui.bgOpacity ?? 0.35);
           state.bgBlur = Number(state.data.ui.bgBlur ?? 2);
+          if (typeof state.data.ui.flowAnim === 'boolean') state.flowAnim = state.data.ui.flowAnim;
+          if (state.data.ui.flowSpeed) state.flowSpeed = Math.max(0.2, Math.min(2.0, Number(state.data.ui.flowSpeed)));
           applyThemeAndBg();
         }
         const validChains = ['all', ...(state.data.chains || []).map(c => c.id)];
@@ -1022,7 +1050,7 @@
         document.getElementById('connDot').style.background = 'var(--ok)';
         document.getElementById('connText').textContent = '数据源已连接';
         renderAll();
-        if (state.adminOpen && !state.editingForm && ['nodes', 'links', 'chains'].includes(state.adminTab)) renderAdminBody();
+        if (state.adminOpen && !state.editingForm && ['nodes', 'links', 'chains'].includes(state.adminTab)) renderAdminBody(false);
         if (state.drawerOpen && !state.editingForm) {
           if (state.selectedLink) {
             const lk = getVisibleLinks().find(x => x.id === state.selectedLink);
@@ -1051,10 +1079,18 @@
     function renderChainTabs() {
       const box = document.getElementById('chainTabs');
       const items = [{ id: 'all', name: '全网全景' }, ...getChains()];
+      const sig = items.map(c => `${c.id}:${c.name}`).join('|');
+      if (sig === state.lastChainSig && box.children.length === items.length) {
+        box.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.getAttribute('data-chain') === state.chain));
+        return;
+      }
+      state.lastChainSig = sig;
       box.innerHTML = items.map(c => `<button data-chain="${esc(c.id)}" class="tab-btn ${state.chain===c.id?'active':''}">${esc(c.name)}</button>`).join('');
       box.querySelectorAll('button').forEach(b => {
         b.onclick = () => {
-          state.chain = b.getAttribute('data-chain');
+          const next = b.getAttribute('data-chain');
+          if (next === state.chain) return;
+          state.chain = next;
           state.autoZoom = true;
           state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll();
         };
@@ -1236,7 +1272,6 @@
           <marker id="ar-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--warn)"/></marker>
           <marker id="ar-err" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--err)"/></marker>
           <marker id="ar-ent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--entry)"/></marker>
-          <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.8" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
         </defs>
       `];
 
@@ -1289,12 +1324,14 @@
         const dashCls = (animOn && (l.status === 'error' || l.isMirror)) ? 'dash-flow' : '';
         let flowDot = '';
         if (animOn && !isDim && (l.status === 'ok' || l.status === 'warning')) {
-          const rttNum = Number(l.current || 15);
-          const dur = rttNum < 20 ? 2.5 : rttNum < 60 ? 3.7 : 5.0;
-          const phase = ((idx * 0.43) % dur).toFixed(2);
+          const segLen = Math.hypot(x2 - x1, y2 - y1);
+          const spd = Math.max(0.2, Math.min(2.0, Number(state.flowSpeed) || 0.6));
+          const rttFactor = Number(l.current || 15) < 30 ? 1.0 : Number(l.current) < 80 ? 1.15 : 1.3;
+          const dur = +((Math.max(4.6, Math.min(11.0, segLen / 48)) * rttFactor) / spd).toFixed(2);
+          const phase = ((idx * 1.17) % dur).toFixed(2);
           const dotColor = l.status === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--ok)');
           const dotR = isFoc ? 3.2 : 2.3;
-          flowDot = `<circle r="${dotR}" fill="${dotColor}" opacity="${isFoc ? 0.95 : 0.72}" filter="url(#glow)"><animateMotion dur="${dur}s" begin="-${phase}s" repeatCount="indefinite" path="${pathD}"/></circle>`;
+          flowDot = `<circle r="${dotR}" fill="${dotColor}" opacity="${isFoc ? 0.92 : 0.68}"><animateMotion dur="${dur}s" begin="-${phase}s" repeatCount="indefinite" path="${pathD}"/></circle>`;
         }
 
         parts.push(`<g class="edge-path" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.16 : 1}"><path d="${pathD}" fill="none" stroke="transparent" stroke-width="14"/><path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${sw}" ${dash ? `stroke-dasharray="${dash}"` : ''} class="${dashCls}" marker-end="${marker}"/>${flowDot}</g>`);
@@ -2239,9 +2276,14 @@
       return `${Math.floor(diff/3600)} 小时前`;
     }
 
-    function renderAdminBody() {
+    function renderAdminBody(animate = true) {
       if (!state.data) return;
       const body = document.getElementById('adminBody');
+      if (animate) {
+        body.classList.remove('anim-in');
+        void body.offsetWidth;
+        body.classList.add('anim-in');
+      }
       const nodes = Object.values(state.data.nodes);
       const realLinks = state.data.links.filter(l => !l.isMirror);
       const hbs = state.data.heartbeats || {};
@@ -2430,9 +2472,187 @@
         return;
       }
 
+      if (state.adminTab === 'notify') {
+        const s = state.data.alertSettings || {};
+        const ch = state.data.alertChannels || {};
+        const runTest = async (channel, btnEl) => {
+          const orig = btnEl.textContent;
+          btnEl.disabled = true; btnEl.textContent = '发送中…';
+          try {
+            const res = await apiPost('/api/admin/test-alert', { channel });
+            const r = res.results || {};
+            const entries = Object.entries(r);
+            if (!entries.length) {
+              showToast('未启用或未配置对应推送通道', 'err');
+            } else {
+              const allOk = entries.every(([, v]) => v.ok);
+              const nameMap = { telegram: 'Telegram', wecom: '企业微信' };
+              const summary = entries.map(([k, v]) => `${nameMap[k] || k}: ${v.ok ? '发送成功' : v.msg}`).join(' | ');
+              showToast(summary, allOk ? 'ok' : 'err');
+            }
+          } catch (err) { showToast(err.message, 'err'); }
+          finally { btnEl.disabled = false; btnEl.textContent = orig; }
+        };
+        body.innerHTML = `
+          <div class="admin-bar">
+            <div style="font-size:12px;color:var(--muted)">完全独立存储于本服务配置，可随时更换任意 Telegram 机器人或企业微信应用，不依赖外部项目。</div>
+            <button type="button" id="testAllNotifyBtn" class="btn">全通道测试通知</button>
+          </div>
+          <div class="settings-grid">
+            <form id="tgNotifyForm" class="panel-card">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <h4>Telegram 机器人推送</h4>
+                <span class="pill" style="padding:2px 8px;color:${ch.tgConfigured ? 'var(--ok)' : 'var(--muted)'}">
+                  <span class="dot" style="width:6px;height:6px;background:${ch.tgConfigured ? 'var(--ok)' : 'var(--muted)'}"></span>
+                  ${ch.tgConfigured ? '已配置' : '未配置'}
+                </span>
+              </div>
+              <label class="switch-row" style="cursor:pointer">
+                <span>启用 Telegram 推送</span>
+                <input type="checkbox" name="telegram" ${s.telegram ? 'checked' : ''} />
+              </label>
+              <div class="field">
+                <label>Bot Token（留空保留现有，填新值即切换机器人）</label>
+                <div style="display:flex;gap:6px">
+                  <input name="telegram_bot_token" type="password" class="input mono" placeholder="${ch.tgHasToken ? '已配置（输入新 Token 可替换）' : '123456:ABC-DEF...'}" autocomplete="off" />
+                  ${ch.tgHasToken ? '<button type="button" id="clearTgTokenBtn" class="btn sm danger" style="flex-shrink:0">清空</button>' : ''}
+                </div>
+              </div>
+              <div class="field">
+                <label>接收 Chat IDs（支持多个，英文逗号分隔）</label>
+                <input name="telegram_chat_ids" class="input mono" value="${esc(ch.tgChatIds || '')}" placeholder="如：123456789, -1009876543210" />
+              </div>
+              <div class="field">
+                <label>Telegram API 地址（国内主机可填自建反代）</label>
+                <input name="telegram_api_base" class="input mono" value="${esc(ch.tgApiBase || 'https://api.telegram.org')}" placeholder="https://api.telegram.org" />
+              </div>
+              <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:auto">
+                <button type="button" id="testTgBtn" class="btn">测试 Telegram 通知</button>
+                <button type="submit" class="btn solid">保存 Telegram 配置</button>
+              </div>
+            </form>
+
+            <form id="wecomNotifyForm" class="panel-card">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <h4>企业微信应用推送</h4>
+                <span class="pill" style="padding:2px 8px;color:${ch.wecomConfigured ? 'var(--ok)' : 'var(--muted)'}">
+                  <span class="dot" style="width:6px;height:6px;background:${ch.wecomConfigured ? 'var(--ok)' : 'var(--muted)'}"></span>
+                  ${ch.wecomConfigured ? '已配置' : '未配置'}
+                </span>
+              </div>
+              <label class="switch-row" style="cursor:pointer">
+                <span>启用企业微信推送</span>
+                <input type="checkbox" name="wecom" ${s.wecom ? 'checked' : ''} />
+              </label>
+              <div class="form-row2">
+                <div class="field"><label>企业 CorpID</label><input name="wecom_corp_id" class="input mono" value="${esc(ch.wecomCorpId || '')}" placeholder="ww..." /></div>
+                <div class="field"><label>应用 AgentID</label><input name="wecom_agent_id" type="number" class="input mono" value="${ch.wecomAgentId || ''}" placeholder="1000005" /></div>
+              </div>
+              <div class="field">
+                <label>应用 Secret（留空保留现有，填新值即切换应用）</label>
+                <div style="display:flex;gap:6px">
+                  <input name="wecom_secret" type="password" class="input mono" placeholder="${ch.wecomHasSecret ? '已配置（输入新 Secret 可替换）' : '输入应用 Secret'}" autocomplete="off" />
+                  ${ch.wecomHasSecret ? '<button type="button" id="clearWcSecBtn" class="btn sm danger" style="flex-shrink:0">清空</button>' : ''}
+                </div>
+              </div>
+              <div class="form-row2">
+                <div class="field"><label>接收人 ToUser</label><input name="wecom_to_user" class="input mono" value="${esc(ch.wecomToUser || '@all')}" placeholder="@all" /></div>
+                <div class="field"><label>企微 API 代理地址</label><input name="wecom_proxy_base" class="input mono" value="${esc(ch.wecomProxyBase || 'https://qyapi.weixin.qq.com')}" /></div>
+              </div>
+              <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:auto">
+                <button type="button" id="testWecomBtn" class="btn">测试企业微信通知</button>
+                <button type="submit" class="btn solid">保存企微配置</button>
+              </div>
+            </form>
+          </div>
+
+          <form id="alertPolicyForm" class="panel-card">
+            <h4>触发策略与通知看板链接</h4>
+            <label class="switch-row" style="cursor:pointer">
+              <div><div style="font-size:13px;font-weight:500">启用全局告警通知</div><div class="field-hint">关闭后暂停自动异常/恢复推送（仍可手动点击上方测试按钮）</div></div>
+              <input type="checkbox" name="enabled" ${s.enabled !== false ? 'checked' : ''} />
+            </label>
+            <div class="form-row2">
+              <div class="field"><label>防抖连错次数</label><input name="fail_streak" type="number" min="1" max="20" class="input mono" value="${s.fail_streak || 3}" /></div>
+              <div class="field"><label>恢复确认次数</label><input name="recover_streak" type="number" min="1" max="20" class="input mono" value="${s.recover_streak || 3}" /></div>
+            </div>
+            <div class="form-row2">
+              <div class="field"><label>同告警冷却 (秒)</label><input name="cooldown_seconds" type="number" min="60" max="86400" class="input mono" value="${s.cooldown_seconds || 1800}" /></div>
+              <div class="field"><label>根因收敛最少链路数</label><input name="root_cause_min_links" type="number" min="2" max="20" class="input mono" value="${s.root_cause_min_links || 2}" /></div>
+            </div>
+            <div class="field">
+              <label>通知消息内「看板」跳转域名（可选）</label>
+              <input name="domain" class="input mono" value="${esc(state.data.domain || '')}" placeholder="如：link.example.com" />
+            </div>
+            <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn solid">保存触发策略</button></div>
+          </form>
+        `;
+        document.getElementById('testAllNotifyBtn').onclick = e => runTest('all', e.currentTarget);
+        document.getElementById('testTgBtn').onclick = e => runTest('telegram', e.currentTarget);
+        document.getElementById('testWecomBtn').onclick = e => runTest('wecom', e.currentTarget);
+        const clrTg = document.getElementById('clearTgTokenBtn');
+        if (clrTg) clrTg.onclick = async () => {
+          if (!confirm('确定清空当前 Telegram Bot Token 吗？')) return;
+          try { await apiPost('/api/admin/notifications', { clear_telegram_token: true }); showToast('已清空 Telegram Token'); await fetchData(); renderAdminBody(false); }
+          catch (err) { showToast(err.message, 'err'); }
+        };
+        const clrWc = document.getElementById('clearWcSecBtn');
+        if (clrWc) clrWc.onclick = async () => {
+          if (!confirm('确定清空当前企业微信 Secret 吗？')) return;
+          try { await apiPost('/api/admin/notifications', { clear_wecom_secret: true }); showToast('已清空企业微信 Secret'); await fetchData(); renderAdminBody(false); }
+          catch (err) { showToast(err.message, 'err'); }
+        };
+        document.getElementById('tgNotifyForm').onsubmit = async e => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            await apiPost('/api/admin/notifications', {
+              telegram: Boolean(fd.get('telegram')),
+              telegram_bot_token: fd.get('telegram_bot_token'),
+              telegram_chat_ids: fd.get('telegram_chat_ids'),
+              telegram_api_base: fd.get('telegram_api_base'),
+            });
+            showToast('Telegram 推送配置已保存');
+            await fetchData(); renderAdminBody(false);
+          } catch (err) { showToast(err.message, 'err'); }
+        };
+        document.getElementById('wecomNotifyForm').onsubmit = async e => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            await apiPost('/api/admin/notifications', {
+              wecom: Boolean(fd.get('wecom')),
+              wecom_corp_id: fd.get('wecom_corp_id'),
+              wecom_agent_id: fd.get('wecom_agent_id'),
+              wecom_secret: fd.get('wecom_secret'),
+              wecom_to_user: fd.get('wecom_to_user'),
+              wecom_proxy_base: fd.get('wecom_proxy_base'),
+            });
+            showToast('企业微信推送配置已保存');
+            await fetchData(); renderAdminBody(false);
+          } catch (err) { showToast(err.message, 'err'); }
+        };
+        document.getElementById('alertPolicyForm').onsubmit = async e => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            await apiPost('/api/admin/notifications', {
+              enabled: Boolean(fd.get('enabled')),
+              fail_streak: Number(fd.get('fail_streak')),
+              recover_streak: Number(fd.get('recover_streak')),
+              cooldown_seconds: Number(fd.get('cooldown_seconds')),
+              root_cause_min_links: Number(fd.get('root_cause_min_links')),
+              domain: fd.get('domain'),
+            });
+            showToast('告警触发策略已保存');
+            await fetchData(); renderAdminBody(false);
+          } catch (err) { showToast(err.message, 'err'); }
+        };
+        return;
+      }
+
       if (state.adminTab === 'events') {
-        body.innerHTML = `<div class="note-box">正在加载事件日志…</div>`;
-        fetch('/api/admin/events?limit=120').then(r => r.json()).then(res => {
+        const paintEvents = res => {
           if (state.adminTab !== 'events') return;
           const evs = res.events || [];
           const lvlBadge = lvl => {
@@ -2464,19 +2684,24 @@
             </div>
             ${evs.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>时间</th><th>级别</th><th>事件标题</th><th>持续时长</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-box">暂无告警或系统事件记录</div>`}
           `;
-          document.getElementById('refreshEventsBtn').onclick = () => renderAdminBody();
+          document.getElementById('refreshEventsBtn').onclick = () => { state.eventsCache = null; renderAdminBody(false); };
           document.getElementById('clearEventsBtn').onclick = async () => {
             if (!confirm('确定清空全部历史事件日志吗？')) return;
-            try { await apiPost('/api/admin/events/clear', {}); showToast('事件日志已清空'); renderAdminBody(); }
+            try { await apiPost('/api/admin/events/clear', {}); state.eventsCache = null; showToast('事件日志已清空'); renderAdminBody(false); }
             catch (e) { showToast(e.message, 'err'); }
           };
-        }).catch(e => { body.innerHTML = `<div class="empty-box">加载失败: ${esc(e.message)}</div>`; });
+        };
+        if (state.eventsCache) paintEvents(state.eventsCache);
+        else body.innerHTML = `<div class="note-box">正在加载事件日志…</div>`;
+        fetch('/api/admin/events?limit=120').then(r => r.json()).then(res => {
+          state.eventsCache = res;
+          paintEvents(res);
+        }).catch(e => { if (!state.eventsCache) body.innerHTML = `<div class="empty-box">加载失败: ${esc(e.message)}</div>`; });
         return;
       }
 
       if (state.adminTab === 'backups') {
-        body.innerHTML = `<div class="note-box">正在加载备份列表…</div>`;
-        fetch('/api/admin/backups').then(r => r.json()).then(res => {
+        const paintBackups = res => {
           if (state.adminTab !== 'backups') return;
           const baks = res.backups || [];
           const bs = res.settings || {};
@@ -2539,7 +2764,8 @@
               });
               const tgNote = r.backup?.telegram ? (r.backup.telegram.ok ? ' · 已推送至 Telegram' : ` · TG 推送失败(${r.backup.telegram.msg})`) : '';
               showToast(`备份完成：${r.backup.name}${tgNote}`);
-              renderAdminBody();
+              state.backupsCache = null;
+              renderAdminBody(false);
             } catch (e) { showToast(e.message, 'err'); btn.disabled = false; btn.textContent = '立即备份'; }
           };
           document.getElementById('autoBackupForm').onsubmit = async e => {
@@ -2586,108 +2812,65 @@
           body.querySelectorAll('[data-del-bak]').forEach(b => b.onclick = async () => {
             const nm = b.getAttribute('data-del-bak');
             if (!confirm(`确定删除备份「${nm}」吗？`)) return;
-            try { await apiPost('/api/admin/backups/delete', { name: nm }); showToast('备份已删除'); renderAdminBody(); }
+            try { await apiPost('/api/admin/backups/delete', { name: nm }); state.backupsCache = null; showToast('备份已删除'); renderAdminBody(false); }
             catch (e) { showToast(e.message, 'err'); }
           });
-        }).catch(e => { body.innerHTML = `<div class="empty-box">加载失败: ${esc(e.message)}</div>`; });
+        };
+        if (state.backupsCache) paintBackups(state.backupsCache);
+        else body.innerHTML = `<div class="note-box">正在加载备份列表…</div>`;
+        fetch('/api/admin/backups').then(r => r.json()).then(res => {
+          state.backupsCache = res;
+          paintBackups(res);
+        }).catch(e => { if (!state.backupsCache) body.innerHTML = `<div class="empty-box">加载失败: ${esc(e.message)}</div>`; });
         return;
       }
 
       if (state.adminTab === 'settings') {
-        const s = state.data.alertSettings || {};
-        const ch = state.data.alertChannels || {};
         body.innerHTML = `
           <div class="settings-grid">
-            <form id="alertSettingsForm" class="panel-card">
-              <h4>告警策略与公开访问</h4>
-              <label class="switch-row" style="cursor:pointer"><span>启用全局告警通知</span><input type="checkbox" name="enabled" ${s.enabled!==false?'checked':''} /></label>
-              <div class="form-row2">
-                <label class="switch-row" style="cursor:pointer"><span>企业微信推送</span><input type="checkbox" name="wecom" ${s.wecom!==false?'checked':''} /></label>
-                <label class="switch-row" style="cursor:pointer"><span>Telegram 推送</span><input type="checkbox" name="telegram" ${s.telegram!==false?'checked':''} /></label>
-              </div>
-              <div class="form-row2">
-                <div class="field"><label>防抖连错次数</label><input name="fail_streak" type="number" min="1" max="20" class="input mono" value="${s.fail_streak || 3}" /></div>
-                <div class="field"><label>恢复确认次数</label><input name="recover_streak" type="number" min="1" max="20" class="input mono" value="${s.recover_streak || 3}" /></div>
-              </div>
-              <div class="form-row2">
-                <div class="field"><label>同告警冷却 (秒)</label><input name="cooldown_seconds" type="number" min="60" max="86400" class="input mono" value="${s.cooldown_seconds || 1800}" /></div>
-                <div class="field"><label>根因收敛最少链路数</label><input name="root_cause_min_links" type="number" min="2" max="20" class="input mono" value="${s.root_cause_min_links || 2}" /></div>
-              </div>
+            <form id="sysSettingsForm" class="panel-card">
+              <h4>公开访问与站点设置</h4>
               <label class="switch-row" style="cursor:pointer">
-                <div><div style="font-size:13px;font-weight:500">开启公开只读状态页</div><div class="field-hint">开启后未登录访客可查看脱敏拓扑（隐藏真实目标 IP、编辑与后台入口）</div></div>
-                <input type="checkbox" name="public_readonly" ${state.data.publicReadonly?'checked':''} />
+                <div><div style="font-size:13px;font-weight:500">开启公开只读状态页</div><div class="field-hint">开启后未登录访客可查看脱敏拓扑（自动隐藏真实目标 IP、编辑与后台入口）</div></div>
+                <input type="checkbox" name="public_readonly" ${state.data.publicReadonly ? 'checked' : ''} />
               </label>
-              <details style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--card)">
-                <summary style="cursor:pointer;font-size:12.5px;font-weight:600">告警通道凭据配置（留空则保留现有配置）</summary>
-                <div class="form-grid" style="margin-top:10px">
-                  <div class="field-hint">Telegram：${ch.tgConfigured ? (ch.tgViaFile ? '已通过宿主机密钥文件配置' : '已配置') : '未配置'} · 企业微信：${ch.wecomConfigured ? (ch.wecomViaFile ? '已通过宿主机密钥文件配置' : '已配置') : '未配置'}</div>
-                  <div class="form-row2">
-                    <div class="field"><label>Telegram Bot Token</label><input name="telegram_bot_token" type="password" class="input mono" placeholder="${ch.tgConfigured?'已配置（留空不修改）':'输入 Bot Token'}" /></div>
-                    <div class="field"><label>Telegram Chat IDs (逗号分隔)</label><input name="telegram_chat_ids" class="input mono" value="${esc(ch.tgChatIds || '')}" placeholder="如：123456789" /></div>
-                  </div>
-                  <div class="form-row2">
-                    <div class="field"><label>企业微信 CorpID</label><input name="wecom_corp_id" class="input mono" value="${esc(ch.wecomCorpId || '')}" placeholder="ww..." /></div>
-                    <div class="field"><label>企业微信 AgentID</label><input name="wecom_agent_id" type="number" class="input mono" value="${ch.wecomAgentId || ''}" placeholder="1000005" /></div>
-                  </div>
-                  <div class="form-row2">
-                    <div class="field"><label>企业微信 Secret</label><input name="wecom_secret" type="password" class="input mono" placeholder="${ch.wecomConfigured?'已配置（留空不修改）':'输入 Secret'}" /></div>
-                    <div class="field"><label>企微 API 代理地址</label><input name="wecom_proxy_base" class="input mono" value="${esc(ch.wecomProxyBase || 'https://qyapi.weixin.qq.com')}" /></div>
-                  </div>
-                </div>
-              </details>
-              <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">
-                <button type="button" id="testAlertBtn" class="btn">发送测试告警</button>
-                <button type="submit" class="btn solid">保存系统设置</button>
+              <div class="field">
+                <label>对外访问域名（用于生成一键部署脚本及通知看板链接）</label>
+                <input name="domain" class="input mono" value="${esc(state.data.domain || '')}" placeholder="如：link.example.com" />
+              </div>
+              <div class="note-box">
+                Telegram 与企业微信机器人参数已独立移至「<strong>通知设置</strong>」标签页，可自由切换独立机器人并按通道单独测试。
+              </div>
+              <div style="display:flex;justify-content:flex-end;margin-top:auto">
+                <button type="submit" class="btn solid">保存站点设置</button>
               </div>
             </form>
 
-            <div style="display:flex;flex-direction:column;gap:14px">
-              <form id="pwChangeForm" class="panel-card">
-                <h4>管理员账号与密码</h4>
-                <div class="field-hint">可单独修改用户名、单独修改密码，或同时修改（新密码留空则仅改用户名）。</div>
-                <div class="form-row2">
-                  <div class="field"><label>登录用户名 (2-32位)</label><input name="new_username" type="text" class="input mono" value="${esc(state.data.username || 'admin')}" pattern="[A-Za-z0-9._-]{2,32}" required autocomplete="username" /></div>
-                  <div class="field"><label>当前密码（校验身份）</label><input name="current_password" type="password" class="input" required autocomplete="current-password" /></div>
-                </div>
-                <div class="form-row2">
-                  <div class="field"><label>新密码（留空则不改，≥6位）</label><input name="new_password" type="password" class="input" minlength="6" autocomplete="new-password" /></div>
-                  <div class="field"><label>确认新密码</label><input name="confirm_password" type="password" class="input" minlength="6" autocomplete="new-password" /></div>
-                </div>
-                <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn solid">保存账号设置</button></div>
-              </form>
-            </div>
+            <form id="pwChangeForm" class="panel-card">
+              <h4>管理员账号与密码</h4>
+              <div class="field-hint">可单独修改用户名、单独修改密码，或同时修改（新密码留空则仅改用户名）。</div>
+              <div class="form-row2">
+                <div class="field"><label>登录用户名 (2-32位)</label><input name="new_username" type="text" class="input mono" value="${esc(state.data.username || 'admin')}" pattern="[A-Za-z0-9._-]{2,32}" required autocomplete="username" /></div>
+                <div class="field"><label>当前密码（校验身份）</label><input name="current_password" type="password" class="input" required autocomplete="current-password" /></div>
+              </div>
+              <div class="form-row2">
+                <div class="field"><label>新密码（留空则不改，≥6位）</label><input name="new_password" type="password" class="input" minlength="6" autocomplete="new-password" /></div>
+                <div class="field"><label>确认新密码</label><input name="confirm_password" type="password" class="input" minlength="6" autocomplete="new-password" /></div>
+              </div>
+              <div style="display:flex;justify-content:flex-end;margin-top:auto"><button type="submit" class="btn solid">保存账号设置</button></div>
+            </form>
           </div>
         `;
-        document.getElementById('alertSettingsForm').onsubmit = async e => {
+        document.getElementById('sysSettingsForm').onsubmit = async e => {
           e.preventDefault();
           const fd = new FormData(e.target);
           try {
             await apiPost('/api/admin/settings', {
-              enabled: Boolean(fd.get('enabled')),
-              wecom: Boolean(fd.get('wecom')),
-              telegram: Boolean(fd.get('telegram')),
               public_readonly: Boolean(fd.get('public_readonly')),
-              fail_streak: Number(fd.get('fail_streak')),
-              recover_streak: Number(fd.get('recover_streak')),
-              cooldown_seconds: Number(fd.get('cooldown_seconds')),
-              root_cause_min_links: Number(fd.get('root_cause_min_links')),
-              telegram_bot_token: fd.get('telegram_bot_token'),
-              telegram_chat_ids: fd.get('telegram_chat_ids'),
-              wecom_corp_id: fd.get('wecom_corp_id'),
-              wecom_agent_id: fd.get('wecom_agent_id'),
-              wecom_secret: fd.get('wecom_secret'),
-              wecom_proxy_base: fd.get('wecom_proxy_base'),
+              domain: fd.get('domain'),
             });
-            showToast('系统与告警设置已保存');
+            showToast('站点设置已保存');
             await fetchData();
-          } catch (err) { showToast(err.message, 'err'); }
-        };
-        document.getElementById('testAlertBtn').onclick = async () => {
-          try {
-            const res = await apiPost('/api/admin/test-alert', {});
-            const r = res.results || {};
-            const summary = Object.entries(r).map(([k, v]) => `${k}:${v.ok ? '成功' : v.msg}`).join(' | ');
-            showToast(summary || '已发送测试告警');
           } catch (err) { showToast(err.message, 'err'); }
         };
         document.getElementById('pwChangeForm').onsubmit = async e => {
@@ -2798,8 +2981,11 @@
     };
     document.getElementById('flowToggleBtn').onclick = () => {
       state.flowAnim = !state.flowAnim;
+      localStorage.setItem('lm_theme_local', '1');
       localStorage.setItem('lm_flow_anim', state.flowAnim ? '1' : '0');
-      renderAll();
+      document.getElementById('flowToggleBtn').classList.toggle('active', state.flowAnim);
+      if (state.data) renderTopology(getVisibleLinks());
+      if (state.themePopOpen) renderThemePopover();
     };
     function renderThemePopover() {
       const pop = document.getElementById('themePopover');
@@ -2812,12 +2998,33 @@
         </button>`).join('');
       const opPct = Math.round((Number(state.bgOpacity) || 0.35) * 100);
       const blurPx = Math.round(Number(state.bgBlur) || 0);
+      const spdVal = Number(state.flowSpeed) || 0.6;
+      const spdPresets = [
+        { v: 0.3, lbl: '极慢' },
+        { v: 0.6, lbl: '舒缓' },
+        { v: 1.0, lbl: '标准' },
+        { v: 1.5, lbl: '较快' },
+      ];
       pop.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between">
-          <strong style="font-size:13px">外观主题与画布背景</strong>
+          <strong style="font-size:13px">外观主题与动效设置</strong>
           <button type="button" id="closeThemePopBtn" class="btn sm">收起</button>
         </div>
         <div class="theme-swatches">${swatches}</div>
+        <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
+          <label class="switch-row" style="padding:7px 10px;cursor:pointer">
+            <span style="font-size:12px;font-weight:500">链路流动动效</span>
+            <input type="checkbox" id="popFlowAnimChk" ${state.flowAnim ? 'checked' : ''} />
+          </label>
+          <div class="speed-pills">
+            ${spdPresets.map(p => `<button type="button" class="speed-pill ${Math.abs(spdVal - p.v) < 0.08 ? 'active' : ''}" data-pick-spd="${p.v}">${p.lbl} ${p.v}x</button>`).join('')}
+          </div>
+          <div class="range-row">
+            <span>流动速度</span>
+            <input id="flowSpdRange" type="range" min="20" max="200" step="10" value="${Math.round(spdVal * 100)}" />
+            <span id="flowSpdVal" class="mono" style="width:38px;text-align:right">${spdVal.toFixed(1)}x</span>
+          </div>
+        </div>
         <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
           <div style="font-size:12px;color:var(--muted);font-weight:500">拓扑画布自定义背景图</div>
           <div style="display:flex;gap:6px">
@@ -2848,6 +3055,8 @@
         if (!state.bgImage.startsWith('data:')) localStorage.setItem('lm_bg_image', state.bgImage);
         localStorage.setItem('lm_bg_opacity', String(state.bgOpacity));
         localStorage.setItem('lm_bg_blur', String(state.bgBlur));
+        localStorage.setItem('lm_flow_anim', state.flowAnim ? '1' : '0');
+        localStorage.setItem('lm_flow_speed', String(state.flowSpeed));
       };
       document.getElementById('closeThemePopBtn').onclick = () => { state.themePopOpen = false; renderThemePopover(); };
       pop.querySelectorAll('[data-pick-theme]').forEach(b => {
@@ -2858,6 +3067,30 @@
           renderThemePopover();
         };
       });
+      document.getElementById('popFlowAnimChk').onchange = e => {
+        state.flowAnim = e.target.checked;
+        persistLocal();
+        document.getElementById('flowToggleBtn').classList.toggle('active', state.flowAnim);
+        if (state.data) renderTopology(getVisibleLinks());
+      };
+      const applySpeed = v => {
+        state.flowSpeed = +(Math.max(0.2, Math.min(2.0, v))).toFixed(2);
+        persistLocal();
+        applyThemeAndBg();
+        if (state.data) renderTopology(getVisibleLinks());
+      };
+      pop.querySelectorAll('[data-pick-spd]').forEach(b => {
+        b.onclick = () => {
+          applySpeed(Number(b.getAttribute('data-pick-spd')));
+          renderThemePopover();
+        };
+      });
+      document.getElementById('flowSpdRange').oninput = e => {
+        const v = Number(e.target.value) / 100;
+        document.getElementById('flowSpdVal').textContent = `${v.toFixed(1)}x`;
+        pop.querySelectorAll('[data-pick-spd]').forEach(b => b.classList.toggle('active', Math.abs(Number(b.getAttribute('data-pick-spd')) - v) < 0.08));
+        applySpeed(v);
+      };
       document.getElementById('applyBgUrlBtn').onclick = () => {
         const u = document.getElementById('bgUrlInput').value.trim();
         if (u && !/^https?:\/\/|^\/api\/bg-image/.test(u)) { showToast('请输入有效的 http(s) 图片地址', 'err'); return; }
@@ -2877,7 +3110,7 @@
           const dataUrl = reader.result;
           if (state.isAdmin) {
             try {
-              const res = await apiPost('/api/admin/bg-upload', { data: dataUrl });
+              const res = await apiPost('/api/admin/bg-upload', { data_url: dataUrl });
               state.bgImage = res.url || '/api/bg-image';
               persistLocal();
               applyThemeAndBg();
@@ -2928,9 +3161,11 @@
               bgImage: state.bgImage,
               bgOpacity: state.bgOpacity,
               bgBlur: state.bgBlur,
+              flowAnim: state.flowAnim,
+              flowSpeed: state.flowSpeed,
             });
             localStorage.removeItem('lm_theme_local');
-            showToast('已将当前主题与背景设为全站默认');
+            showToast('已将当前主题、背景与动效设为全站默认');
           } catch (err) { showToast(err.message, 'err'); }
         };
       }
@@ -2956,18 +3191,36 @@
     enhanceSelects(document);
 
     document.querySelectorAll('#rangeTabs button').forEach(b => {
-      b.onclick = () => { state.range = b.getAttribute('data-range'); fetchData(); };
+      b.onclick = () => {
+        const nextR = b.getAttribute('data-range');
+        if (nextR === state.range) return;
+        state.range = nextR;
+        document.querySelectorAll('#rangeTabs button').forEach(x => x.classList.toggle('active', x.getAttribute('data-range') === nextR));
+        if (state.rangeCache[nextR]) {
+          state.data = state.rangeCache[nextR];
+          renderAll();
+        }
+        fetchData(nextR);
+      };
     });
-    document.getElementById('refreshBtn').onclick = fetchData;
-    document.getElementById('curveToggleBtn').onclick = () => { state.smooth = !state.smooth; renderAll(); };
-    document.getElementById('targetToggleBtn').onclick = () => { state.showPorts = !state.showPorts; renderAll(); };
+    document.getElementById('refreshBtn').onclick = () => fetchData();
+    document.getElementById('curveToggleBtn').onclick = () => {
+      state.smooth = !state.smooth;
+      document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
+      if (state.data) renderTopology(getVisibleLinks());
+    };
+    document.getElementById('targetToggleBtn').onclick = () => {
+      state.showPorts = !state.showPorts;
+      document.getElementById('targetToggleBtn').classList.toggle('active', state.showPorts);
+      if (state.data) renderTopology(getVisibleLinks());
+    };
     const applyZoomPercent = raw => {
       const n = parseInt(raw, 10);
       if (Number.isNaN(n)) { syncZoomInput(); return; }
       const clamped = Math.max(30, Math.min(200, n));
       state.autoZoom = false;
       state.zoom = +(clamped / 100).toFixed(2);
-      renderAll();
+      if (state.data) renderTopology(getVisibleLinks());
       syncZoomInput();
     };
     const zoomInEl = document.getElementById('zoomInput');
@@ -2976,9 +3229,9 @@
     zoomInEl.addEventListener('keydown', e => {
       if (e.key === 'Enter') { e.preventDefault(); applyZoomPercent(zoomInEl.value); zoomInEl.blur(); }
     });
-    document.getElementById('zoomInBtn').onclick = () => { state.autoZoom = false; state.zoom = Math.min(2.0, +(state.zoom+0.1).toFixed(2)); renderAll(); };
-    document.getElementById('zoomOutBtn').onclick = () => { state.autoZoom = false; state.zoom = Math.max(0.3, +(state.zoom-0.1).toFixed(2)); renderAll(); };
-    document.getElementById('zoomResetBtn').onclick = () => { state.autoZoom = true; renderAll(); };
+    document.getElementById('zoomInBtn').onclick = () => { state.autoZoom = false; state.zoom = Math.min(2.0, +(state.zoom+0.1).toFixed(2)); if (state.data) renderTopology(getVisibleLinks()); };
+    document.getElementById('zoomOutBtn').onclick = () => { state.autoZoom = false; state.zoom = Math.max(0.3, +(state.zoom-0.1).toFixed(2)); if (state.data) renderTopology(getVisibleLinks()); };
+    document.getElementById('zoomResetBtn').onclick = () => { state.autoZoom = true; if (state.data) renderTopology(getVisibleLinks()); };
     let resizeTimer = null;
     window.addEventListener('resize', () => {
       if (!state.autoZoom || !state.data) return;
@@ -2986,7 +3239,11 @@
       resizeTimer = setTimeout(() => renderTopology(getVisibleLinks()), 120);
     });
     document.getElementById('clearSelectionBtn').onclick = () => { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); };
-    document.getElementById('detailSearch').oninput = e => { state.detailQuery = e.target.value; renderCards(getVisibleLinks()); };
+    document.getElementById('detailSearch').oninput = e => {
+      state.detailQuery = e.target.value;
+      clearTimeout(state.searchTimer);
+      state.searchTimer = setTimeout(() => renderCards(getVisibleLinks()), 100);
+    };
     document.getElementById('detailSort').onchange = e => { state.detailSort = e.target.value; renderCards(getVisibleLinks()); };
     document.querySelectorAll('#viewModeSeg button').forEach(b => {
       b.onclick = () => {

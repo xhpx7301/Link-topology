@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import copy
 import datetime as dt
+import gzip
 import hashlib
 import hmac
 import html
@@ -93,6 +94,30 @@ TOPOLOGY_STATE: dict = {
 }
 NODE_HEARTBEATS: dict[str, dict] = {}
 WECOM_TOKEN_CACHE: dict[str, tuple[str, float]] = {}
+CACHE_LOCK = threading.Lock()
+PAYLOAD_CACHE: dict[tuple[str, bool], tuple[float, dict]] = {}
+INDEX_CACHE: dict[str, object] = {"mtime": 0.0, "raw": b"", "gz": b"", "etag": ""}
+
+
+def invalidate_payload_cache() -> None:
+    with CACHE_LOCK:
+        PAYLOAD_CACHE.clear()
+
+
+def get_index_cached() -> tuple[bytes, bytes, str]:
+    st = INDEX_HTML.stat()
+    mtime = st.st_mtime
+    with CACHE_LOCK:
+        if INDEX_CACHE["mtime"] == mtime and INDEX_CACHE["raw"]:
+            return INDEX_CACHE["raw"], INDEX_CACHE["gz"], INDEX_CACHE["etag"]  # type: ignore[return-value]
+        raw = INDEX_HTML.read_bytes()
+        gz = gzip.compress(raw, compresslevel=6)
+        etag = f'"{hashlib.sha256(raw).hexdigest()[:16]}"'
+        INDEX_CACHE["mtime"] = mtime
+        INDEX_CACHE["raw"] = raw
+        INDEX_CACHE["gz"] = gz
+        INDEX_CACHE["etag"] = etag
+        return raw, gz, etag
 
 
 def load_config() -> dict:
@@ -111,6 +136,7 @@ def save_config(cfg: dict) -> None:
         os.chmod(tmp, 0o600)
         os.replace(tmp, CONFIG_PATH)
         CONFIG_CACHE = copy.deepcopy(cfg)
+    invalidate_payload_cache()
 
 
 def get_config() -> dict:
@@ -266,6 +292,7 @@ def _save_topology_unlocked() -> None:
     tmp.write_text(raw, encoding="utf-8")
     os.chmod(tmp, 0o600)
     os.replace(tmp, TOPOLOGY_PATH)
+    invalidate_payload_cache()
 
 
 def load_topology() -> dict:
@@ -490,6 +517,7 @@ def insert_samples(rows: list[tuple]) -> None:
             conn.commit()
         finally:
             conn.close()
+    invalidate_payload_cache()
 
 
 def classify_link(
@@ -518,7 +546,15 @@ def node_label(nodes: dict[str, dict], nid: str) -> str:
     return n["name"] if n else nid
 
 
-def compute_topology_payload(range_key: str, is_admin: bool = True) -> dict:
+def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: bool = True) -> dict:
+    cache_key = (range_key, is_admin)
+    if use_cache:
+        now_m = time.monotonic()
+        with CACHE_LOCK:
+            hit = PAYLOAD_CACHE.get(cache_key)
+            if hit and (now_m - hit[0]) < 3.0:
+                return hit[1]
+
     topo = get_topology_snapshot()
     cfg = get_config()
     chains = topo["chains"]
@@ -701,10 +737,12 @@ def compute_topology_payload(range_key: str, is_admin: bool = True) -> dict:
 
     uicfg = cfg.get("ui", {})
     ui_settings = {
-        "theme": str(uicfg.get("theme", "")),
+        "theme": str(uicfg.get("theme", "dark") or "dark"),
         "bgImage": str(uicfg.get("bg_image", "")),
         "bgOpacity": float(uicfg.get("bg_opacity", 0.35)),
-        "bgBlur": int(uicfg.get("bg_blur", 4)),
+        "bgBlur": int(uicfg.get("bg_blur", 2)),
+        "flowAnim": bool(uicfg.get("flow_anim", True)),
+        "flowSpeed": float(uicfg.get("flow_speed", 0.6)),
     }
 
     if not is_admin:
@@ -715,7 +753,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True) -> dict:
             for secret_k in ("probeNode", "probeHost", "probePort", "probeMode", "probeIpv6", "probeIcmp"):
                 c.pop(secret_k, None)
             sanitized_links.append(c)
-        return {
+        res_ro = {
             "now": now,
             "now_cst": dt.datetime.fromtimestamp(now, CST).strftime("%m/%d %H:%M:%S"),
             "range": range_key,
@@ -727,39 +765,45 @@ def compute_topology_payload(range_key: str, is_admin: bool = True) -> dict:
             "layout": layout,
             "alerts": active_alerts,
         }
+        with CACHE_LOCK:
+            PAYLOAD_CACHE[cache_key] = (time.monotonic(), res_ro)
+        return res_ro
 
-    # Merge probe heartbeats with latest DB push timestamps per source node
+    # Merge probe heartbeats with latest DB push timestamps per executing probe node
     with HB_LOCK:
         hb_copy = copy.deepcopy(NODE_HEARTBEATS)
     for l in computed.values():
-        src = l["src"]
+        owner = l.get("probeNode") or l["src"]
         if l["lastTs"]:
-            ent = hb_copy.setdefault(src, {"lastConfigTs": 0, "lastPushTs": 0, "agent": ""})
+            ent = hb_copy.setdefault(owner, {"lastConfigTs": 0, "lastPushTs": 0, "agent": ""})
             if l["lastTs"] > ent.get("lastPushTs", 0):
                 ent["lastPushTs"] = l["lastTs"]
 
     safe_alert_settings = {
         "enabled": bool(acfg.get("enabled", True)),
-        "wecom": bool(acfg.get("wecom", True)),
-        "telegram": bool(acfg.get("telegram", True)),
+        "wecom": bool(acfg.get("wecom", False)),
+        "telegram": bool(acfg.get("telegram", False)),
         "fail_streak": int(acfg.get("fail_streak", 3)),
         "recover_streak": int(acfg.get("recover_streak", 3)),
         "cooldown_seconds": int(acfg.get("cooldown_seconds", 1800)),
         "root_cause_min_links": min_rc,
     }
 
-    tg_file_ok = bool(acfg.get("telegram_token_file") and Path(str(acfg.get("telegram_token_file"))).exists())
-    wc_file_ok = bool(acfg.get("wecom_config_file") and Path(str(acfg.get("wecom_config_file"))).exists())
     alert_channels = {
-        "tgConfigured": bool(acfg.get("telegram_bot_token")) or tg_file_ok,
-        "tgViaFile": tg_file_ok,
+        "tgConfigured": bool(str(acfg.get("telegram_bot_token", "")).strip() and (acfg.get("telegram_chat_ids") or [])),
+        "tgHasToken": bool(str(acfg.get("telegram_bot_token", "")).strip()),
         "tgChatIds": ",".join(str(x) for x in (acfg.get("telegram_chat_ids") or [])),
-        "wecomConfigured": bool(acfg.get("wecom_corp_id") and acfg.get("wecom_secret")) or wc_file_ok,
-        "wecomViaFile": wc_file_ok,
+        "tgApiBase": str(acfg.get("telegram_api_base") or "https://api.telegram.org"),
+        "wecomConfigured": bool(
+            str(acfg.get("wecom_corp_id", "")).strip()
+            and str(acfg.get("wecom_secret", "")).strip()
+            and int(acfg.get("wecom_agent_id") or 0) > 0
+        ),
+        "wecomHasSecret": bool(str(acfg.get("wecom_secret", "")).strip()),
         "wecomCorpId": str(acfg.get("wecom_corp_id", "")),
         "wecomAgentId": int(acfg.get("wecom_agent_id") or 0),
-        "wecomProxyBase": str(acfg.get("wecom_proxy_base", "https://qyapi.weixin.qq.com")),
-        "wecomToUser": str(acfg.get("wecom_to_user", "@all")),
+        "wecomProxyBase": str(acfg.get("wecom_proxy_base") or "https://qyapi.weixin.qq.com"),
+        "wecomToUser": str(acfg.get("wecom_to_user") or "@all"),
     }
 
     bcfg = cfg.get("backup", {})
@@ -771,7 +815,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True) -> dict:
         "telegram_push": bool(bcfg.get("telegram_push", False)),
     }
 
-    return {
+    res_adm = {
         "now": now,
         "now_cst": dt.datetime.fromtimestamp(now, CST).strftime("%m/%d %H:%M:%S"),
         "range": range_key,
@@ -790,28 +834,26 @@ def compute_topology_payload(range_key: str, is_admin: bool = True) -> dict:
         "ui": ui_settings,
         "alerts": active_alerts,
     }
+    with CACHE_LOCK:
+        PAYLOAD_CACHE[cache_key] = (time.monotonic(), res_adm)
+    return res_adm
 
 
-def _resolve_telegram_creds(acfg: dict) -> tuple[str, list]:
+def _resolve_telegram_creds(acfg: dict) -> tuple[str, list, str]:
     token = str(acfg.get("telegram_bot_token", "")).strip()
-    chat_ids = list(acfg.get("telegram_chat_ids") or [])
-    cfg_file = str(acfg.get("telegram_config_file", "")).strip()
-    tok_file = str(acfg.get("telegram_token_file", "")).strip()
-    if cfg_file and Path(cfg_file).exists():
-        j = json.loads(Path(cfg_file).read_text(encoding="utf-8"))
-        if not chat_ids:
-            chat_ids = list(j.get("allowed_user_ids") or j.get("chat_ids") or [])
-    if not token and tok_file and Path(tok_file).exists():
-        token = Path(tok_file).read_text(encoding="utf-8").strip()
-    return token, chat_ids
+    chat_ids = [str(x).strip() for x in (acfg.get("telegram_chat_ids") or []) if str(x).strip()]
+    api_base = str(acfg.get("telegram_api_base") or "https://api.telegram.org").strip().rstrip("/")
+    if not (api_base.startswith("https://") or api_base.startswith("http://")):
+        api_base = "https://api.telegram.org"
+    return token, chat_ids, api_base
 
 
 def _send_telegram(html_msg: str, acfg: dict) -> tuple[bool, str]:
-    token, chat_ids = _resolve_telegram_creds(acfg)
+    token, chat_ids, api_base = _resolve_telegram_creds(acfg)
     if not token or not chat_ids:
-        return False, "Telegram token or chat_ids not configured"
+        return False, "Telegram Bot Token 或 Chat IDs 未配置"
 
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    url = f"{api_base}/bot{token}/sendMessage"
     for cid in chat_ids:
         payload = json.dumps({
             "chat_id": cid,
@@ -828,11 +870,11 @@ def _send_telegram(html_msg: str, acfg: dict) -> tuple[bool, str]:
 
 
 def _send_telegram_document(filename: str, content: bytes, caption: str, acfg: dict) -> tuple[bool, str]:
-    token, chat_ids = _resolve_telegram_creds(acfg)
+    token, chat_ids, api_base = _resolve_telegram_creds(acfg)
     if not token or not chat_ids:
-        return False, "Telegram not configured"
+        return False, "Telegram 未配置"
     boundary = "----LinkMonitorBoundary" + secrets.token_hex(8)
-    url = f"https://api.telegram.org/bot{token}/sendDocument"
+    url = f"{api_base}/bot{token}/sendDocument"
     for cid in chat_ids:
         parts = [
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{cid}\r\n".encode(),
@@ -858,28 +900,21 @@ def _send_telegram_document(filename: str, content: bytes, caption: str, acfg: d
 
 
 def _send_wecom(plain_msg: str, acfg: dict) -> tuple[bool, str]:
-    wcfg = {
-        "corp_id": acfg.get("wecom_corp_id", ""),
-        "agent_id": acfg.get("wecom_agent_id", 0),
-        "secret": acfg.get("wecom_secret", ""),
-        "proxy_base": acfg.get("wecom_proxy_base", "https://qyapi.weixin.qq.com"),
-        "to_user": acfg.get("wecom_to_user", "@all"),
-    }
-    wfile = str(acfg.get("wecom_config_file", "")).strip()
-    if wfile and Path(wfile).exists():
-        loaded = json.loads(Path(wfile).read_text(encoding="utf-8"))
-        for k in ("corp_id", "agent_id", "secret", "proxy_base", "to_user"):
-            if loaded.get(k):
-                wcfg[k] = loaded[k]
-
-    corp_id = str(wcfg.get("corp_id", "")).strip()
-    secret = str(wcfg.get("secret", "")).strip()
-    agent_id = int(wcfg.get("agent_id") or 0)
+    corp_id = str(acfg.get("wecom_corp_id", "")).strip()
+    secret = str(acfg.get("wecom_secret", "")).strip()
+    try:
+        agent_id = int(acfg.get("wecom_agent_id") or 0)
+    except (ValueError, TypeError):
+        agent_id = 0
     if not corp_id or not secret or agent_id <= 0:
-        return False, "WeCom credentials not configured"
+        return False, "企业微信 CorpID / AgentID / Secret 未配置完整"
 
-    base = str(wcfg.get("proxy_base") or "https://qyapi.weixin.qq.com").rstrip("/")
-    cache_key = f"{base}|{corp_id}|{agent_id}"
+    base = str(acfg.get("wecom_proxy_base") or "https://qyapi.weixin.qq.com").strip().rstrip("/")
+    if not (base.startswith("https://") or base.startswith("http://")):
+        base = "https://qyapi.weixin.qq.com"
+    to_user = str(acfg.get("wecom_to_user") or "@all").strip() or "@all"
+    sec_fp = hashlib.sha256(secret.encode("utf-8")).hexdigest()[:10]
+    cache_key = f"{base}|{corp_id}|{agent_id}|{sec_fp}"
     now = time.time()
     access_token = ""
     with WECOM_TOKEN_LOCK:
@@ -900,7 +935,7 @@ def _send_wecom(plain_msg: str, acfg: dict) -> tuple[bool, str]:
 
     send_url = f"{base}/cgi-bin/message/send?access_token={urllib.parse.quote(access_token)}"
     payload = json.dumps({
-        "touser": wcfg.get("to_user") or "@all",
+        "touser": to_user,
         "msgtype": "text",
         "agentid": agent_id,
         "text": {"content": plain_msg},
@@ -913,17 +948,61 @@ def _send_wecom(plain_msg: str, acfg: dict) -> tuple[bool, str]:
     return True, "ok"
 
 
-def dispatch_alert(title: str, lines: list[str], force: bool = False) -> dict:
+def _fmt_duration(sec: int) -> str:
+    sec = max(0, int(sec))
+    if sec < 60:
+        return f"{sec} 秒"
+    mins, s = divmod(sec, 60)
+    if mins < 60:
+        return f"{mins} 分 {s} 秒"
+    hrs, m = divmod(mins, 60)
+    return f"{hrs} 小时 {m} 分 {s} 秒"
+
+
+def format_alert_messages(title: str, fields: list[tuple[str, str, str, bool]], dash_url: str = "") -> tuple[str, str, str]:
+    """Return (plain_for_wecom, html_for_telegram, compact_event_detail)."""
+    plain_lines = [title, ""]
+    html_lines = [f"<b>{html.escape(title)}</b>", ""]
+    compact_parts = []
+    for icon, label, val, is_code in fields:
+        plain_lines.append(f"{icon} {label}：{val}")
+        esc_val = html.escape(val)
+        v_html = f"<code>{esc_val}</code>" if is_code else esc_val
+        html_lines.append(f"{icon} <b>{html.escape(label)}：</b>{v_html}")
+        compact_parts.append(f"{label}: {val}")
+    if dash_url:
+        plain_lines.append(f"🌐 看板：{dash_url}")
+        esc_u = html.escape(dash_url, quote=True)
+        html_lines.append(f'🌐 <b>看板：</b><a href="{esc_u}">{esc_u}</a>')
+    return "\n".join(plain_lines), "\n".join(html_lines), " | ".join(compact_parts)
+
+
+def dispatch_alert(
+    title: str,
+    fields: list[tuple[str, str, str, bool]],
+    force: bool = False,
+    channel: str = "all",
+    dash_url: str = "",
+) -> dict:
     cfg = get_config()
     acfg = cfg.get("alert", {})
     if not force and not acfg.get("enabled", True):
         return {"skipped": True}
 
-    plain = f"{title}\n" + "\n".join(lines)
-    html_msg = f"<b>{html.escape(title)}</b>\n" + "\n".join(html.escape(x) for x in lines)
+    if not dash_url and cfg.get("domain"):
+        dom = str(cfg["domain"]).strip()
+        dash_url = dom if dom.startswith(("http://", "https://")) else f"https://{dom}"
+
+    plain, html_msg, _ = format_alert_messages(title, fields, dash_url)
     results = {}
 
-    if acfg.get("wecom", True):
+    want_wecom = (channel == "wecom") or (channel == "all" and (acfg.get("wecom", False) or (force and acfg.get("wecom", False))))
+    want_tg = (channel == "telegram") or (channel == "all" and (acfg.get("telegram", False) or (force and acfg.get("telegram", False))))
+    if channel == "all" and force:
+        want_wecom = bool(acfg.get("wecom", False))
+        want_tg = bool(acfg.get("telegram", False))
+
+    if want_wecom:
         try:
             ok, msg = _send_wecom(plain, acfg)
             results["wecom"] = {"ok": ok, "msg": msg}
@@ -933,7 +1012,7 @@ def dispatch_alert(title: str, lines: list[str], force: bool = False) -> dict:
             results["wecom"] = {"ok": False, "msg": str(exc)}
             print(f"[alert] wecom exception: {exc}", flush=True)
 
-    if acfg.get("telegram", True):
+    if want_tg:
         try:
             ok, msg = _send_telegram(html_msg, acfg)
             results["telegram"] = {"ok": ok, "msg": msg}
@@ -962,15 +1041,16 @@ def _evaluate_alerts() -> None:
         recover_streak_req = int(acfg.get("recover_streak", 3))
         cooldown = int(acfg.get("cooldown_seconds", 1800))
         min_rc = int(acfg.get("root_cause_min_links", 2))
-        domain = cfg.get("domain", "")
-        dash_line = f"看板：https://{domain}" if domain else ""
+        domain = str(cfg.get("domain", "")).strip()
+        dash_url = (domain if domain.startswith(("http://", "https://")) else f"https://{domain}") if domain else ""
 
-        payload = compute_topology_payload("30m")
+        payload = compute_topology_payload("30m", is_admin=True, use_cache=False)
         nodes = payload["nodes"]
+        chain_names = {c["id"]: c["name"] for c in payload.get("chains", [])}
         all_real = [l for l in payload["links"] if not l.get("isMirror")]
         real_links = [l for l in all_real if l["status"] != "unknown" and l.get("alertEnabled", True)]
         now = int(time.time())
-        ts_str = dt.datetime.fromtimestamp(now, CST).strftime("%Y-%m-%d %H:%M:%S CST")
+        ts_str = dt.datetime.fromtimestamp(now, CST).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
 
         err_by_dst: dict[str, list[dict]] = {}
         for l in real_links:
@@ -986,61 +1066,70 @@ def _evaluate_alerts() -> None:
             if dst in converged_dsts:
                 items = err_by_dst[dst]
                 srcs = " / ".join(sorted({node_label(nodes, x["src"]) for x in items}))
-                lines = [
-                    f"时间：{ts_str}",
-                    f"受影响链路：{len(items)} 条（{srcs} → {dst_name}）",
-                    "说明：多条上游同时建连失败，已收敛为单条根因告警",
+                fields = [
+                    ("🎯", "疑似故障节点", dst_name, False),
+                    ("🔗", "受影响链路", f"{len(items)} 条（{srcs} → {dst_name}）", False),
+                    ("🧩", "收敛说明", "多条上游同时探测异常，已收敛为单条根因通知", False),
+                    ("🕒", "触发时间", ts_str, True),
                 ]
-                rec_lines = [f"时间：{ts_str}", f"目标节点：{dst_name} 多条上游探测已恢复正常"]
-                if dash_line:
-                    lines.append(dash_line)
-                    rec_lines.append(dash_line)
+                rec_fields = [
+                    ("🎯", "恢复节点", dst_name, False),
+                    ("📡", "当前状态", "多条上游探测已恢复正常", False),
+                    ("🕒", "恢复时间", ts_str, True),
+                ]
                 candidates[f"dst:{dst}"] = {
                     "level": "error",
-                    "title": f"🔴 全网链路根因告警：{dst_name} 疑似不可达",
-                    "lines": lines,
-                    "recover_title": f"🟢 全网链路恢复：{dst_name} 已恢复连通",
-                    "recover_lines": rec_lines,
+                    "title": f"🔥 节点故障收敛告警",
+                    "fields": fields,
+                    "recover_title": f"✅ 节点已恢复连通",
+                    "recover_fields": rec_fields,
                 }
             else:
-                rec_lines = [f"时间：{ts_str}", f"目标节点：{dst_name} 已恢复正常"]
-                if dash_line:
-                    rec_lines.append(dash_line)
+                rec_fields = [
+                    ("🎯", "恢复节点", dst_name, False),
+                    ("📡", "当前状态", "上游链路探测已恢复正常", False),
+                    ("🕒", "恢复时间", ts_str, True),
+                ]
                 candidates[f"dst:{dst}"] = {
                     "level": "ok",
-                    "recover_title": f"🟢 全网链路恢复：{dst_name} 已恢复连通",
-                    "recover_lines": rec_lines,
+                    "recover_title": f"✅ 节点已恢复连通",
+                    "recover_fields": rec_fields,
                 }
 
         for l in real_links:
             key = f"link:{l['id']}"
             src_name = node_label(nodes, l["src"])
             dst_name = node_label(nodes, l["dst"])
+            ch_label = chain_names.get(l.get("chain", ""), l.get("chain", ""))
             eff_level = "suppressed" if (l["status"] == "error" and l["dst"] in converged_dsts) else l["status"]
             rtt_s = "超时" if l["current"] is None else f"{l['current']} ms"
-            icon = "🔴" if l["status"] == "error" else "🟡"
-            lines = [
-                f"时间：{ts_str}",
-                f"探测方式：{l['method']} (:{l['port']})",
-                f"当前耗时：{rtt_s}（阈值 告警≥{l['warnMs']}ms / 异常≥{l['errMs']}ms）",
-                f"近 5 分钟失败率：{l['recentFail']:.2f}% | 近 5 分钟 ICMP 丢包：{l['recentIcmpLoss']:.2f}%",
+            port_disp = "ICMP" if l.get("port") == "ICMP" else f":{l['port']}"
+            probe_disp = f"{l['method']} ({port_disp})"
+            is_err = l["status"] == "error"
+            fields = [
+                ("🔗", "异常链路" if is_err else "告警链路", f"{src_name} → {dst_name}", False),
+                ("📂", "所属分组", ch_label, False),
+                ("📡", "探测方式", probe_disp, True),
+                ("⏱️", "当前延迟", f"{rtt_s}（告警 ≥{l['warnMs']}ms · 异常 ≥{l['errMs']}ms）", False),
+                ("📉", "近 5 分钟", f"TCP 失败 {l['recentFail']:.2f}% · ICMP 丢包 {l['recentIcmpLoss']:.2f}%", True),
+                ("🕒", "触发时间", ts_str, True),
             ]
-            rec_lines = [
-                f"时间：{ts_str}",
-                f"当前耗时：{rtt_s} | 近 5 分钟失败率：{l['recentFail']:.2f}% | 近 5 分钟 ICMP 丢包：{l['recentIcmpLoss']:.2f}%",
+            rec_fields = [
+                ("🔗", "恢复链路", f"{src_name} → {dst_name}", False),
+                ("📂", "所属分组", ch_label, False),
+                ("⏱️", "当前延迟", rtt_s, True),
+                ("📉", "近 5 分钟", f"TCP 失败 {l['recentFail']:.2f}% · ICMP 丢包 {l['recentIcmpLoss']:.2f}%", True),
+                ("🕒", "恢复时间", ts_str, True),
             ]
-            if dash_line:
-                lines.append(dash_line)
-                rec_lines.append(dash_line)
             candidates[key] = {
                 "level": eff_level,
-                "title": f"{icon} 链路{'异常' if l['status']=='error' else '告警'}：{src_name} → {dst_name}",
-                "lines": lines,
-                "recover_title": f"🟢 链路恢复：{src_name} → {dst_name}",
-                "recover_lines": rec_lines,
+                "title": "🚨 链路异常告警" if is_err else "⚠️ 链路延迟告警",
+                "fields": fields,
+                "recover_title": "✅ 链路已恢复正常",
+                "recover_fields": rec_fields,
             }
 
-        notifications: list[tuple[str, list[str], str, str, int]] = []
+        notifications: list[tuple[str, list[tuple[str, str, str, bool]], str, str, int]] = []
         with DB_LOCK:
             conn = db_connect()
             try:
@@ -1072,7 +1161,7 @@ def _evaluate_alerts() -> None:
                         if should_notify:
                             last_ts = now
                             last_lvl = lvl
-                            notifications.append((info["title"], info["lines"], lvl, key, 0))
+                            notifications.append((info["title"], info["fields"], lvl, key, 0))
                     else:
                         bad_s = 0
                         if status == "alerting":
@@ -1083,11 +1172,10 @@ def _evaluate_alerts() -> None:
                                 ok_s = 0
                                 last_lvl = "ok"
                                 started_ts = 0
-                                rec_lines = list(info["recover_lines"])
-                                if dur >= 60:
-                                    mins, secs = divmod(dur, 60)
-                                    rec_lines.insert(1, f"异常持续：{mins} 分 {secs} 秒")
-                                notifications.append((info["recover_title"], rec_lines, "recover", key, dur))
+                                rec_fields = list(info["recover_fields"])
+                                if dur > 0:
+                                    rec_fields.insert(-1, ("⏳", "故障持续", _fmt_duration(dur), True))
+                                notifications.append((info["recover_title"], rec_fields, "recover", key, dur))
 
                     conn.execute(
                         """
@@ -1107,9 +1195,10 @@ def _evaluate_alerts() -> None:
             finally:
                 conn.close()
 
-        for title, lines, ev_lvl, ev_key, dur in notifications:
-            log_alert_event(ev_lvl, ev_key, title, " | ".join(lines), dur)
-            dispatch_alert(title, lines)
+        for title, fields, ev_lvl, ev_key, dur in notifications:
+            _, _, compact = format_alert_messages(title, fields, dash_url)
+            log_alert_event(ev_lvl, ev_key, title, compact, dur)
+            dispatch_alert(title, fields, dash_url=dash_url)
     finally:
         ALERT_LOCK.release()
 
@@ -1194,7 +1283,13 @@ def create_backup(reason: str = "manual", include_db: bool = True, telegram_push
         tg_status = None
         if telegram_push:
             try:
-                cap = f"📦 Link-Topology 备份 ({reason_clean}) · {now_dt.strftime('%Y-%m-%d %H:%M:%S CST')}\n仅含 topology.json（零密钥），可直接导入恢复。"
+                cap = (
+                    f"📦 拓扑配置备份完成\n\n"
+                    f"🏷️ 类型：{'自动定时' if reason_clean == 'auto' else '手动备份'}\n"
+                    f"🗂️ 文件：topology-{stamp}.json\n"
+                    f"🛡️ 说明：仅含拓扑配置（零密钥），可直接导入恢复\n"
+                    f"🕒 时间：{now_dt.strftime('%Y-%m-%d %H:%M:%S (UTC+8)')}"
+                )
                 ok, msg = _send_telegram_document(f"topology-{stamp}.json", topo_bytes, cap, cfg.get("alert", {}))
                 tg_status = {"ok": ok, "msg": msg}
             except Exception as exc:
@@ -1427,17 +1522,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         pass
 
+    def _accepts_gzip(self) -> bool:
+        return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+
     def _send_json(self, code: int, data: object, extra_headers: dict | None = None) -> None:
-        raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        use_gz = len(raw) > 512 and self._accepts_gzip()
+        body = gzip.compress(raw, compresslevel=5) if use_gz else raw
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         if extra_headers:
             for k, v in extra_headers.items():
                 self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(raw)
+        self.wfile.write(body)
 
     def _send_text(self, code: int, text: str, content_type: str = "text/plain; charset=utf-8") -> None:
         raw = text.encode("utf-8")
@@ -1500,13 +1603,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/" or path == "/index.html":
-            raw = INDEX_HTML.read_bytes()
+            raw, gz, etag = get_index_cached()
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                return
+            use_gz = self._accepts_gzip()
+            body = gz if use_gz else raw
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            if use_gz:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
             self.end_headers()
-            self.wfile.write(raw)
+            self.wfile.write(body)
             return
 
         if path == "/api/auth/me":
@@ -1791,47 +1906,67 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "command": cmd, "expires_in": 600})
             return
 
-        if path == "/api/admin/settings":
+        if path in ("/api/admin/settings", "/api/admin/notifications"):
             if not self._require_auth():
                 return
             body = self._read_json() or {}
             cfg = get_config()
             if "public_readonly" in body:
                 cfg["public_readonly"] = bool(body["public_readonly"])
+            if "domain" in body:
+                dom = str(body["domain"]).strip().rstrip("/")
+                dom = re.sub(r"^https?://", "", dom)[:128]
+                cfg["domain"] = dom
             acfg = cfg.setdefault("alert", {})
+            # Ensure standalone config: strip legacy external file refs if present
+            for legacy_k in ("telegram_config_file", "telegram_token_file", "wecom_config_file"):
+                acfg.pop(legacy_k, None)
             try:
-                acfg["enabled"] = bool(body.get("enabled", acfg.get("enabled", True)))
-                acfg["wecom"] = bool(body.get("wecom", acfg.get("wecom", True)))
-                acfg["telegram"] = bool(body.get("telegram", acfg.get("telegram", True)))
-                acfg["fail_streak"] = max(1, min(20, int(body.get("fail_streak", acfg.get("fail_streak", 3)))))
-                acfg["recover_streak"] = max(1, min(20, int(body.get("recover_streak", acfg.get("recover_streak", 3)))))
-                acfg["cooldown_seconds"] = max(60, min(86400, int(body.get("cooldown_seconds", acfg.get("cooldown_seconds", 1800)))))
-                acfg["root_cause_min_links"] = max(2, min(20, int(body.get("root_cause_min_links", acfg.get("root_cause_min_links", 2)))))
+                if "enabled" in body:
+                    acfg["enabled"] = bool(body["enabled"])
+                if "wecom" in body:
+                    acfg["wecom"] = bool(body["wecom"])
+                if "telegram" in body:
+                    acfg["telegram"] = bool(body["telegram"])
+                if "fail_streak" in body:
+                    acfg["fail_streak"] = max(1, min(20, int(body["fail_streak"])))
+                if "recover_streak" in body:
+                    acfg["recover_streak"] = max(1, min(20, int(body["recover_streak"])))
+                if "cooldown_seconds" in body:
+                    acfg["cooldown_seconds"] = max(60, min(86400, int(body["cooldown_seconds"])))
+                if "root_cause_min_links" in body:
+                    acfg["root_cause_min_links"] = max(2, min(20, int(body["root_cause_min_links"])))
             except (ValueError, TypeError):
                 self._send_json(400, {"ok": False, "error": "告警参数无效"})
                 return
-            # Optional web-configured channel credentials (blank secret keeps existing)
-            if "telegram_bot_token" in body and str(body["telegram_bot_token"]).strip():
+            if body.get("clear_telegram_token"):
+                acfg["telegram_bot_token"] = ""
+            elif "telegram_bot_token" in body and str(body["telegram_bot_token"]).strip():
                 acfg["telegram_bot_token"] = str(body["telegram_bot_token"]).strip()
             if "telegram_chat_ids" in body:
                 raw_ids = str(body["telegram_chat_ids"]).strip()
-                if raw_ids:
-                    acfg["telegram_chat_ids"] = [x.strip() for x in re.split(r"[,;\s]+", raw_ids) if x.strip()]
-            if "wecom_corp_id" in body and str(body["wecom_corp_id"]).strip():
+                acfg["telegram_chat_ids"] = [x.strip() for x in re.split(r"[,;\s]+", raw_ids) if x.strip()] if raw_ids else []
+            if "telegram_api_base" in body:
+                tbase = str(body["telegram_api_base"]).strip().rstrip("/")
+                if not tbase or tbase.startswith(("https://", "http://")):
+                    acfg["telegram_api_base"] = tbase or "https://api.telegram.org"
+            if "wecom_corp_id" in body:
                 acfg["wecom_corp_id"] = str(body["wecom_corp_id"]).strip()
             if "wecom_agent_id" in body:
                 try:
-                    aid = int(body["wecom_agent_id"] or 0)
-                    if aid > 0:
-                        acfg["wecom_agent_id"] = aid
+                    acfg["wecom_agent_id"] = max(0, int(body["wecom_agent_id"] or 0))
                 except (ValueError, TypeError):
                     pass
-            if "wecom_secret" in body and str(body["wecom_secret"]).strip():
+            if body.get("clear_wecom_secret"):
+                acfg["wecom_secret"] = ""
+            elif "wecom_secret" in body and str(body["wecom_secret"]).strip():
                 acfg["wecom_secret"] = str(body["wecom_secret"]).strip()
-            if "wecom_proxy_base" in body and str(body["wecom_proxy_base"]).strip():
-                acfg["wecom_proxy_base"] = str(body["wecom_proxy_base"]).strip()
-            if "wecom_to_user" in body and str(body["wecom_to_user"]).strip():
-                acfg["wecom_to_user"] = str(body["wecom_to_user"]).strip()
+            if "wecom_proxy_base" in body:
+                wbase = str(body["wecom_proxy_base"]).strip().rstrip("/")
+                if not wbase or wbase.startswith(("https://", "http://")):
+                    acfg["wecom_proxy_base"] = wbase or "https://qyapi.weixin.qq.com"
+            if "wecom_to_user" in body:
+                acfg["wecom_to_user"] = str(body["wecom_to_user"]).strip() or "@all"
             save_config(cfg)
             self._send_json(200, {"ok": True})
             return
@@ -1929,6 +2064,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     uicfg["bg_blur"] = max(0, min(24, int(body["bgBlur"])))
                 except (ValueError, TypeError):
                     pass
+            if "flowAnim" in body:
+                uicfg["flow_anim"] = bool(body["flowAnim"])
+            if "flowSpeed" in body:
+                try:
+                    uicfg["flow_speed"] = round(max(0.2, min(2.0, float(body["flowSpeed"]))), 2)
+                except (ValueError, TypeError):
+                    pass
             save_config(cfg)
             self._send_json(200, {"ok": True})
             return
@@ -1937,7 +2079,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             body = self._read_json() or {}
-            data_url = str(body.get("data_url", ""))
+            data_url = str(body.get("data_url") or body.get("data") or "")
             m = re.match(r"^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$", data_url)
             if not m:
                 self._send_json(400, {"ok": False, "error": "仅支持 PNG / JPG / WebP / GIF 图片"})
@@ -1983,13 +2125,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/admin/test-alert":
             if not self._require_auth():
                 return
+            body = self._read_json() or {}
+            ch = str(body.get("channel", "all")).strip().lower()
+            if ch not in ("all", "telegram", "wecom"):
+                ch = "all"
             cfg = get_config()
-            ts = dt.datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S CST")
-            lines = [f"时间：{ts}", "来源：后台管理一键告警通道自检"]
-            if cfg.get("domain"):
-                lines.append(f"看板：https://{cfg['domain']}")
-            res = dispatch_alert("🔔 全网链路拓扑监控告警测试", lines, force=True)
-            log_alert_event("info", "test", "🔔 告警通道测试", json.dumps(res, ensure_ascii=False), 0)
+            acfg = cfg.get("alert", {})
+            topo = get_topology_snapshot()
+            n_nodes = len(topo["nodes"])
+            n_links = len([l for l in topo["links"] if not l.get("mirror_of")])
+            ch_label = {"telegram": "Telegram 机器人", "wecom": "企业微信应用", "all": "全部已启用通道"}[ch]
+            ts = dt.datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
+            fields = [
+                ("📮", "测试通道", ch_label, False),
+                ("📊", "监控概况", f"{n_nodes} 个节点 · {n_links} 条实测链路", True),
+                ("⚙️", "防抖策略", f"连错 {acfg.get('fail_streak', 3)} 次告警 · 恢复 {acfg.get('recover_streak', 3)} 次消除 · 冷却 {acfg.get('cooldown_seconds', 1800)}s", False),
+                ("🕒", "发送时间", ts, True),
+            ]
+            res = dispatch_alert("🔔 通知通道测试成功", fields, force=True, channel=ch, dash_url=self._public_base_url())
+            log_alert_event("info", f"test:{ch}", f"🔔 通知通道测试 ({ch_label})", json.dumps(res, ensure_ascii=False), 0)
             self._send_json(200, {"ok": True, "results": res})
             return
 
@@ -2453,11 +2607,12 @@ def prune_loop() -> None:
 def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "--test-alert":
         cfg = load_config()
-        ts = dt.datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S CST")
-        lines = [f"时间：{ts}", "状态：企微 + Telegram 告警通道自检"]
-        if cfg.get("domain"):
-            lines.append(f"看板：https://{cfg['domain']}")
-        res = dispatch_alert("🔔 全网链路拓扑监控告警通道自检", lines, force=True)
+        ts = dt.datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
+        fields = [
+            ("📮", "测试通道", "CLI 全通道自检", False),
+            ("🕒", "发送时间", ts, True),
+        ]
+        res = dispatch_alert("🔔 通知通道测试成功", fields, force=True)
         print("Test alert result:", json.dumps(res, ensure_ascii=False))
         return
 

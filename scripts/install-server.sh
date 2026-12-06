@@ -44,6 +44,14 @@ cfg = {
     "web_username": "admin",
     "web_password_salt": salt,
     "web_password_hash": pw_hash,
+    "ui": {
+        "theme": "dark",
+        "bg_image": "",
+        "bg_opacity": 0.35,
+        "bg_blur": 2,
+        "flow_anim": True,
+        "flow_speed": 0.6,
+    },
     "alert": {
         "enabled": False,
         "wecom": False,
@@ -54,6 +62,7 @@ cfg = {
         "root_cause_min_links": 2,
         "telegram_bot_token": "",
         "telegram_chat_ids": [],
+        "telegram_api_base": "https://api.telegram.org",
         "wecom_corp_id": "",
         "wecom_agent_id": 0,
         "wecom_secret": "",
