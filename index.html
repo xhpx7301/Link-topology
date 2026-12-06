@@ -698,9 +698,9 @@
             <button id="addLinkBtn" class="btn">+ 新增链路</button>
             <button id="alignmentGuidesBtn" class="btn active" aria-pressed="true" title="拖动节点时显示对齐线并吸附到同排或同列">对齐辅助线</button>
             <button id="saveLayoutBtn" class="btn solid">保存布局</button>
-            <button id="restoreLayoutBtn" class="btn" title="恢复当前视图上一次保存的布局">返回上次布局</button>
-            <button id="resetLayoutBtn" class="btn" title="按默认拓扑列重新排布当前视图">一键整理布局</button>
-            <button id="exitEditBtn" class="btn">退出编辑</button>
+            <button id="restoreLayoutBtn" class="btn" title="取消当前布局草稿，或预览上一份布局">返回上次布局</button>
+            <button id="resetLayoutBtn" class="btn" title="按默认拓扑列预览整理效果">一键整理布局</button>
+            <button id="exitEditBtn" class="btn" title="退出并放弃未保存的布局">退出编辑</button>
           </div>
         </div>
         <div class="canvas-head">
@@ -905,9 +905,8 @@
       backupsCache: null,
       e2eSummary: '',
       upstreamSummary: '',
-      layoutDirty: false,
       layoutSaving: false,
-      draftLayout: {},
+      draftLayout: Object.create(null),
       selectedNode: null,
       selectedLink: null,
       focusLinks: new Set(),
@@ -1138,8 +1137,7 @@
       state.selectedLink = null;
       state.editMode = false;
       state.drag = null;
-      state.draftLayout = {};
-      state.layoutDirty = false;
+      state.draftLayout = Object.create(null);
     }
 
     function showLoginView(pushUrl = false) {
@@ -1324,8 +1322,8 @@
       let height = autoHeight;
       let width = padL + padR + numCols * nodeW + (numCols - 1) * colGap + testColumnOffset;
 
-      const savedChainLayout = (state.data && state.data.layout && state.data.layout[state.chain]) || {};
-      const draftChainLayout = state.draftLayout[state.chain] || {};
+      const draft = state.editMode ? state.draftLayout[state.chain] : undefined;
+      const chainLayout = draft ?? state.data?.layout?.[state.chain] ?? {};
 
       const positions = {};
       const occupied = [];
@@ -1349,7 +1347,7 @@
         const gridIndex = isTestColumn ? 0 : cIdx - Number(hasTestColumn);
         const autoX = padL + columnOffset + gridIndex * (nodeW + colGap);
         colNodes.forEach((n, rIdx) => {
-          const custom = draftChainLayout[n.id] || savedChainLayout[n.id];
+          const custom = chainLayout[n.id];
           if (custom) {
             place(n.id, Number(custom.x) + columnOffset, Number(custom.y), columnOffset);
             if (n.col === 0 && sameHorizontalSpace(autoX, positions[n.id])) savedEntrances.push(positions[n.id]);
@@ -1860,7 +1858,6 @@
         id !== drag.nodeId && x < pos.x + pos.w && x + moving.w > pos.x && y < pos.y + pos.h && y + moving.h > pos.y);
       if (overlaps) { x = freeX; y = freeY; drag.guides = null; }
       state.draftLayout[drag.chain][drag.nodeId] = { x: x - moving.columnOffset, y };
-      state.layoutDirty = true;
       updateEditBarUi();
       renderTopology(getVisibleLinks());
     });
@@ -3762,9 +3759,10 @@
       bar.classList.toggle('hidden', !state.editMode);
       btn.classList.toggle('active', state.editMode);
       btn.textContent = state.editMode ? '完成编辑' : '编辑拓扑';
-      saveBtn.textContent = state.layoutDirty ? '保存布局 *' : '保存布局';
+      const draft = state.draftLayout[state.chain];
+      saveBtn.textContent = draft ? '保存布局 *' : '保存布局';
       saveBtn.disabled = state.layoutSaving;
-      const canRestore = state.draftLayout[state.chain] || state.data?.restorableLayouts?.includes(state.chain);
+      const canRestore = draft || state.data?.restorableLayouts?.includes(state.chain);
       document.getElementById('restoreLayoutBtn').disabled = state.layoutSaving || !canRestore;
       document.getElementById('resetLayoutBtn').disabled = state.layoutSaving;
     }
@@ -4200,8 +4198,15 @@
     // Topology edit mode actions
     const toggleEditMode = () => {
       state.editMode = !state.editMode;
-      if (!state.editMode) { state.drag = null; state.draftLayout = {}; state.layoutDirty = false; closeDrawer(); }
-      else { state.selectedNode = null; state.selectedLink = null; closeDrawer(); }
+      if (!state.editMode) {
+        state.drag = null;
+        if (Object.keys(state.draftLayout).length) showToast('已退出编辑，未保存的布局已放弃');
+        state.draftLayout = Object.create(null);
+      } else {
+        state.selectedNode = null;
+        state.selectedLink = null;
+      }
+      closeDrawer();
       renderAll();
     };
     document.getElementById('editTopoBtn').onclick = toggleEditMode;
@@ -4217,25 +4222,31 @@
         renderTopology(getVisibleLinks());
       }
     };
-    async function persistLayout(action) {
-      if (state.layoutSaving || state.drag) return;
+    function previewLayout(action) {
+      if (!state.editMode || state.layoutSaving || state.drag) return;
       const chain = state.chain;
-      const draft = state.draftLayout[chain];
-      if (action === 'restore' && draft) {
+      if (action === 'restore' && state.draftLayout[chain]) {
         delete state.draftLayout[chain];
-        state.layoutDirty = Object.keys(state.draftLayout).length > 0;
         renderAll();
-        showToast('已返回当前视图上次保存的布局');
+        showToast('已放弃当前视图的草稿，返回已保存布局');
         return;
       }
-      const body = { chain };
-      if (action === 'save') {
-        body.positions = toLayoutPositions(state.lastPositions);
-      }
+      const positions = action === 'reset' ? {} : state.data?.previousLayout?.[chain];
+      if (!positions) return;
+      state.draftLayout[chain] = { ...positions };
+      renderAll();
+      showToast(`已预览${action === 'reset' ? '默认布局' : '上一份布局'}，点击「保存布局」应用`);
+    }
+
+    async function saveLayout() {
+      if (!state.editMode || state.layoutSaving || state.drag) return;
+      const chain = state.chain;
+      const draft = state.draftLayout[chain];
+      const body = { chain, positions: draft ?? toLayoutPositions(state.lastPositions) };
       state.layoutSaving = true;
       updateEditBarUi();
       try {
-        const result = await apiPost(`/api/topology/layout/${action}`, body);
+        const result = await apiPost('/api/topology/layout/save', body);
         const positions = result.positions || {};
         // An older poll must not replace the layout just committed by the server.
         state.topologyRequests = {};
@@ -4244,20 +4255,23 @@
           if (Object.keys(positions).length) (payload.layout ||= {})[chain] = positions;
           else delete payload.layout?.[chain];
           payload.restorableLayouts = (payload.restorableLayouts || []).filter(view => view !== chain);
-          if (result.canRestore) payload.restorableLayouts.push(chain);
+          if (result.canRestore) {
+            payload.restorableLayouts.push(chain);
+            (payload.previousLayout ||= {})[chain] = result.previousPositions;
+          } else {
+            delete payload.previousLayout?.[chain];
+          }
         }
         if (state.draftLayout[chain] === draft) delete state.draftLayout[chain];
-        state.layoutDirty = Object.keys(state.draftLayout).length > 0;
         renderAll();
-        const messages = { save: '已保存当前分组的拓扑布局', reset: '已按默认拓扑列整理', restore: '已返回当前视图的上一份布局' };
-        showToast(messages[action]);
+        showToast('已保存当前分组的拓扑布局');
         await fetchData();
       } catch (err) { showToast(err.message, 'err'); }
       finally { state.layoutSaving = false; updateEditBarUi(); }
     }
-    document.getElementById('saveLayoutBtn').onclick = () => persistLayout('save');
-    document.getElementById('restoreLayoutBtn').onclick = () => persistLayout('restore');
-    document.getElementById('resetLayoutBtn').onclick = () => persistLayout('reset');
+    document.getElementById('saveLayoutBtn').onclick = saveLayout;
+    document.getElementById('restoreLayoutBtn').onclick = () => previewLayout('restore');
+    document.getElementById('resetLayoutBtn').onclick = () => previewLayout('reset');
 
     checkAuth();
   </script>

@@ -1076,6 +1076,8 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         "telegram_push": bool(bcfg.get("telegram_push", False)),
     }
 
+    previous_layout = {chain: positions for chain, positions in topo["previousLayout"].items()
+                       if _has_previous_layout(topo, chain)}
     res_adm = {
         "now": now,
         "now_cst": dt.datetime.fromtimestamp(now, CST).strftime("%m/%d %H:%M:%S"),
@@ -1089,7 +1091,8 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         "links": out_links,
         "pausedReverseLinks": [l for l in links if l.get("probePaused")],
         "layout": layout,
-        "restorableLayouts": [chain for chain in topo["previousLayout"] if _has_previous_layout(topo, chain)],
+        "restorableLayouts": list(previous_layout),
+        "previousLayout": previous_layout,
         "heartbeats": hb_copy,
         "alertSettings": safe_alert_settings,
         "alertChannels": alert_channels,
@@ -2996,7 +2999,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if changed:
                     _save_topology_unlocked(topology)
                 restorable = _has_previous_layout(topology, chain)
-            self._send_json(200, {"ok": True, "positions": positions, "canRestore": restorable})
+                previous_positions = topology["previousLayout"].get(chain) if restorable else None
+            self._send_json(200, {"ok": True, "positions": positions, "canRestore": restorable,
+                                  "previousPositions": previous_positions})
             return
 
         self._send_json(404, {"error": "not_found"})
