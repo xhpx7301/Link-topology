@@ -99,11 +99,14 @@ NODE_HEARTBEATS: dict[str, dict] = {}
 WECOM_TOKEN_CACHE: dict[str, tuple[str, float]] = {}
 CACHE_LOCK = threading.Lock()
 PAYLOAD_CACHE: dict[tuple[str, bool], tuple[float, dict]] = {}
+PAYLOAD_GENERATION = 0
 INDEX_CACHE: dict[str, object] = {"mtime": 0.0, "raw": b"", "gz": b"", "etag": ""}
 
 
 def invalidate_payload_cache() -> None:
+    global PAYLOAD_GENERATION
     with CACHE_LOCK:
+        PAYLOAD_GENERATION += 1
         PAYLOAD_CACHE.clear()
 
 
@@ -234,7 +237,7 @@ def _normalize_layout_positions(positions: dict, nodes: dict) -> dict[str, dict[
         except (KeyError, ValueError, TypeError, OverflowError):
             continue
         if math.isfinite(x) and math.isfinite(y):
-            clean[nid] = {"x": round(max(12.0, min(2400.0, x)), 1), "y": round(max(12.0, y), 1)}
+            clean[nid] = {"x": round(max(12.0, x), 1), "y": round(max(12.0, y), 1)}
     return clean
 
 
@@ -680,11 +683,11 @@ def node_label(nodes: dict[str, dict], nid: str) -> str:
 
 def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: bool = True) -> dict:
     cache_key = (range_key, is_admin)
-    if use_cache:
-        now_m = time.monotonic()
-        with CACHE_LOCK:
+    with CACHE_LOCK:
+        generation = PAYLOAD_GENERATION
+        if use_cache:
             hit = PAYLOAD_CACHE.get(cache_key)
-            if hit and (now_m - hit[0]) < 3.0:
+            if hit and (time.monotonic() - hit[0]) < 3.0:
                 return hit[1]
 
     topo = get_topology_snapshot()
@@ -916,7 +919,8 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
             "alerts": active_alerts,
         }
         with CACHE_LOCK:
-            PAYLOAD_CACHE[cache_key] = (time.monotonic(), res_ro)
+            if generation == PAYLOAD_GENERATION:
+                PAYLOAD_CACHE[cache_key] = (time.monotonic(), res_ro)
         return res_ro
 
     # Merge probe heartbeats with latest DB push timestamps per executing probe node
@@ -985,7 +989,8 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         "alerts": active_alerts,
     }
     with CACHE_LOCK:
-        PAYLOAD_CACHE[cache_key] = (time.monotonic(), res_adm)
+        if generation == PAYLOAD_GENERATION:
+            PAYLOAD_CACHE[cache_key] = (time.monotonic(), res_adm)
     return res_adm
 
 
@@ -2834,9 +2839,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if chain not in valid_all or not isinstance(positions, dict):
                     self._send_json(400, {"ok": False, "error": "布局参数无效"})
                     return
-                TOPOLOGY_STATE["layout"][chain] = _normalize_layout_positions(positions, TOPOLOGY_STATE["nodes"])
-                _save_topology_unlocked()
-            self._send_json(200, {"ok": True})
+                clean = _normalize_layout_positions(positions, TOPOLOGY_STATE["nodes"])
+                topology = copy.deepcopy(TOPOLOGY_STATE)
+                topology["layout"][chain] = clean
+                _save_topology_unlocked(topology)
+            self._send_json(200, {"ok": True, "positions": clean})
             return
 
         if path == "/api/topology/layout/reset":
@@ -2846,11 +2853,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             chain = str(body.get("chain", "")).strip()
             with TOPO_LOCK:
                 valid_all = {"all"} | {c["id"] for c in TOPOLOGY_STATE["chains"]}
+                topology = copy.deepcopy(TOPOLOGY_STATE)
                 if chain in valid_all:
-                    TOPOLOGY_STATE["layout"].pop(chain, None)
+                    topology["layout"].pop(chain, None)
                 else:
-                    TOPOLOGY_STATE["layout"] = {}
-                _save_topology_unlocked()
+                    topology["layout"] = {}
+                _save_topology_unlocked(topology)
             self._send_json(200, {"ok": True})
             return
 
