@@ -26,6 +26,7 @@ import http.cookies
 import http.server
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -223,6 +224,20 @@ def _target_link_settings(node: dict) -> dict:
             "probeIcmp": icmp, "port": "ICMP" if mode == "icmp" else str(port), "method": method}
 
 
+def _normalize_layout_positions(positions: dict, nodes: dict) -> dict[str, dict[str, float]]:
+    clean = {}
+    for nid, pos in positions.items():
+        if nid not in nodes or not isinstance(pos, dict):
+            continue
+        try:
+            x, y = float(pos["x"]), float(pos["y"])
+        except (KeyError, ValueError, TypeError, OverflowError):
+            continue
+        if math.isfinite(x) and math.isfinite(y):
+            clean[nid] = {"x": round(max(12.0, min(2400.0, x)), 1), "y": round(max(12.0, y), 1)}
+    return clean
+
+
 def _normalize_topology(data: dict) -> dict:
     chains_raw = data.get("chains") if isinstance(data.get("chains"), list) else None
     chains: list[dict] = []
@@ -376,15 +391,7 @@ def _normalize_topology(data: dict) -> dict:
     for ch, cmap in layout_raw.items():
         if ch not in valid_all_chains or not isinstance(cmap, dict):
             continue
-        clean_map: dict[str, dict[str, float]] = {}
-        for nid, pos in cmap.items():
-            if nid in nodes and isinstance(pos, dict):
-                try:
-                    x = round(max(12.0, min(2400.0, float(pos["x"]))), 1)
-                    y = round(max(12.0, min(1600.0, float(pos["y"]))), 1)
-                    clean_map[nid] = {"x": x, "y": y}
-                except (KeyError, ValueError, TypeError):
-                    pass
+        clean_map = _normalize_layout_positions(cmap, nodes)
         if clean_map:
             layout[ch] = clean_map
 
@@ -2827,17 +2834,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if chain not in valid_all or not isinstance(positions, dict):
                     self._send_json(400, {"ok": False, "error": "布局参数无效"})
                     return
-                clean: dict[str, dict[str, float]] = {}
-                for nid, pos in positions.items():
-                    if nid in TOPOLOGY_STATE["nodes"] and isinstance(pos, dict):
-                        try:
-                            clean[nid] = {
-                                "x": round(max(12.0, min(2400.0, float(pos["x"]))), 1),
-                                "y": round(max(12.0, min(1600.0, float(pos["y"]))), 1),
-                            }
-                        except (KeyError, ValueError, TypeError):
-                            pass
-                TOPOLOGY_STATE["layout"][chain] = clean
+                TOPOLOGY_STATE["layout"][chain] = _normalize_layout_positions(positions, TOPOLOGY_STATE["nodes"])
                 _save_topology_unlocked()
             self._send_json(200, {"ok": True})
             return
