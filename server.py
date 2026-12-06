@@ -220,6 +220,18 @@ def _is_reverse_probe(link: dict, node_id: str) -> bool:
             and bool(link.get("probeNode")) and link["probeNode"] != node_id)
 
 
+def _resolve_link_probe_node(nodes: dict, src: str, dst: str, requested: str) -> str:
+    if requested:
+        if requested not in nodes or nodes[requested].get("kind") == "target":
+            raise ValueError("请选择一台 VPS 执行探测")
+        return requested
+    if nodes[src].get("kind") != "target":
+        return ""
+    if nodes[dst].get("kind") == "target":
+        raise ValueError("两端均为公共测速点，请指定一台 VPS 执行探测")
+    return dst
+
+
 def _target_link_settings(node: dict) -> dict:
     host, port, mode, ipv6, icmp = (node[key] for key in TARGET_FIELDS)
     method = ("三网ICMP" if mode == "icmp" else "三网TCPing") + ("6" if ipv6 else "")
@@ -2718,6 +2730,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not target:
                     self._send_json(404, {"ok": False, "error": "链路不存在"})
                     return
+                if "probeNode" in body:
+                    requested = str(body.get("probeNode") or "").strip()
+                    # Older links may already name a public point as the runner.
+                    # Preserve that assignment unless the editor selects another option.
+                    old_runner = target.get("probeNode") or target["src"]
+                    if requested != old_runner:
+                        try:
+                            target["probeNode"] = _resolve_link_probe_node(
+                                TOPOLOGY_STATE["nodes"], target["src"], target["dst"], requested)
+                        except ValueError as exc:
+                            self._send_json(400, {"ok": False, "error": str(exc)})
+                            return
                 target["warnMs"] = warn_ms
                 target["errMs"] = err_ms
                 target["staleSec"] = stale_sec
@@ -2725,9 +2749,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 target["method"] = str(body.get("method", target["method"])).strip()[:20] or target["method"]
                 target["port"] = str(body.get("port", target["port"])).strip()[:16] or target["port"]
                 target["note"] = str(body.get("note", target["note"])).strip()[:240]
-                if "probeNode" in body:
-                    pn = str(body.get("probeNode", "")).strip()
-                    target["probeNode"] = pn if pn in TOPOLOGY_STATE["nodes"] else ""
                 if "probeHost" in body:
                     target["probeHost"] = str(body.get("probeHost", "")).strip()[:128]
                 if "probePort" in body:
@@ -2784,7 +2805,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             method = str(body.get("method", "TCPing")).strip()[:20] or "TCPing"
             probe_host = str(body.get("probeHost", "")).strip()[:128]
-            probe_node = str(body.get("probeNode", "")).strip()[:40]
+            probe_node = str(body.get("probeNode") or "").strip()
             probe_mode = str(body.get("probeMode", "echo" if method in ("1B Echo", "穿透测速") else ("icmp" if method in ("ICMP", "反向ICMP") else "tcp"))).strip().lower()
             if probe_mode not in ("tcp", "echo", "icmp"):
                 probe_mode = "tcp"
@@ -2801,6 +2822,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if any(l["id"] == lid for l in TOPOLOGY_STATE["links"]):
                     self._send_json(409, {"ok": False, "error": f"链路 ID '{lid}' 已存在"})
                     return
+                try:
+                    probe_node = _resolve_link_probe_node(TOPOLOGY_STATE["nodes"], src, dst, probe_node)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
                 TOPOLOGY_STATE["links"].append({
                     "id": lid,
                     "src": src,
@@ -2808,7 +2834,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "chain": chain,
                     "method": method,
                     "port": port_str,
-                    "probeNode": probe_node if probe_node in TOPOLOGY_STATE["nodes"] else "",
+                    "probeNode": probe_node,
                     "probeHost": probe_host,
                     "probePort": probe_port,
                     "probeMode": probe_mode,
