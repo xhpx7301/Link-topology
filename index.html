@@ -3526,18 +3526,35 @@
       closeAllCustomSelects();
       if (state.themePopOpen) { state.themePopOpen = false; renderThemePopover(); }
     });
-    document.addEventListener('keydown', e => {
-      if (e.key === 'Escape') {
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape' || e.key === 'Esc' || e.keyCode === 27) {
         const hadOpenSel = document.querySelectorAll('.cselect.open').length > 0;
         if (hadOpenSel || state.themePopOpen) {
+          e.preventDefault();
           closeAllCustomSelects();
           if (state.themePopOpen) { state.themePopOpen = false; renderThemePopover(); }
           return;
         }
-        if (state.drawerOpen) { closeDrawer(); return; }
-        if (state.adminOpen) { closeAdmin(); return; }
+        const drawerEl = document.getElementById('detailDrawer');
+        if (state.drawerOpen || (drawerEl && !drawerEl.classList.contains('hidden'))) {
+          e.preventDefault();
+          closeDrawer();
+          return;
+        }
+        const adminEl = document.getElementById('adminBackdrop');
+        if (state.adminOpen || (adminEl && !adminEl.classList.contains('hidden'))) {
+          e.preventDefault();
+          closeAdmin();
+          return;
+        }
+        if (!state.editMode && (state.selectedNode || state.selectedLink)) {
+          e.preventDefault();
+          state.selectedNode = null;
+          state.selectedLink = null;
+          renderAll();
+        }
       }
-    });
+    }, true);
     applyThemeAndBg();
     enhanceSelects(document);
 
