@@ -1,0 +1,1815 @@
+#!/usr/bin/env python3
+"""
+Link-Topology — Lightweight Multi-Chain Network Topology Monitor.
+Zero third-party dependencies (Python 3 standard library only).
+
+Features:
+  - Ingests probe batches via POST /api/push (Bearer token auth)
+  - Serves cloud-synced probe configs via GET /api/probe/config (JSON or TSV)
+  - Generates 10-minute signed one-click probe install/uninstall/echo scripts
+  - Stores 7-day samples in SQLite (WAL mode)
+  - Persists editable topology (chains, nodes, links, per-view layout) in topology.json
+  - Built-in Web UI + Admin Management Panel with PBKDF2 cookie authentication
+  - Sends WeCom + Telegram alerts with 5m sliding-window debounce and root-cause convergence
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import hashlib
+import hmac
+import html
+import http.cookies
+import http.server
+import json
+import os
+import re
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from socketserver import ThreadingMixIn
+
+APP_DIR = Path(os.environ.get("LINK_MONITOR_APP_DIR", str(Path(__file__).resolve().parent)))
+CONFIG_PATH = Path(os.environ.get("LINK_MONITOR_CONFIG", "/etc/link-monitor/config.json"))
+TOPOLOGY_PATH = Path(os.environ.get("LINK_MONITOR_TOPOLOGY", "/etc/link-monitor/topology.json"))
+DATA_DIR = Path(os.environ.get("LINK_MONITOR_DATA_DIR", "/var/lib/link-monitor"))
+DB_PATH = DATA_DIR / "metrics.db"
+INDEX_HTML = APP_DIR / "index.html"
+PROBE_DIR = APP_DIR / "probe"
+
+CST = dt.timezone(dt.timedelta(hours=8))
+
+VALID_FLAGS = {"CN", "HK", "TW", "MO", "JP", "SG", "US", "DE", "GB", "KR"}
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
+
+# Generic starter topology used ONLY on brand-new installations when topology.json does not exist
+DEFAULT_CHAINS: list[dict] = [
+    {"id": "tunnel", "name": "专线链路"},
+    {"id": "direct", "name": "直连均衡"},
+]
+
+DEFAULT_NODES: dict[str, dict] = {
+    "entry-cn":   {"id": "entry-cn",   "name": "国内前置",   "flag": "CN", "role": "入口", "sub": "200M · 前置转发机",      "ip": "10.0.*.*",  "col": 0, "entry": True,  "chains": ["all", "tunnel"]},
+    "entry-hk":   {"id": "entry-hk",   "name": "香港入口",   "flag": "HK", "role": "入口", "sub": "均衡 · 香港中转入口",     "ip": "10.1.*.*",  "col": 0, "entry": True,  "chains": ["all", "direct"]},
+    "relay-ix":   {"id": "relay-ix",   "name": "跨境专线",   "flag": "HK", "role": "专线", "sub": "IX · 深港传输通道",       "ip": "10.2.*.*",  "col": 1, "entry": False, "chains": ["all", "tunnel"]},
+    "landing-hk": {"id": "landing-hk", "name": "香港落地",   "flag": "HK", "role": "落地", "sub": "主力 · 香港落地节点",     "ip": "10.3.*.*",  "col": 3, "entry": False, "chains": ["all", "tunnel", "direct"]},
+    "landing-jp": {"id": "landing-jp", "name": "东京落地",   "flag": "JP", "role": "落地", "sub": "JP · 日本出站节点",       "ip": "10.4.*.*",  "col": 3, "entry": False, "chains": ["all", "direct"]},
+}
+
+DEFAULT_LINKS: list[dict] = [
+    {"id": "cn-ix",  "src": "entry-cn", "dst": "relay-ix",   "chain": "tunnel", "method": "穿透测速", "port": "18707", "probeHost": "", "probePort": 18707, "probeMode": "echo", "probeIpv6": False, "probeIcmp": True, "warnMs": 45, "errMs": 100, "staleSec": 180, "alertEnabled": True, "note": "示例跨境专线 1B Echo 穿透测速"},
+    {"id": "ix-hk",  "src": "relay-ix", "dst": "landing-hk", "chain": "tunnel", "method": "TCPing",   "port": "443",   "probeHost": "", "probePort": 443,   "probeMode": "tcp",  "probeIpv6": False, "probeIcmp": True, "warnMs": 45, "errMs": 100, "staleSec": 180, "alertEnabled": True, "note": "示例专线出口至香港落地"},
+    {"id": "hk-hk",  "src": "entry-hk", "dst": "landing-hk", "chain": "direct", "method": "TCPing",   "port": "443",   "probeHost": "", "probePort": 443,   "probeMode": "tcp",  "probeIpv6": False, "probeIcmp": True, "warnMs": 45, "errMs": 100, "staleSec": 180, "alertEnabled": True, "note": "示例直连至香港落地"},
+    {"id": "hk-jp",  "src": "entry-hk", "dst": "landing-jp", "chain": "direct", "method": "TCPing",   "port": "443",   "probeHost": "", "probePort": 443,   "probeMode": "tcp",  "probeIpv6": False, "probeIcmp": True, "warnMs": 90, "errMs": 160, "staleSec": 180, "alertEnabled": True, "note": "示例直连至东京落地"},
+]
+
+RANGE_SECONDS = {"30m": 1800, "1h": 3600, "6h": 21600, "24h": 86400}
+
+DB_LOCK = threading.Lock()
+ALERT_LOCK = threading.Lock()
+TOPO_LOCK = threading.Lock()
+CFG_LOCK = threading.Lock()
+HB_LOCK = threading.Lock()
+WECOM_TOKEN_LOCK = threading.Lock()
+
+CONFIG_CACHE: dict = {}
+TOPOLOGY_STATE: dict = {
+    "chains": copy.deepcopy(DEFAULT_CHAINS),
+    "nodes": copy.deepcopy(DEFAULT_NODES),
+    "links": copy.deepcopy(DEFAULT_LINKS),
+    "layout": {},
+}
+NODE_HEARTBEATS: dict[str, dict] = {}
+WECOM_TOKEN_CACHE: dict[str, tuple[str, float]] = {}
+
+
+def load_config() -> dict:
+    global CONFIG_CACHE
+    with CFG_LOCK:
+        CONFIG_CACHE = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        return copy.deepcopy(CONFIG_CACHE)
+
+
+def save_config(cfg: dict) -> None:
+    global CONFIG_CACHE
+    with CFG_LOCK:
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CONFIG_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, CONFIG_PATH)
+        CONFIG_CACHE = copy.deepcopy(cfg)
+
+
+def get_config() -> dict:
+    with CFG_LOCK:
+        return copy.deepcopy(CONFIG_CACHE)
+
+
+def _normalize_topology(data: dict) -> dict:
+    chains_raw = data.get("chains") if isinstance(data.get("chains"), list) else None
+    chains: list[dict] = []
+    seen_ch = set()
+    if chains_raw:
+        for c in chains_raw:
+            if not isinstance(c, dict):
+                continue
+            cid = str(c.get("id", "")).strip().lower()
+            cname = str(c.get("name", cid)).strip()[:24] or cid
+            if not cid or cid == "all" or not SLUG_RE.match(cid) or cid in seen_ch:
+                continue
+            seen_ch.add(cid)
+            chains.append({"id": cid, "name": cname})
+    if not chains:
+        # Backward compatibility: infer chains from existing links if migrating from older topology.json
+        inferred_names = {"ix": "深港 IX 专线", "cdt": "CDT 香港均衡", "v6nat": "V6VPS & NAT"}
+        raw_links_scan = data.get("links") if isinstance(data.get("links"), list) else []
+        for l in raw_links_scan:
+            if isinstance(l, dict):
+                cid = str(l.get("chain", "")).strip().lower()
+                if cid and cid != "all" and cid not in seen_ch and SLUG_RE.match(cid):
+                    seen_ch.add(cid)
+                    chains.append({"id": cid, "name": inferred_names.get(cid, cid)})
+    if not chains:
+        chains = copy.deepcopy(DEFAULT_CHAINS)
+
+    valid_chain_ids = {c["id"] for c in chains}
+    valid_all_chains = {"all"} | valid_chain_ids
+    fallback_chain = chains[0]["id"]
+
+    nodes_raw = data.get("nodes") if isinstance(data.get("nodes"), dict) else copy.deepcopy(DEFAULT_NODES)
+    links_raw = data.get("links") if isinstance(data.get("links"), list) else copy.deepcopy(DEFAULT_LINKS)
+    layout_raw = data.get("layout") if isinstance(data.get("layout"), dict) else {}
+
+    nodes: dict[str, dict] = {}
+    for nid, n in nodes_raw.items():
+        if not isinstance(n, dict) or not nid:
+            continue
+        flag = str(n.get("flag", "HK")).upper()
+        if flag not in VALID_FLAGS:
+            flag = "HK"
+        try:
+            col = max(0, min(4, int(n.get("col", 0))))
+        except (ValueError, TypeError):
+            col = 0
+        ch_list = n.get("chains") if isinstance(n.get("chains"), list) else ["all"]
+        chains_clean = [c for c in ch_list if c in valid_all_chains]
+        if "all" not in chains_clean:
+            chains_clean.insert(0, "all")
+        nodes[nid] = {
+            "id": nid,
+            "name": str(n.get("name", nid)).strip()[:40] or nid,
+            "flag": flag,
+            "role": str(n.get("role", "节点")).strip()[:24] or "节点",
+            "sub": str(n.get("sub", "")).strip()[:80],
+            "ip": str(n.get("ip", "")).strip()[:40],
+            "col": col,
+            "entry": bool(n.get("entry", col == 0)),
+            "chains": chains_clean,
+        }
+
+    links: list[dict] = []
+    seen_lids = set()
+    for l in links_raw:
+        if not isinstance(l, dict):
+            continue
+        lid = str(l.get("id", "")).strip()
+        src = str(l.get("src", "")).strip()
+        dst = str(l.get("dst", "")).strip()
+        if not lid or lid in seen_lids or src not in nodes or dst not in nodes:
+            continue
+        seen_lids.add(lid)
+        warn_ms = max(1, int(l.get("warnMs", 45)))
+        err_ms = max(warn_ms, int(l.get("errMs", 100)))
+        stale_sec = max(60, int(l.get("staleSec", 180)))
+        chain = str(l.get("chain", fallback_chain)).strip().lower()
+        if chain not in valid_chain_ids:
+            chain = fallback_chain
+        method = str(l.get("method", "TCPing")).strip()[:20] or "TCPing"
+        port_str = str(l.get("port", "443")).strip()[:16] or "443"
+        try:
+            probe_port = int(l.get("probePort", int(re.sub(r"\D", "", port_str) or "443")))
+        except (ValueError, TypeError):
+            probe_port = 443
+        probe_port = max(1, min(65535, probe_port))
+        probe_host = str(l.get("probeHost", "")).strip()[:128]
+        probe_mode = str(l.get("probeMode", "echo" if method in ("1B Echo", "穿透测速") else "tcp")).strip().lower()
+        if probe_mode not in ("tcp", "echo"):
+            probe_mode = "tcp"
+        probe_ipv6 = bool(l.get("probeIpv6", (":" in probe_host) or method == "TCPing6"))
+        probe_icmp = bool(l.get("probeIcmp", True))
+
+        item = {
+            "id": lid,
+            "src": src,
+            "dst": dst,
+            "chain": chain,
+            "method": method,
+            "port": port_str,
+            "probeHost": probe_host,
+            "probePort": probe_port,
+            "probeMode": probe_mode,
+            "probeIpv6": probe_ipv6,
+            "probeIcmp": probe_icmp,
+            "warnMs": warn_ms,
+            "errMs": err_ms,
+            "staleSec": stale_sec,
+            "alertEnabled": bool(l.get("alertEnabled", True)),
+            "note": str(l.get("note", "")).strip()[:240],
+        }
+        if l.get("mirror_of"):
+            item["mirror_of"] = str(l["mirror_of"])
+        links.append(item)
+
+    valid_real = {l["id"] for l in links if not l.get("mirror_of")}
+    links = [l for l in links if not l.get("mirror_of") or l["mirror_of"] in valid_real]
+
+    layout: dict[str, dict[str, dict[str, float]]] = {}
+    for ch, cmap in layout_raw.items():
+        if ch not in valid_all_chains or not isinstance(cmap, dict):
+            continue
+        clean_map: dict[str, dict[str, float]] = {}
+        for nid, pos in cmap.items():
+            if nid in nodes and isinstance(pos, dict):
+                try:
+                    x = round(max(12.0, min(2400.0, float(pos["x"]))), 1)
+                    y = round(max(12.0, min(1600.0, float(pos["y"]))), 1)
+                    clean_map[nid] = {"x": x, "y": y}
+                except (KeyError, ValueError, TypeError):
+                    pass
+        if clean_map:
+            layout[ch] = clean_map
+
+    return {"chains": chains, "nodes": nodes, "links": links, "layout": layout}
+
+
+def _save_topology_unlocked() -> None:
+    TOPOLOGY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = TOPOLOGY_PATH.with_suffix(".json.tmp")
+    raw = json.dumps(TOPOLOGY_STATE, ensure_ascii=False, indent=2) + "\n"
+    tmp.write_text(raw, encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, TOPOLOGY_PATH)
+
+
+def load_topology() -> dict:
+    global TOPOLOGY_STATE
+    with TOPO_LOCK:
+        if TOPOLOGY_PATH.exists():
+            try:
+                loaded = json.loads(TOPOLOGY_PATH.read_text(encoding="utf-8"))
+                TOPOLOGY_STATE = _normalize_topology(loaded)
+                return copy.deepcopy(TOPOLOGY_STATE)
+            except Exception as exc:
+                print(f"[topology] failed to load {TOPOLOGY_PATH}, using starter template: {exc}", flush=True)
+        TOPOLOGY_STATE = _normalize_topology({
+            "chains": copy.deepcopy(DEFAULT_CHAINS),
+            "nodes": copy.deepcopy(DEFAULT_NODES),
+            "links": copy.deepcopy(DEFAULT_LINKS),
+            "layout": {},
+        })
+        try:
+            _save_topology_unlocked()
+        except Exception as exc:
+            print(f"[topology] failed to write initial {TOPOLOGY_PATH}: {exc}", flush=True)
+        return copy.deepcopy(TOPOLOGY_STATE)
+
+
+def get_topology_snapshot() -> dict:
+    with TOPO_LOCK:
+        return copy.deepcopy(TOPOLOGY_STATE)
+
+
+def record_heartbeat(node_id: str, kind: str, agent: str = "") -> None:
+    if not node_id:
+        return
+    now = int(time.time())
+    with HB_LOCK:
+        entry = NODE_HEARTBEATS.setdefault(node_id, {"lastConfigTs": 0, "lastPushTs": 0, "agent": ""})
+        if kind == "config":
+            entry["lastConfigTs"] = now
+        elif kind == "push":
+            entry["lastPushTs"] = now
+        if agent:
+            entry["agent"] = agent[:32]
+
+
+def hash_password(password: str, salt: str) -> str:
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120000)
+    return dk.hex()
+
+
+def verify_password(password: str, cfg: dict) -> bool:
+    expected = cfg.get("web_password_hash", "")
+    salt = cfg.get("web_password_salt", "")
+    if not expected or not salt:
+        return False
+    return hmac.compare_digest(hash_password(password, salt), expected)
+
+
+def make_session_cookie(cfg: dict) -> str:
+    exp = int(time.time()) + 86400 * 30
+    payload = f"admin:{exp}"
+    sig = hmac.new(cfg["session_secret"].encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}:{sig}"
+
+
+def verify_session_cookie(token: str, cfg: dict) -> bool:
+    if not token:
+        return False
+    parts = token.split(":")
+    if len(parts) != 3:
+        return False
+    user, exp_str, sig = parts
+    try:
+        exp = int(exp_str)
+    except ValueError:
+        return False
+    if exp < int(time.time()):
+        return False
+    payload = f"{user}:{exp_str}"
+    expected = hmac.new(cfg["session_secret"].encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)
+
+
+def sign_install_params(kind: str, node: str, port: int, exp: int, cfg: dict) -> str:
+    msg = f"inst:{kind}:{node}:{port}:{exp}".encode("utf-8")
+    return hmac.new(cfg["session_secret"].encode("utf-8"), msg, hashlib.sha256).hexdigest()[:32]
+
+
+def verify_install_params(kind: str, node: str, port: int, exp_str: str, sig: str, cfg: dict) -> bool:
+    try:
+        exp = int(exp_str)
+    except (ValueError, TypeError):
+        return False
+    if exp < int(time.time()):
+        return False
+    expected = sign_install_params(kind, node, port, exp, cfg)
+    return hmac.compare_digest(str(sig or ""), expected)
+
+
+def db_connect() -> sqlite3.Connection:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH), timeout=15)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    return conn
+
+
+def init_db() -> None:
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS samples (
+                    ts INTEGER NOT NULL,
+                    link_id TEXT NOT NULL,
+                    ok INTEGER NOT NULL,
+                    rtt_ms REAL,
+                    icmp_sent INTEGER NOT NULL DEFAULT 0,
+                    icmp_lost INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_samples_link_ts ON samples(link_id, ts);
+                CREATE INDEX IF NOT EXISTS idx_samples_ts ON samples(ts);
+
+                CREATE TABLE IF NOT EXISTS alert_state (
+                    key TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    bad_streak INTEGER NOT NULL DEFAULT 0,
+                    ok_streak INTEGER NOT NULL DEFAULT 0,
+                    last_alert_ts INTEGER NOT NULL DEFAULT 0,
+                    last_level TEXT NOT NULL DEFAULT 'ok'
+                );
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def prune_old_samples() -> None:
+    cfg = get_config()
+    retention_days = int(cfg.get("retention_days", 7))
+    cutoff = int(time.time()) - retention_days * 86400
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            conn.execute("DELETE FROM samples WHERE ts < ?", (cutoff,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def insert_samples(rows: list[tuple]) -> None:
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            conn.executemany(
+                "INSERT INTO samples(ts, link_id, ok, rtt_ms, icmp_sent, icmp_lost) VALUES (?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def classify_link(
+    meta: dict,
+    current_rtt: float | None,
+    recent_fail_pct: float,
+    recent_total: int,
+    recent_icmp_loss_pct: float,
+    recent_icmp_sent: int,
+    is_stale: bool,
+    has_data: bool,
+) -> str:
+    if not has_data or is_stale:
+        return "unknown"
+    eff_tcp_fail = recent_fail_pct if recent_total >= 4 else (recent_fail_pct if recent_fail_pct >= 50.0 else 0.0)
+    eff_icmp_loss = recent_icmp_loss_pct if recent_icmp_sent >= 12 else 0.0
+    if current_rtt is None or recent_fail_pct >= 50.0 or eff_tcp_fail >= 20.0 or eff_icmp_loss >= 30.0 or current_rtt >= meta["errMs"]:
+        return "error"
+    if eff_tcp_fail >= 5.0 or eff_icmp_loss >= 15.0 or current_rtt >= meta["warnMs"]:
+        return "warning"
+    return "ok"
+
+
+def node_label(nodes: dict[str, dict], nid: str) -> str:
+    n = nodes.get(nid)
+    return n["name"] if n else nid
+
+
+def compute_topology_payload(range_key: str) -> dict:
+    topo = get_topology_snapshot()
+    cfg = get_config()
+    chains = topo["chains"]
+    nodes = topo["nodes"]
+    links = topo["links"]
+    layout = topo["layout"]
+    real_links = [l for l in links if not l.get("mirror_of")]
+
+    win_sec = RANGE_SECONDS.get(range_key, 1800)
+    now = int(time.time())
+    since = now - win_sec
+    recent_5m = now - 300
+    recent_90s = now - 90
+
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            rows = conn.execute(
+                "SELECT ts, link_id, ok, rtt_ms, icmp_sent, icmp_lost FROM samples WHERE ts >= ? ORDER BY ts ASC",
+                (since,),
+            ).fetchall()
+            latest_rows = conn.execute(
+                """
+                SELECT s.link_id, s.ts, s.ok, s.rtt_ms
+                FROM samples s
+                INNER JOIN (SELECT link_id, MAX(ts) AS mts FROM samples GROUP BY link_id) m
+                  ON s.link_id = m.link_id AND s.ts = m.mts
+                """
+            ).fetchall()
+        finally:
+            conn.close()
+
+    by_link: dict[str, list[tuple]] = {l["id"]: [] for l in real_links}
+    for r in rows:
+        if r[1] in by_link:
+            by_link[r[1]].append(r)
+
+    latest_map = {r[0]: {"ts": r[1], "ok": r[2], "rtt_ms": r[3]} for r in latest_rows}
+
+    computed: dict[str, dict] = {}
+    for meta in real_links:
+        lid = meta["id"]
+        pts = by_link[lid]
+        last = latest_map.get(lid)
+        has_data = last is not None
+        is_stale = (not has_data) or ((now - last["ts"]) > meta.get("staleSec", 180))
+
+        total_probes = len(pts)
+        failed_probes = sum(1 for p in pts if p[2] == 0)
+        win_fail_pct = round((failed_probes / total_probes) * 100.0, 2) if total_probes else 0.0
+
+        recent_pts = [p for p in pts if p[0] >= recent_5m]
+        recent_total = len(recent_pts)
+        recent_failed = sum(1 for p in recent_pts if p[2] == 0)
+        recent_fail_pct = round((recent_failed / recent_total) * 100.0, 2) if recent_total else 0.0
+
+        icmp_sent = sum(p[4] for p in pts)
+        icmp_lost = sum(p[5] for p in pts)
+        icmp_loss_pct = round((icmp_lost / icmp_sent) * 100.0, 2) if icmp_sent else 0.0
+
+        recent_icmp_sent = sum(p[4] for p in recent_pts)
+        recent_icmp_lost = sum(p[5] for p in recent_pts)
+        recent_icmp_loss_pct = round((recent_icmp_lost / recent_icmp_sent) * 100.0, 2) if recent_icmp_sent else 0.0
+
+        ok_rtts = [float(p[3]) for p in pts if p[2] == 1 and p[3] is not None]
+        recent_90_rtts = [float(p[3]) for p in pts if p[0] >= recent_90s and p[2] == 1 and p[3] is not None]
+
+        if is_stale or not has_data:
+            current_rtt = None
+        elif last["ok"] == 0:
+            current_rtt = None
+        elif recent_90_rtts:
+            current_rtt = round(sum(recent_90_rtts) / len(recent_90_rtts), 1)
+        elif last["rtt_ms"] is not None:
+            current_rtt = round(float(last["rtt_ms"]), 1)
+        else:
+            current_rtt = None
+
+        if ok_rtts:
+            s_rtts = sorted(ok_rtts)
+            avg_rtt = round(sum(ok_rtts) / len(ok_rtts), 1)
+            min_rtt = round(s_rtts[0], 1)
+            max_rtt = round(s_rtts[-1], 1)
+            p95_rtt = round(s_rtts[min(len(s_rtts) - 1, int(len(s_rtts) * 0.95))], 1)
+        else:
+            avg_rtt = min_rtt = max_rtt = p95_rtt = None
+
+        buckets = 60
+        series: list[dict] = []
+        if pts:
+            step = max(1, len(pts) / buckets)
+            idx = 0.0
+            while int(idx) < len(pts):
+                chunk = pts[int(idx):max(int(idx) + 1, int(idx + step))]
+                c_rtts = [float(p[3]) for p in chunk if p[2] == 1 and p[3] is not None]
+                ts_mid = chunk[-1][0]
+                series.append({
+                    "ts": ts_mid,
+                    "rtt": round(sum(c_rtts) / len(c_rtts), 1) if c_rtts else None,
+                })
+                idx += step
+
+        status = classify_link(
+            meta, current_rtt, recent_fail_pct, recent_total,
+            recent_icmp_loss_pct, recent_icmp_sent,
+            is_stale, has_data,
+        )
+
+        computed[lid] = {
+            **meta,
+            "status": status,
+            "current": current_rtt,
+            "avg": avg_rtt,
+            "min": min_rtt,
+            "max": max_rtt,
+            "p95": p95_rtt,
+            "tcpFail": win_fail_pct,
+            "recentFail": recent_fail_pct,
+            "failedProbes": failed_probes,
+            "totalProbes": total_probes,
+            "icmpLoss": icmp_loss_pct,
+            "recentIcmpLoss": recent_icmp_loss_pct,
+            "icmpLost": icmp_lost,
+            "icmpSent": icmp_sent,
+            "lastTs": last["ts"] if last else 0,
+            "isStale": is_stale,
+            "series": series,
+        }
+
+    out_links = []
+    for meta in links:
+        if meta.get("mirror_of"):
+            base = computed.get(meta["mirror_of"])
+            if not base:
+                continue
+            out_links.append({**base, **meta, "isMirror": True})
+        else:
+            out_links.append({**computed[meta["id"]], "isMirror": False})
+
+    err_by_dst: dict[str, list[dict]] = {}
+    for l in computed.values():
+        if l["status"] == "error" and l.get("alertEnabled", True):
+            err_by_dst.setdefault(l["dst"], []).append(l)
+
+    acfg = cfg.get("alert", {})
+    min_rc = int(acfg.get("root_cause_min_links", 2))
+    active_alerts = []
+    converged_dsts = set()
+    for dst, items in err_by_dst.items():
+        if len(items) >= min_rc:
+            converged_dsts.add(dst)
+            srcs = " / ".join(sorted({node_label(nodes, x["src"]) for x in items}))
+            dst_name = node_label(nodes, dst)
+            active_alerts.append({
+                "level": "error",
+                "type": "root_cause",
+                "target": dst,
+                "message": f"根因收敛：{len(items)} 条上游链路（{srcs}）同时指向 {dst_name} 异常，疑似目标节点不可达",
+            })
+    for l in computed.values():
+        if l["status"] in ("error", "warning") and l.get("alertEnabled", True) and l["dst"] not in converged_dsts:
+            rtt_s = "超时" if l["current"] is None else f"{l['current']} ms"
+            src_name = node_label(nodes, l["src"])
+            dst_name = node_label(nodes, l["dst"])
+            active_alerts.append({
+                "level": l["status"],
+                "type": "link",
+                "target": l["id"],
+                "message": f"链路 {src_name} → {dst_name} {('异常' if l['status']=='error' else '告警')}：当前 {rtt_s}，近 5 分钟失败率 {l['recentFail']:.1f}%，近 5 分钟 ICMP 丢包 {l['recentIcmpLoss']:.1f}%",
+            })
+
+    # Merge probe heartbeats with latest DB push timestamps per source node
+    with HB_LOCK:
+        hb_copy = copy.deepcopy(NODE_HEARTBEATS)
+    for l in computed.values():
+        src = l["src"]
+        if l["lastTs"]:
+            ent = hb_copy.setdefault(src, {"lastConfigTs": 0, "lastPushTs": 0, "agent": ""})
+            if l["lastTs"] > ent.get("lastPushTs", 0):
+                ent["lastPushTs"] = l["lastTs"]
+
+    safe_alert_settings = {
+        "enabled": bool(acfg.get("enabled", True)),
+        "wecom": bool(acfg.get("wecom", True)),
+        "telegram": bool(acfg.get("telegram", True)),
+        "fail_streak": int(acfg.get("fail_streak", 3)),
+        "recover_streak": int(acfg.get("recover_streak", 3)),
+        "cooldown_seconds": int(acfg.get("cooldown_seconds", 1800)),
+        "root_cause_min_links": min_rc,
+    }
+
+    return {
+        "now": now,
+        "now_cst": dt.datetime.fromtimestamp(now, CST).strftime("%m/%d %H:%M:%S"),
+        "range": range_key,
+        "domain": cfg.get("domain", ""),
+        "chains": chains,
+        "nodes": nodes,
+        "links": out_links,
+        "layout": layout,
+        "heartbeats": hb_copy,
+        "alertSettings": safe_alert_settings,
+        "alerts": active_alerts,
+    }
+
+
+def _send_telegram(html_msg: str, acfg: dict) -> tuple[bool, str]:
+    token = str(acfg.get("telegram_bot_token", "")).strip()
+    chat_ids = list(acfg.get("telegram_chat_ids") or [])
+
+    # Optional external config files (e.g. shared bot secrets on host)
+    cfg_file = str(acfg.get("telegram_config_file", "")).strip()
+    tok_file = str(acfg.get("telegram_token_file", "")).strip()
+    if cfg_file and Path(cfg_file).exists():
+        j = json.loads(Path(cfg_file).read_text(encoding="utf-8"))
+        if not chat_ids:
+            chat_ids = list(j.get("allowed_user_ids") or j.get("chat_ids") or [])
+    if not token and tok_file and Path(tok_file).exists():
+        token = Path(tok_file).read_text(encoding="utf-8").strip()
+
+    if not token or not chat_ids:
+        return False, "Telegram token or chat_ids not configured"
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    for cid in chat_ids:
+        payload = json.dumps({
+            "chat_id": cid,
+            "text": html_msg,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }).encode("utf-8")
+        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            if not body.get("ok"):
+                return False, f"chat {cid}: {body}"
+    return True, "ok"
+
+
+def _send_wecom(plain_msg: str, acfg: dict) -> tuple[bool, str]:
+    wcfg = {
+        "corp_id": acfg.get("wecom_corp_id", ""),
+        "agent_id": acfg.get("wecom_agent_id", 0),
+        "secret": acfg.get("wecom_secret", ""),
+        "proxy_base": acfg.get("wecom_proxy_base", "https://qyapi.weixin.qq.com"),
+        "to_user": acfg.get("wecom_to_user", "@all"),
+    }
+    wfile = str(acfg.get("wecom_config_file", "")).strip()
+    if wfile and Path(wfile).exists():
+        loaded = json.loads(Path(wfile).read_text(encoding="utf-8"))
+        for k in ("corp_id", "agent_id", "secret", "proxy_base", "to_user"):
+            if loaded.get(k):
+                wcfg[k] = loaded[k]
+
+    corp_id = str(wcfg.get("corp_id", "")).strip()
+    secret = str(wcfg.get("secret", "")).strip()
+    agent_id = int(wcfg.get("agent_id") or 0)
+    if not corp_id or not secret or agent_id <= 0:
+        return False, "WeCom credentials not configured"
+
+    base = str(wcfg.get("proxy_base") or "https://qyapi.weixin.qq.com").rstrip("/")
+    cache_key = f"{base}|{corp_id}|{agent_id}"
+    now = time.time()
+    access_token = ""
+    with WECOM_TOKEN_LOCK:
+        cached = WECOM_TOKEN_CACHE.get(cache_key)
+        if cached and cached[1] > now + 60:
+            access_token = cached[0]
+
+    if not access_token:
+        qs = urllib.parse.urlencode({"corpid": corp_id, "corpsecret": secret})
+        with urllib.request.urlopen(f"{base}/cgi-bin/gettoken?{qs}", timeout=12) as resp:
+            tj = json.loads(resp.read().decode("utf-8"))
+        if tj.get("errcode") != 0 or not tj.get("access_token"):
+            return False, f"gettoken failed: {tj}"
+        access_token = tj["access_token"]
+        expires = int(tj.get("expires_in", 7200))
+        with WECOM_TOKEN_LOCK:
+            WECOM_TOKEN_CACHE[cache_key] = (access_token, now + expires)
+
+    send_url = f"{base}/cgi-bin/message/send?access_token={urllib.parse.quote(access_token)}"
+    payload = json.dumps({
+        "touser": wcfg.get("to_user") or "@all",
+        "msgtype": "text",
+        "agentid": agent_id,
+        "text": {"content": plain_msg},
+    }, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(send_url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        rj = json.loads(resp.read().decode("utf-8"))
+    if rj.get("errcode") != 0:
+        return False, f"send failed: {rj}"
+    return True, "ok"
+
+
+def dispatch_alert(title: str, lines: list[str], force: bool = False) -> dict:
+    cfg = get_config()
+    acfg = cfg.get("alert", {})
+    if not force and not acfg.get("enabled", True):
+        return {"skipped": True}
+
+    plain = f"{title}\n" + "\n".join(lines)
+    html_msg = f"<b>{html.escape(title)}</b>\n" + "\n".join(html.escape(x) for x in lines)
+    results = {}
+
+    if acfg.get("wecom", True):
+        try:
+            ok, msg = _send_wecom(plain, acfg)
+            results["wecom"] = {"ok": ok, "msg": msg}
+            if not ok:
+                print(f"[alert] wecom: {msg}", flush=True)
+        except Exception as exc:
+            results["wecom"] = {"ok": False, "msg": str(exc)}
+            print(f"[alert] wecom exception: {exc}", flush=True)
+
+    if acfg.get("telegram", True):
+        try:
+            ok, msg = _send_telegram(html_msg, acfg)
+            results["telegram"] = {"ok": ok, "msg": msg}
+            if not ok:
+                print(f"[alert] telegram: {msg}", flush=True)
+        except Exception as exc:
+            results["telegram"] = {"ok": False, "msg": str(exc)}
+            print(f"[alert] telegram exception: {exc}", flush=True)
+
+    return results
+
+
+def evaluate_alerts_async() -> None:
+    threading.Thread(target=_evaluate_alerts, daemon=True).start()
+
+
+def _evaluate_alerts() -> None:
+    if not ALERT_LOCK.acquire(blocking=False):
+        return
+    try:
+        cfg = get_config()
+        acfg = cfg.get("alert", {})
+        if not acfg.get("enabled", True):
+            return
+        fail_streak_req = int(acfg.get("fail_streak", 3))
+        recover_streak_req = int(acfg.get("recover_streak", 3))
+        cooldown = int(acfg.get("cooldown_seconds", 1800))
+        min_rc = int(acfg.get("root_cause_min_links", 2))
+        domain = cfg.get("domain", "")
+        dash_line = f"看板：https://{domain}" if domain else ""
+
+        payload = compute_topology_payload("30m")
+        nodes = payload["nodes"]
+        all_real = [l for l in payload["links"] if not l.get("isMirror")]
+        real_links = [l for l in all_real if l["status"] != "unknown" and l.get("alertEnabled", True)]
+        now = int(time.time())
+        ts_str = dt.datetime.fromtimestamp(now, CST).strftime("%Y-%m-%d %H:%M:%S CST")
+
+        err_by_dst: dict[str, list[dict]] = {}
+        for l in real_links:
+            if l["status"] == "error":
+                err_by_dst.setdefault(l["dst"], []).append(l)
+
+        converged_dsts = {dst for dst, arr in err_by_dst.items() if len(arr) >= min_rc}
+
+        candidates: dict[str, dict] = {}
+        all_dsts = {l["dst"] for l in all_real}
+        for dst in all_dsts:
+            dst_name = node_label(nodes, dst)
+            if dst in converged_dsts:
+                items = err_by_dst[dst]
+                srcs = " / ".join(sorted({node_label(nodes, x["src"]) for x in items}))
+                lines = [
+                    f"时间：{ts_str}",
+                    f"受影响链路：{len(items)} 条（{srcs} → {dst_name}）",
+                    "说明：多条上游同时建连失败，已收敛为单条根因告警",
+                ]
+                rec_lines = [f"时间：{ts_str}", f"目标节点：{dst_name} 多条上游探测已恢复正常"]
+                if dash_line:
+                    lines.append(dash_line)
+                    rec_lines.append(dash_line)
+                candidates[f"dst:{dst}"] = {
+                    "level": "error",
+                    "title": f"🔴 全网链路根因告警：{dst_name} 疑似不可达",
+                    "lines": lines,
+                    "recover_title": f"🟢 全网链路恢复：{dst_name} 已恢复连通",
+                    "recover_lines": rec_lines,
+                }
+            else:
+                rec_lines = [f"时间：{ts_str}", f"目标节点：{dst_name} 已恢复正常"]
+                if dash_line:
+                    rec_lines.append(dash_line)
+                candidates[f"dst:{dst}"] = {
+                    "level": "ok",
+                    "recover_title": f"🟢 全网链路恢复：{dst_name} 已恢复连通",
+                    "recover_lines": rec_lines,
+                }
+
+        for l in real_links:
+            key = f"link:{l['id']}"
+            src_name = node_label(nodes, l["src"])
+            dst_name = node_label(nodes, l["dst"])
+            eff_level = "suppressed" if (l["status"] == "error" and l["dst"] in converged_dsts) else l["status"]
+            rtt_s = "超时" if l["current"] is None else f"{l['current']} ms"
+            icon = "🔴" if l["status"] == "error" else "🟡"
+            lines = [
+                f"时间：{ts_str}",
+                f"探测方式：{l['method']} (:{l['port']})",
+                f"当前耗时：{rtt_s}（阈值 告警≥{l['warnMs']}ms / 异常≥{l['errMs']}ms）",
+                f"近 5 分钟失败率：{l['recentFail']:.2f}% | 近 5 分钟 ICMP 丢包：{l['recentIcmpLoss']:.2f}%",
+            ]
+            rec_lines = [
+                f"时间：{ts_str}",
+                f"当前耗时：{rtt_s} | 近 5 分钟失败率：{l['recentFail']:.2f}% | 近 5 分钟 ICMP 丢包：{l['recentIcmpLoss']:.2f}%",
+            ]
+            if dash_line:
+                lines.append(dash_line)
+                rec_lines.append(dash_line)
+            candidates[key] = {
+                "level": eff_level,
+                "title": f"{icon} 链路{'异常' if l['status']=='error' else '告警'}：{src_name} → {dst_name}",
+                "lines": lines,
+                "recover_title": f"🟢 链路恢复：{src_name} → {dst_name}",
+                "recover_lines": rec_lines,
+            }
+
+        notifications: list[tuple[str, list[str]]] = []
+        with DB_LOCK:
+            conn = db_connect()
+            try:
+                for key, info in candidates.items():
+                    lvl = info["level"]
+                    if lvl == "suppressed":
+                        continue
+                    row = conn.execute(
+                        "SELECT status, bad_streak, ok_streak, last_alert_ts, last_level FROM alert_state WHERE key = ?",
+                        (key,),
+                    ).fetchone()
+                    status, bad_s, ok_s, last_ts, last_lvl = row if row else ("ok", 0, 0, 0, "ok")
+
+                    if lvl in ("warning", "error"):
+                        bad_s += 1
+                        ok_s = 0
+                        should_notify = False
+                        if status == "ok" and bad_s >= fail_streak_req:
+                            status = "alerting"
+                            should_notify = True
+                        elif status == "alerting":
+                            if lvl == "error" and last_lvl == "warning":
+                                should_notify = True
+                            elif (now - last_ts) >= cooldown:
+                                should_notify = True
+                        if should_notify:
+                            last_ts = now
+                            last_lvl = lvl
+                            notifications.append((info["title"], info["lines"]))
+                    else:
+                        bad_s = 0
+                        if status == "alerting":
+                            ok_s += 1
+                            if ok_s >= recover_streak_req:
+                                status = "ok"
+                                ok_s = 0
+                                last_lvl = "ok"
+                                notifications.append((info["recover_title"], info["recover_lines"]))
+
+                    conn.execute(
+                        """
+                        INSERT INTO alert_state(key, status, bad_streak, ok_streak, last_alert_ts, last_level)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET
+                            status=excluded.status,
+                            bad_streak=excluded.bad_streak,
+                            ok_streak=excluded.ok_streak,
+                            last_alert_ts=excluded.last_alert_ts,
+                            last_level=excluded.last_level
+                        """,
+                        (key, status, bad_s, ok_s, last_ts, last_lvl),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+        for title, lines in notifications:
+            dispatch_alert(title, lines)
+    finally:
+        ALERT_LOCK.release()
+
+
+def build_install_script(kind: str, node: str, port: int, base_url: str, exp: str, sig: str, cfg: dict) -> str:
+    push_token = cfg.get("push_token", "")
+    qs = urllib.parse.urlencode({"node": node, "kind": kind, "port": str(port), "exp": exp, "sig": sig})
+
+    if kind == "uninstall":
+        return f"""#!/bin/sh
+set -eu
+echo "[link-monitor] Uninstalling probe agent..."
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl disable --now link-probe.timer 2>/dev/null || true
+  systemctl stop link-probe.service 2>/dev/null || true
+  rm -f /etc/systemd/system/link-probe.service /etc/systemd/system/link-probe.timer
+  systemctl daemon-reload 2>/dev/null || true
+fi
+if command -v crontab >/dev/null 2>&1; then
+  (crontab -l 2>/dev/null | grep -v 'link-probe' || true) | crontab - 2>/dev/null || true
+fi
+rm -f /usr/local/sbin/link-probe.py /usr/local/sbin/link-probe.sh /etc/link-probe.json /etc/link-probe.env /var/cache/link-probe-targets.json /var/cache/link-probe-targets.tsv
+echo "[link-monitor] Probe agent cleanly uninstalled."
+"""
+
+    if kind == "echo":
+        return f"""#!/bin/sh
+set -eu
+echo "[link-monitor] Installing 1-Byte TCP Echo responder on port {port}..."
+mkdir -p /usr/local/sbin
+curl -fsSL "{base_url}/api/probe-agent?type=echo&{qs}" -o /usr/local/sbin/link-echo.py
+chmod 755 /usr/local/sbin/link-echo.py
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  cat > /etc/systemd/system/link-echo.service <<'UNIT'
+[Unit]
+Description=Link Monitor 1-Byte TCP Echo Responder
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/sbin/link-echo.py {port}
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable --now link-echo.service
+  systemctl is-active link-echo.service
+else
+  nohup python3 /usr/local/sbin/link-echo.py {port} >/dev/null 2>&1 &
+fi
+echo "[link-monitor] Echo responder active on *:{port}."
+"""
+
+    # Default: kind == "probe"
+    return f"""#!/bin/sh
+set -eu
+NODE_ID="{node}"
+SERVER_URL="{base_url}"
+PUSH_TOKEN="{push_token}"
+
+echo "[link-monitor] Installing cloud-synced probe for node: $NODE_ID"
+mkdir -p /usr/local/sbin /var/cache
+
+if command -v python3 >/dev/null 2>&1; then
+  AGENT_TYPE="py"
+  AGENT_PATH="/usr/local/sbin/link-probe.py"
+  curl -fsSL "${{SERVER_URL}}/api/probe-agent?type=py&{qs}" -o "$AGENT_PATH"
+  chmod 755 "$AGENT_PATH"
+  cat > /etc/link-probe.json <<EOF
+{{
+  "node_id": "${{NODE_ID}}",
+  "server_url": "${{SERVER_URL}}",
+  "push_url": "${{SERVER_URL}}/api/push",
+  "push_token": "${{PUSH_TOKEN}}",
+  "targets": []
+}}
+EOF
+  chmod 600 /etc/link-probe.json
+  RUN_CMD="/usr/bin/env python3 ${{AGENT_PATH}} /etc/link-probe.json"
+else
+  AGENT_TYPE="sh"
+  AGENT_PATH="/usr/local/sbin/link-probe.sh"
+  curl -fsSL "${{SERVER_URL}}/api/probe-agent?type=sh&{qs}" -o "$AGENT_PATH"
+  chmod 755 "$AGENT_PATH"
+  cat > /etc/link-probe.env <<EOF
+NODE_ID="${{NODE_ID}}"
+SERVER_URL="${{SERVER_URL}}"
+PUSH_TOKEN="${{PUSH_TOKEN}}"
+EOF
+  chmod 600 /etc/link-probe.env
+  RUN_CMD="/bin/sh ${{AGENT_PATH}}"
+fi
+
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  cat > /etc/systemd/system/link-probe.service <<UNIT
+[Unit]
+Description=Link Monitor Cloud-Synced Probe (${{NODE_ID}})
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${{RUN_CMD}}
+UNIT
+  cat > /etc/systemd/system/link-probe.timer <<'TIMER'
+[Unit]
+Description=Run Link Monitor Probe every 30s
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=30s
+AccuracySec=2s
+Unit=link-probe.service
+
+[Install]
+WantedBy=timers.target
+TIMER
+  systemctl daemon-reload
+  systemctl enable --now link-probe.timer
+  SCHED="systemd timer (30s)"
+else
+  (crontab -l 2>/dev/null | grep -v 'link-probe' || true; echo "* * * * * ${{RUN_CMD}} >/dev/null 2>&1") | crontab -
+  if command -v rc-service >/dev/null 2>&1; then
+    rc-update add crond default >/dev/null 2>&1 || true
+    rc-service crond start >/dev/null 2>&1 || true
+  fi
+  SCHED="crond (60s)"
+fi
+
+echo "[link-monitor] Running initial cloud-sync & probe..."
+$RUN_CMD
+echo "[link-monitor] Installed successfully! node=${{NODE_ID}} agent=${{AGENT_TYPE}} schedule=${{SCHED}} (0 MB idle RAM)"
+"""
+
+
+class ThreadedHTTPServer(ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args) -> None:
+        pass
+
+    def _send_json(self, code: int, data: object, extra_headers: dict | None = None) -> None:
+        raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_text(self, code: int, text: str, content_type: str = "text/plain; charset=utf-8") -> None:
+        raw = text.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_json(self) -> dict | None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 524288:
+                return None
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            return None
+
+    def _is_authenticated(self) -> bool:
+        raw_cookie = self.headers.get("Cookie", "")
+        c = http.cookies.SimpleCookie()
+        try:
+            c.load(raw_cookie)
+        except Exception:
+            return False
+        morsel = c.get("lm_session")
+        if not morsel:
+            return False
+        return verify_session_cookie(morsel.value, get_config())
+
+    def _require_auth(self) -> bool:
+        if not self._is_authenticated():
+            self._send_json(401, {"ok": False, "error": "unauthorized"})
+            return False
+        return True
+
+    def _check_bearer(self) -> bool:
+        cfg = get_config()
+        auth = self.headers.get("Authorization", "")
+        tok = cfg.get("push_token", "")
+        return bool(tok) and hmac.compare_digest(auth, "Bearer " + tok)
+
+    def _public_base_url(self) -> str:
+        cfg = get_config()
+        domain = str(cfg.get("domain", "")).strip()
+        if domain:
+            return f"https://{domain}"
+        host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "localhost"
+        proto = self.headers.get("X-Forwarded-Proto") or "https"
+        return f"{proto}://{host}"
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if path == "/healthz":
+            self._send_json(200, {"ok": True, "ts": int(time.time())})
+            return
+
+        if path == "/" or path == "/index.html":
+            raw = INDEX_HTML.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
+        if path == "/api/auth/me":
+            self._send_json(200, {"authenticated": self._is_authenticated()})
+            return
+
+        if path == "/api/topology":
+            if not self._require_auth():
+                return
+            range_key = qs.get("range", ["30m"])[0]
+            if range_key not in RANGE_SECONDS:
+                range_key = "30m"
+            self._send_json(200, compute_topology_payload(range_key))
+            return
+
+        if path == "/api/admin/export":
+            if not self._require_auth():
+                return
+            topo = get_topology_snapshot()
+            self._send_json(200, topo)
+            return
+
+        # Cloud-synced probe configuration endpoint (Bearer token auth)
+        if path == "/api/probe/config":
+            if not self._check_bearer():
+                self._send_json(401, {"error": "invalid_token"})
+                return
+            node_id = qs.get("node", [""])[0].strip()
+            fmt = qs.get("format", ["json"])[0].strip().lower()
+            if not node_id:
+                self._send_json(400, {"error": "missing_node"})
+                return
+            ua = self.headers.get("User-Agent", "")
+            record_heartbeat(node_id, "config", ua)
+            topo = get_topology_snapshot()
+            targets = []
+            for l in topo["links"]:
+                if l.get("mirror_of") or l["src"] != node_id:
+                    continue
+                host = str(l.get("probeHost", "")).strip()
+                if not host:
+                    continue
+                targets.append({
+                    "link_id": l["id"],
+                    "host": host,
+                    "port": int(l.get("probePort", 443)),
+                    "mode": l.get("probeMode", "tcp"),
+                    "ipv6": bool(l.get("probeIpv6", False)),
+                    "icmp": bool(l.get("probeIcmp", True)),
+                })
+            if fmt == "tsv":
+                lines = [
+                    f"{t['link_id']}\t{t['host']}\t{t['port']}\t{t['mode']}\t{1 if t['ipv6'] else 0}\t{1 if t['icmp'] else 0}"
+                    for t in targets
+                ]
+                self._send_text(200, "\n".join(lines) + ("\n" if lines else ""))
+                return
+            self._send_json(200, {
+                "ok": True,
+                "node": node_id,
+                "push_url": f"{self._public_base_url()}/api/push",
+                "targets": targets,
+            })
+            return
+
+        # 10-minute signed one-click installer endpoints
+        if path == "/api/install.sh":
+            cfg = get_config()
+            node = qs.get("node", [""])[0].strip()
+            kind = qs.get("kind", ["probe"])[0].strip()
+            port_s = qs.get("port", ["18707"])[0].strip()
+            exp_s = qs.get("exp", [""])[0].strip()
+            sig = qs.get("sig", [""])[0].strip()
+            try:
+                port = int(port_s)
+            except ValueError:
+                port = 18707
+            if kind not in ("probe", "uninstall", "echo") or not verify_install_params(kind, node, port, exp_s, sig, cfg):
+                self._send_text(403, "# Invalid or expired install link. Please regenerate from the Admin panel.\n")
+                return
+            script = build_install_script(kind, node, port, self._public_base_url(), exp_s, sig, cfg)
+            self._send_text(200, script, "text/x-shellscript; charset=utf-8")
+            return
+
+        if path == "/api/probe-agent":
+            cfg = get_config()
+            agent_type = qs.get("type", ["py"])[0].strip()
+            node = qs.get("node", [""])[0].strip()
+            kind = qs.get("kind", ["probe"])[0].strip()
+            port_s = qs.get("port", ["18707"])[0].strip()
+            exp_s = qs.get("exp", [""])[0].strip()
+            sig = qs.get("sig", [""])[0].strip()
+            try:
+                port = int(port_s)
+            except ValueError:
+                port = 18707
+            if not verify_install_params(kind, node, port, exp_s, sig, cfg):
+                self._send_text(403, "# Invalid or expired signature\n")
+                return
+            file_map = {
+                "py": PROBE_DIR / "link-probe.py",
+                "sh": PROBE_DIR / "link-probe.sh",
+                "echo": PROBE_DIR / "link-echo.py",
+            }
+            target_file = file_map.get(agent_type)
+            if not target_file or not target_file.exists():
+                self._send_text(404, "# Agent file not found on server\n")
+                return
+            self._send_text(200, target_file.read_text(encoding="utf-8"))
+            return
+
+        self._send_json(404, {"error": "not_found"})
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == "/api/login":
+            cfg = get_config()
+            body = self._read_json() or {}
+            password = str(body.get("password", ""))
+            if not verify_password(password, cfg):
+                time.sleep(0.4)
+                self._send_json(401, {"ok": False, "error": "密码错误"})
+                return
+            tok = make_session_cookie(cfg)
+            cookie = f"lm_session={tok}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age={86400*30}"
+            self._send_json(200, {"ok": True}, {"Set-Cookie": cookie})
+            return
+
+        if path == "/api/logout":
+            cookie = "lm_session=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0"
+            self._send_json(200, {"ok": True}, {"Set-Cookie": cookie})
+            return
+
+        if path == "/api/push":
+            if not self._check_bearer():
+                self._send_json(401, {"error": "invalid_token"})
+                return
+            body = self._read_json()
+            if not body or not isinstance(body.get("samples"), list):
+                self._send_json(400, {"error": "invalid_payload"})
+                return
+            with TOPO_LOCK:
+                link_map = {l["id"]: l for l in TOPOLOGY_STATE["links"]}
+            now = int(time.time())
+            rows = []
+            seen_srcs = set()
+            for item in body["samples"]:
+                if not isinstance(item, dict):
+                    continue
+                lid = str(item.get("link_id", ""))
+                meta = link_map.get(lid)
+                if not meta or meta.get("mirror_of"):
+                    continue
+                seen_srcs.add(meta["src"])
+                ts = int(item.get("ts", now))
+                if abs(now - ts) > 300:
+                    ts = now
+                ok = 1 if item.get("ok") else 0
+                rtt = item.get("rtt_ms")
+                rtt_val = float(rtt) if (ok == 1 and rtt is not None) else None
+                icmp_sent = max(0, int(item.get("icmp_sent", 0)))
+                icmp_lost = max(0, min(icmp_sent, int(item.get("icmp_lost", 0))))
+                rows.append((ts, lid, ok, rtt_val, icmp_sent, icmp_lost))
+            ua = self.headers.get("User-Agent", "")
+            for s_id in seen_srcs:
+                record_heartbeat(s_id, "push", ua)
+            if rows:
+                insert_samples(rows)
+                evaluate_alerts_async()
+            self._send_json(200, {"ok": True, "ingested": len(rows)})
+            return
+
+        # ---- Authenticated Admin & Topology APIs ----
+        if path == "/api/admin/install-cmd":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            node = str(body.get("node", "")).strip()
+            kind = str(body.get("kind", "probe")).strip()
+            if kind not in ("probe", "uninstall", "echo"):
+                self._send_json(400, {"ok": False, "error": "不支持的安装类型"})
+                return
+            try:
+                port = max(1, min(65535, int(body.get("echo_port", 18707))))
+            except (ValueError, TypeError):
+                port = 18707
+            with TOPO_LOCK:
+                if kind == "probe" and node not in TOPOLOGY_STATE["nodes"]:
+                    self._send_json(404, {"ok": False, "error": "节点不存在"})
+                    return
+            cfg = get_config()
+            exp = int(time.time()) + 600
+            sig = sign_install_params(kind, node, port, exp, cfg)
+            qs = urllib.parse.urlencode({"node": node, "kind": kind, "port": str(port), "exp": str(exp), "sig": sig})
+            url = f"{self._public_base_url()}/api/install.sh?{qs}"
+            cmd = f'curl -fsSL "{url}" | sudo sh'
+            self._send_json(200, {"ok": True, "command": cmd, "expires_in": 600})
+            return
+
+        if path == "/api/admin/settings":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            cfg = get_config()
+            acfg = cfg.setdefault("alert", {})
+            try:
+                acfg["enabled"] = bool(body.get("enabled", acfg.get("enabled", True)))
+                acfg["wecom"] = bool(body.get("wecom", acfg.get("wecom", True)))
+                acfg["telegram"] = bool(body.get("telegram", acfg.get("telegram", True)))
+                acfg["fail_streak"] = max(1, min(20, int(body.get("fail_streak", acfg.get("fail_streak", 3)))))
+                acfg["recover_streak"] = max(1, min(20, int(body.get("recover_streak", acfg.get("recover_streak", 3)))))
+                acfg["cooldown_seconds"] = max(60, min(86400, int(body.get("cooldown_seconds", acfg.get("cooldown_seconds", 1800)))))
+                acfg["root_cause_min_links"] = max(2, min(20, int(body.get("root_cause_min_links", acfg.get("root_cause_min_links", 2)))))
+            except (ValueError, TypeError):
+                self._send_json(400, {"ok": False, "error": "告警参数无效"})
+                return
+            save_config(cfg)
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/admin/test-alert":
+            if not self._require_auth():
+                return
+            cfg = get_config()
+            ts = dt.datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S CST")
+            lines = [f"时间：{ts}", "来源：后台管理一键告警通道自检"]
+            if cfg.get("domain"):
+                lines.append(f"看板：https://{cfg['domain']}")
+            res = dispatch_alert("🔔 全网链路拓扑监控告警测试", lines, force=True)
+            self._send_json(200, {"ok": True, "results": res})
+            return
+
+        if path == "/api/admin/password":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            cur_pw = str(body.get("current_password", ""))
+            new_pw = str(body.get("new_password", ""))
+            cfg = get_config()
+            if not verify_password(cur_pw, cfg):
+                self._send_json(400, {"ok": False, "error": "当前密码错误"})
+                return
+            if len(new_pw) < 6:
+                self._send_json(400, {"ok": False, "error": "新密码长度至少 6 位"})
+                return
+            salt = secrets.token_hex(16)
+            cfg["web_password_salt"] = salt
+            cfg["web_password_hash"] = hash_password(new_pw, salt)
+            save_config(cfg)
+            init_pw = CONFIG_PATH.parent / "initial-password.txt"
+            if init_pw.exists():
+                try:
+                    init_pw.unlink()
+                except Exception:
+                    pass
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/admin/import":
+            if not self._require_auth():
+                return
+            body = self._read_json()
+            if not isinstance(body, dict) or not isinstance(body.get("nodes"), dict):
+                self._send_json(400, {"ok": False, "error": "无效的拓扑配置 JSON"})
+                return
+            with TOPO_LOCK:
+                TOPOLOGY_STATE.clear()
+                TOPOLOGY_STATE.update(_normalize_topology(body))
+                _save_topology_unlocked()
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/topology/chain/add":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            cid = str(body.get("id", "")).strip().lower()
+            cname = str(body.get("name", "")).strip()[:24]
+            if cid == "all" or not SLUG_RE.match(cid) or not cname:
+                self._send_json(400, {"ok": False, "error": "分组 ID 须为 2-32 位小写字母/数字/-/_ 且名称不能为空"})
+                return
+            with TOPO_LOCK:
+                if any(c["id"] == cid for c in TOPOLOGY_STATE["chains"]):
+                    self._send_json(409, {"ok": False, "error": f"分组 ID '{cid}' 已存在"})
+                    return
+                TOPOLOGY_STATE["chains"].append({"id": cid, "name": cname})
+                _save_topology_unlocked()
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/topology/chain/update":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            cid = str(body.get("id", "")).strip().lower()
+            cname = str(body.get("name", "")).strip()[:24]
+            if not cid or not cname:
+                self._send_json(400, {"ok": False, "error": "分组名称不能为空"})
+                return
+            with TOPO_LOCK:
+                target = next((c for c in TOPOLOGY_STATE["chains"] if c["id"] == cid), None)
+                if not target:
+                    self._send_json(404, {"ok": False, "error": "分组不存在"})
+                    return
+                target["name"] = cname
+                _save_topology_unlocked()
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/topology/chain/delete":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            cid = str(body.get("id", "")).strip().lower()
+            with TOPO_LOCK:
+                if len(TOPOLOGY_STATE["chains"]) <= 1:
+                    self._send_json(400, {"ok": False, "error": "至少保留一个链路分组"})
+                    return
+                if not any(c["id"] == cid for c in TOPOLOGY_STATE["chains"]):
+                    self._send_json(404, {"ok": False, "error": "分组不存在"})
+                    return
+                TOPOLOGY_STATE["chains"] = [c for c in TOPOLOGY_STATE["chains"] if c["id"] != cid]
+                fallback = TOPOLOGY_STATE["chains"][0]["id"]
+                for l in TOPOLOGY_STATE["links"]:
+                    if l["chain"] == cid:
+                        l["chain"] = fallback
+                for n in TOPOLOGY_STATE["nodes"].values():
+                    n["chains"] = [c for c in n.get("chains", ["all"]) if c != cid]
+                TOPOLOGY_STATE["layout"].pop(cid, None)
+                _save_topology_unlocked()
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/topology/node/update":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            nid = str(body.get("id", "")).strip()
+            name = str(body.get("name", "")).strip()[:40]
+            if not nid or not name:
+                self._send_json(400, {"ok": False, "error": "节点 ID 与名称不能为空"})
+                return
+            flag = str(body.get("flag", "HK")).upper()
+            if flag not in VALID_FLAGS:
+                self._send_json(400, {"ok": False, "error": "不支持的地区代码"})
+                return
+            try:
+                col = max(0, min(4, int(body.get("col", 0))))
+            except (ValueError, TypeError):
+                col = 0
+            with TOPO_LOCK:
+                valid_all = {"all"} | {c["id"] for c in TOPOLOGY_STATE["chains"]}
+                node = TOPOLOGY_STATE["nodes"].get(nid)
+                if not node:
+                    self._send_json(404, {"ok": False, "error": "节点不存在"})
+                    return
+                node["name"] = name
+                node["flag"] = flag
+                node["role"] = str(body.get("role", node["role"])).strip()[:24] or "节点"
+                node["sub"] = str(body.get("sub", node["sub"])).strip()[:80]
+                node["ip"] = str(body.get("ip", node["ip"])).strip()[:40]
+                node["col"] = col
+                node["entry"] = bool(body.get("entry", node["entry"]))
+                if isinstance(body.get("chains"), list):
+                    ch = [c for c in body["chains"] if c in valid_all]
+                    if "all" not in ch:
+                        ch.insert(0, "all")
+                    node["chains"] = ch
+                _save_topology_unlocked()
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/topology/node/add":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            nid = str(body.get("id", "")).strip().lower()
+            name = str(body.get("name", "")).strip()[:40]
+            if not SLUG_RE.match(nid):
+                self._send_json(400, {"ok": False, "error": "节点 ID 须为 2-32 位小写字母/数字/-/_"})
+                return
+            if not name:
+                self._send_json(400, {"ok": False, "error": "节点显示名称不能为空"})
+                return
+            flag = str(body.get("flag", "HK")).upper()
+            if flag not in VALID_FLAGS:
+                flag = "HK"
+            try:
+                col = max(0, min(4, int(body.get("col", 3))))
+            except (ValueError, TypeError):
+                col = 3
+            with TOPO_LOCK:
+                if nid in TOPOLOGY_STATE["nodes"]:
+                    self._send_json(409, {"ok": False, "error": f"节点 ID '{nid}' 已存在"})
+                    return
+                valid_all = {"all"} | {c["id"] for c in TOPOLOGY_STATE["chains"]}
+                ch_raw = body.get("chains") if isinstance(body.get("chains"), list) else ["all"]
+                chains = [c for c in ch_raw if c in valid_all]
+                if "all" not in chains:
+                    chains.insert(0, "all")
+                TOPOLOGY_STATE["nodes"][nid] = {
+                    "id": nid,
+                    "name": name,
+                    "flag": flag,
+                    "role": str(body.get("role", "落地")).strip()[:24] or "落地",
+                    "sub": str(body.get("sub", "")).strip()[:80],
+                    "ip": str(body.get("ip", "")).strip()[:40],
+                    "col": col,
+                    "entry": bool(body.get("entry", col == 0)),
+                    "chains": chains,
+                }
+                _save_topology_unlocked()
+            self._send_json(200, {"ok": True, "id": nid})
+            return
+
+        if path == "/api/topology/node/delete":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            nid = str(body.get("id", "")).strip()
+            with TOPO_LOCK:
+                if nid not in TOPOLOGY_STATE["nodes"]:
+                    self._send_json(404, {"ok": False, "error": "节点不存在"})
+                    return
+                del TOPOLOGY_STATE["nodes"][nid]
+                removed_lids = {l["id"] for l in TOPOLOGY_STATE["links"] if l["src"] == nid or l["dst"] == nid}
+                TOPOLOGY_STATE["links"] = [
+                    l for l in TOPOLOGY_STATE["links"]
+                    if l["id"] not in removed_lids and l.get("mirror_of") not in removed_lids
+                ]
+                for cmap in TOPOLOGY_STATE["layout"].values():
+                    cmap.pop(nid, None)
+                _save_topology_unlocked()
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/topology/link/update":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            lid = str(body.get("id", "")).strip()
+            try:
+                warn_ms = int(body.get("warnMs", 45))
+                err_ms = int(body.get("errMs", 100))
+                stale_sec = int(body.get("staleSec", 180))
+            except (ValueError, TypeError):
+                self._send_json(400, {"ok": False, "error": "阈值必须为整数"})
+                return
+            if warn_ms < 1 or err_ms < warn_ms or stale_sec < 60:
+                self._send_json(400, {"ok": False, "error": "需满足 告警阈值 ≥ 1、异常阈值 ≥ 告警阈值、离线判定 ≥ 60s"})
+                return
+            with TOPO_LOCK:
+                valid_c = {c["id"] for c in TOPOLOGY_STATE["chains"]}
+                target = next((l for l in TOPOLOGY_STATE["links"] if l["id"] == lid), None)
+                if not target:
+                    self._send_json(404, {"ok": False, "error": "链路不存在"})
+                    return
+                target["warnMs"] = warn_ms
+                target["errMs"] = err_ms
+                target["staleSec"] = stale_sec
+                target["alertEnabled"] = bool(body.get("alertEnabled", True))
+                target["method"] = str(body.get("method", target["method"])).strip()[:20] or target["method"]
+                target["port"] = str(body.get("port", target["port"])).strip()[:16] or target["port"]
+                target["note"] = str(body.get("note", target["note"])).strip()[:240]
+                if "probeHost" in body:
+                    target["probeHost"] = str(body.get("probeHost", "")).strip()[:128]
+                if "probePort" in body:
+                    try:
+                        target["probePort"] = max(1, min(65535, int(body["probePort"])))
+                    except (ValueError, TypeError):
+                        pass
+                if "probeMode" in body:
+                    pm = str(body["probeMode"]).strip().lower()
+                    if pm in ("tcp", "echo"):
+                        target["probeMode"] = pm
+                if "probeIpv6" in body:
+                    target["probeIpv6"] = bool(body["probeIpv6"])
+                if "probeIcmp" in body:
+                    target["probeIcmp"] = bool(body["probeIcmp"])
+                chain = str(body.get("chain", "")).strip().lower()
+                if chain in valid_c:
+                    target["chain"] = chain
+                    for end_id in (target["src"], target["dst"]):
+                        nd = TOPOLOGY_STATE["nodes"].get(end_id)
+                        if nd and chain not in nd["chains"]:
+                            nd["chains"].append(chain)
+                for ml in TOPOLOGY_STATE["links"]:
+                    if ml.get("mirror_of") == lid:
+                        ml["warnMs"] = warn_ms
+                        ml["errMs"] = err_ms
+                        ml["staleSec"] = stale_sec
+                        ml["alertEnabled"] = target["alertEnabled"]
+                _save_topology_unlocked()
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/topology/link/add":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            lid = str(body.get("id", "")).strip().lower()
+            src = str(body.get("src", "")).strip()
+            dst = str(body.get("dst", "")).strip()
+            if not SLUG_RE.match(lid):
+                self._send_json(400, {"ok": False, "error": "链路 ID 须为 2-32 位小写字母/数字/-/_"})
+                return
+            if src == dst:
+                self._send_json(400, {"ok": False, "error": "源节点与目标节点不能相同"})
+                return
+            try:
+                warn_ms = max(1, int(body.get("warnMs", 50)))
+                err_ms = max(warn_ms, int(body.get("errMs", 120)))
+                stale_sec = max(60, int(body.get("staleSec", 180)))
+                port_str = str(body.get("port", "443")).strip()[:16] or "443"
+                probe_port = max(1, min(65535, int(body.get("probePort", int(re.sub(r"\D", "", port_str) or "443")))))
+            except (ValueError, TypeError):
+                self._send_json(400, {"ok": False, "error": "端口或阈值必须为整数"})
+                return
+            method = str(body.get("method", "TCPing")).strip()[:20] or "TCPing"
+            probe_host = str(body.get("probeHost", "")).strip()[:128]
+            probe_mode = str(body.get("probeMode", "echo" if method in ("1B Echo", "穿透测速") else "tcp")).strip().lower()
+            if probe_mode not in ("tcp", "echo"):
+                probe_mode = "tcp"
+            probe_ipv6 = bool(body.get("probeIpv6", (":" in probe_host) or method == "TCPing6"))
+            probe_icmp = bool(body.get("probeIcmp", True))
+            with TOPO_LOCK:
+                valid_c = {c["id"] for c in TOPOLOGY_STATE["chains"]}
+                chain = str(body.get("chain", "")).strip().lower()
+                if chain not in valid_c:
+                    chain = TOPOLOGY_STATE["chains"][0]["id"]
+                if src not in TOPOLOGY_STATE["nodes"] or dst not in TOPOLOGY_STATE["nodes"]:
+                    self._send_json(400, {"ok": False, "error": "源节点或目标节点不存在"})
+                    return
+                if any(l["id"] == lid for l in TOPOLOGY_STATE["links"]):
+                    self._send_json(409, {"ok": False, "error": f"链路 ID '{lid}' 已存在"})
+                    return
+                TOPOLOGY_STATE["links"].append({
+                    "id": lid,
+                    "src": src,
+                    "dst": dst,
+                    "chain": chain,
+                    "method": method,
+                    "port": port_str,
+                    "probeHost": probe_host,
+                    "probePort": probe_port,
+                    "probeMode": probe_mode,
+                    "probeIpv6": probe_ipv6,
+                    "probeIcmp": probe_icmp,
+                    "warnMs": warn_ms,
+                    "errMs": err_ms,
+                    "staleSec": stale_sec,
+                    "alertEnabled": bool(body.get("alertEnabled", True)),
+                    "note": str(body.get("note", "")).strip()[:240],
+                })
+                for end_id in (src, dst):
+                    nd = TOPOLOGY_STATE["nodes"][end_id]
+                    if chain not in nd["chains"]:
+                        nd["chains"].append(chain)
+                _save_topology_unlocked()
+            self._send_json(200, {"ok": True, "id": lid})
+            return
+
+        if path == "/api/topology/link/delete":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            lid = str(body.get("id", "")).strip()
+            with TOPO_LOCK:
+                before = len(TOPOLOGY_STATE["links"])
+                TOPOLOGY_STATE["links"] = [
+                    l for l in TOPOLOGY_STATE["links"]
+                    if l["id"] != lid and l.get("mirror_of") != lid
+                ]
+                if len(TOPOLOGY_STATE["links"]) == before:
+                    self._send_json(404, {"ok": False, "error": "链路不存在"})
+                    return
+                _save_topology_unlocked()
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/topology/layout/save":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            chain = str(body.get("chain", "all")).strip()
+            positions = body.get("positions")
+            with TOPO_LOCK:
+                valid_all = {"all"} | {c["id"] for c in TOPOLOGY_STATE["chains"]}
+                if chain not in valid_all or not isinstance(positions, dict):
+                    self._send_json(400, {"ok": False, "error": "布局参数无效"})
+                    return
+                clean: dict[str, dict[str, float]] = {}
+                for nid, pos in positions.items():
+                    if nid in TOPOLOGY_STATE["nodes"] and isinstance(pos, dict):
+                        try:
+                            clean[nid] = {
+                                "x": round(max(12.0, min(2400.0, float(pos["x"]))), 1),
+                                "y": round(max(12.0, min(1600.0, float(pos["y"]))), 1),
+                            }
+                        except (KeyError, ValueError, TypeError):
+                            pass
+                TOPOLOGY_STATE["layout"][chain] = clean
+                _save_topology_unlocked()
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/topology/layout/reset":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            chain = str(body.get("chain", "")).strip()
+            with TOPO_LOCK:
+                valid_all = {"all"} | {c["id"] for c in TOPOLOGY_STATE["chains"]}
+                if chain in valid_all:
+                    TOPOLOGY_STATE["layout"].pop(chain, None)
+                else:
+                    TOPOLOGY_STATE["layout"] = {}
+                _save_topology_unlocked()
+            self._send_json(200, {"ok": True})
+            return
+
+        self._send_json(404, {"error": "not_found"})
+
+
+def prune_loop() -> None:
+    while True:
+        time.sleep(3600)
+        try:
+            prune_old_samples()
+        except Exception as exc:
+            print(f"[prune] error: {exc}", flush=True)
+
+
+def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == "--test-alert":
+        cfg = load_config()
+        ts = dt.datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S CST")
+        lines = [f"时间：{ts}", "状态：企微 + Telegram 告警通道自检"]
+        if cfg.get("domain"):
+            lines.append(f"看板：https://{cfg['domain']}")
+        res = dispatch_alert("🔔 全网链路拓扑监控告警通道自检", lines, force=True)
+        print("Test alert result:", json.dumps(res, ensure_ascii=False))
+        return
+
+    cfg = load_config()
+    load_topology()
+    init_db()
+    threading.Thread(target=prune_loop, daemon=True).start()
+    listen_host = cfg.get("listen_host", "127.0.0.1")
+    listen_port = int(cfg.get("listen_port", 18860))
+    server = ThreadedHTTPServer((listen_host, listen_port), Handler)
+    print(f"link-monitor listening on {listen_host}:{listen_port}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

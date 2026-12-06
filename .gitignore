@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.db
+*.db-wal
+*.db-shm
+config.json
+topology.json
+initial-password.txt
+.env
+.DS_Store

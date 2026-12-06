@@ -1,0 +1,1877 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>全网链路拓扑监控</title>
+  <style>
+    :root, [data-theme="dark"] {
+      --bg: #070d18;
+      --surface: #0d1626;
+      --card: #101b2e;
+      --border: #1e2f4a;
+      --fg: #e6edf7;
+      --muted: #8b9bb4;
+      --primary: #38bdf8;
+      --primary-fg: #04131f;
+      --ok: #22c55e;
+      --warn: #eab308;
+      --err: #ef4444;
+      --entry: #f43f5e;
+      --dot: rgba(148, 163, 184, 0.16);
+      --shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+    }
+    [data-theme="light"] {
+      --bg: #f3f6fb;
+      --surface: #eef2f8;
+      --card: #ffffff;
+      --border: #d7e0ec;
+      --fg: #0f172a;
+      --muted: #5b6b82;
+      --primary: #0284c7;
+      --primary-fg: #ffffff;
+      --ok: #16a34a;
+      --warn: #ca8a04;
+      --err: #dc2626;
+      --entry: #e11d48;
+      --dot: rgba(15, 23, 42, 0.10);
+      --shadow: 0 18px 42px rgba(15, 23, 42, 0.14);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 0;
+      background: var(--bg); color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px; -webkit-font-smoothing: antialiased;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .hidden { display: none !important; }
+
+    /* Login overlay */
+    .login-wrap {
+      min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px;
+      background: radial-gradient(circle at 30% 20%, rgba(56,189,248,0.08), transparent 45%), var(--bg);
+    }
+    .login-card {
+      width: 100%; max-width: 380px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 16px; padding: 28px 24px; box-shadow: var(--shadow);
+    }
+    .login-card h1 { margin: 0 0 6px; font-size: 18px; }
+    .login-card p { margin: 0 0 20px; font-size: 12px; color: var(--muted); }
+    .input, .select, .textarea {
+      width: 100%; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--fg); font-size: 13px; outline: none; font-family: inherit;
+    }
+    .textarea { resize: vertical; min-height: 64px; line-height: 1.5; }
+    .input:focus, .select:focus, .textarea:focus { border-color: var(--primary); }
+    .btn-primary {
+      width: 100%; margin-top: 12px; padding: 10px 14px; border-radius: 10px; border: none;
+      background: var(--primary); color: var(--primary-fg); font-size: 14px; font-weight: 600; cursor: pointer;
+    }
+    .btn-primary:hover { opacity: 0.92; }
+    .login-err { margin-top: 10px; font-size: 12px; color: var(--err); min-height: 18px; }
+
+    /* Layout */
+    header {
+      position: sticky; top: 0; z-index: 20;
+      background: color-mix(in srgb, var(--card) 92%, transparent); backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border); padding: 12px 20px;
+    }
+    .container { max-width: 1440px; margin: 0 auto; width: 100%; }
+    .header-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .brand-icon {
+      width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface); display: flex; align-items: center; justify-content: center; color: var(--primary); flex-shrink: 0;
+    }
+    .brand h1 { margin: 0; font-size: 15px; font-weight: 600; }
+    .brand p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+    .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
+      font-size: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--fg);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .pulse { animation: pulse 2.2s ease-in-out infinite; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+    .seg {
+      display: inline-flex; align-items: center; padding: 2px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--surface);
+    }
+    .seg button {
+      border: none; background: transparent; color: var(--muted); padding: 5px 10px;
+      border-radius: 8px; font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+    .seg button.active { background: var(--card); color: var(--fg); box-shadow: 0 1px 3px rgba(0,0,0,0.2); }
+    .btn {
+      padding: 6px 11px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--fg); font-size: 12px; font-weight: 500; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    }
+    .btn:hover { border-color: var(--primary); }
+    .btn.active { border-color: var(--primary); color: var(--primary); background: var(--card); }
+    .btn.solid { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); font-weight: 600; }
+    .btn.solid:hover { opacity: 0.92; }
+    .btn.danger { border-color: color-mix(in srgb, var(--err) 55%, var(--border)); color: var(--err); }
+    .btn.danger:hover { background: color-mix(in srgb, var(--err) 12%, var(--surface)); border-color: var(--err); }
+    .btn.sm { padding: 4px 8px; font-size: 11px; border-radius: 7px; }
+
+    main { padding: 16px 20px 32px; display: flex; flex-direction: column; gap: 16px; }
+    .subbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .tabs { display: flex; align-items: center; gap: 6px; overflow-x: auto; white-space: nowrap; padding-bottom: 2px; }
+    .tab-btn {
+      padding: 6px 12px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--card); color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+    .tab-btn.active { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); }
+    .stats-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+
+    .alert-banner {
+      border-radius: 12px; border: 1px solid var(--err); padding: 11px 14px; font-size: 12px;
+      display: flex; flex-direction: column; gap: 6px;
+      background: color-mix(in srgb, var(--err) 10%, var(--card));
+    }
+    .alert-item { display: flex; align-items: center; gap: 8px; line-height: 1.5; }
+
+    .canvas-card {
+      border-radius: 16px; border: 1px solid var(--border); background: var(--card); overflow: hidden;
+    }
+    .canvas-card.editing { border-color: var(--primary); }
+    .edit-bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 9px 16px; border-bottom: 1px solid var(--border);
+      background: color-mix(in srgb, var(--primary) 10%, var(--surface)); font-size: 12px;
+    }
+    .edit-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .canvas-head, .canvas-foot {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 10px 16px; background: color-mix(in srgb, var(--surface) 72%, var(--card)); font-size: 12px;
+    }
+    .canvas-head { border-bottom: 1px solid var(--border); }
+    .canvas-foot { border-top: 1px solid var(--border); color: var(--muted); }
+    .dot-grid {
+      background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+      background-size: 22px 22px; overflow-x: auto; user-select: none; touch-action: pan-x pan-y;
+    }
+    .dot-grid svg { display: block; margin: 0 auto; }
+    .edge-path, .node-group, .pill-group { transition: opacity 0.18s ease; cursor: pointer; }
+    .editing .node-group { cursor: grab; }
+    .editing .node-group.dragging { cursor: grabbing; }
+    .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .zoom-box {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+      border-radius: 8px; border: 1px solid var(--border); background: var(--card);
+    }
+    .zoom-box button {
+      border: none; background: transparent; color: var(--fg); cursor: pointer; padding: 2px 5px; font-size: 13px;
+    }
+    .zoom-box button:hover { color: var(--primary); }
+
+    /* Cards grid */
+    .section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .section-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+    .section-head span { font-size: 12px; color: var(--muted); }
+    .cards-grid {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;
+    }
+    @media (max-width: 1120px) { .cards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 640px)  { .cards-grid { grid-template-columns: 1fr; } }
+    .probe-card {
+      border-radius: 12px; border: 1px solid var(--border); background: var(--card);
+      padding: 14px; cursor: pointer; transition: border-color 0.15s ease; display: flex; flex-direction: column; gap: 12px;
+    }
+    .probe-card:hover, .probe-card.selected { border-color: var(--primary); }
+    .card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .card-title { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; min-width: 0; overflow: hidden; }
+    .card-title span.nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .card-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; font-size: 12px; }
+    .card-metrics .lbl { color: var(--muted); font-size: 12px; }
+    .card-metrics .val { font-weight: 600; margin-top: 3px; }
+    .mute-tag {
+      font-size: 11px; color: var(--muted); border: 1px dashed var(--border);
+      padding: 1px 6px; border-radius: 999px; flex-shrink: 0;
+    }
+
+    /* Drawer & Forms */
+    .backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,0.48); backdrop-filter: blur(2px); }
+    .drawer {
+      position: fixed; top: 0; right: 0; z-index: 50; height: 100%; width: 100%; max-width: 470px;
+      background: var(--card); border-left: 1px solid var(--border); box-shadow: var(--shadow);
+      overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px;
+    }
+    .drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+    .drawer-head h3 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .drawer-head p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+    .drawer-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .kpi-box { border-radius: 12px; border: 1px solid var(--border); background: var(--surface); padding: 12px; }
+    .kpi-box .k-lbl { font-size: 12px; color: var(--muted); }
+    .kpi-box .k-val { font-size: 20px; font-weight: 700; margin-top: 4px; }
+    .kpi-box .k-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .chart-box { border-radius: 12px; border: 1px solid var(--border); background: var(--surface); padding: 14px; }
+    .chart-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding-top: 10px; margin-top: 8px; border-top: 1px solid var(--border); font-size: 12px; }
+    .peer-btn {
+      width: 100%; text-align: left; border-radius: 12px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--fg); padding: 12px; cursor: pointer;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .peer-btn:hover { border-color: var(--primary); }
+    .note-box { border-radius: 12px; border: 1px solid var(--border); background: var(--surface); padding: 12px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+
+    .form-grid { display: flex; flex-direction: column; gap: 12px; }
+    .form-row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 12px; color: var(--muted); font-weight: 500; }
+    .field-hint { font-size: 11px; color: var(--muted); line-height: 1.45; }
+    .switch-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+    }
+    .switch-row input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer; }
+    .flag-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+    .flag-opt {
+      display: flex; align-items: center; justify-content: center; gap: 5px;
+      padding: 6px 4px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--fg); font-size: 11px; cursor: pointer;
+    }
+    .flag-opt.active { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 16%, var(--surface)); color: var(--primary); font-weight: 600; }
+    .form-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+    .form-footer .right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+    .code-box {
+      border-radius: 10px; border: 1px solid var(--border); background: var(--bg);
+      padding: 10px 12px; font-size: 11.5px; line-height: 1.55; overflow-x: auto; white-space: pre-wrap; word-break: break-all; color: var(--fg); margin: 0;
+    }
+
+    /* Admin Modal */
+    .admin-backdrop { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,0.56); backdrop-filter: blur(2px); display: flex; align-items: center; justify-content: center; padding: 18px; }
+    .admin-modal {
+      width: 100%; max-width: 1120px; max-height: 88vh; background: var(--card); border: 1px solid var(--border);
+      border-radius: 16px; box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden;
+    }
+    .admin-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px;
+      border-bottom: 1px solid var(--border); background: var(--surface);
+    }
+    .admin-head h2 { margin: 0; font-size: 16px; }
+    .admin-tabs { display: flex; align-items: center; gap: 6px; padding: 10px 20px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 60%, var(--card)); overflow-x: auto; }
+    .admin-body { padding: 18px 20px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 16px; }
+    .admin-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .tbl-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; }
+    table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    table.tbl th, table.tbl td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    table.tbl th { background: var(--surface); color: var(--muted); font-weight: 600; font-size: 12px; }
+    table.tbl tr:last-child td { border-bottom: none; }
+    table.tbl tbody tr:hover { background: color-mix(in srgb, var(--surface) 55%, transparent); }
+    .cmd-box {
+      border-radius: 12px; border: 1px solid var(--primary);
+      background: color-mix(in srgb, var(--primary) 8%, var(--surface));
+      padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    @media (max-width: 820px) { .settings-grid { grid-template-columns: 1fr; } }
+    .panel-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .panel-card h4 { margin: 0; font-size: 14px; }
+
+    /* Toast */
+    .toast {
+      position: fixed; right: 20px; bottom: 20px; z-index: 70;
+      padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--card); color: var(--fg); font-size: 12px; box-shadow: var(--shadow);
+      display: flex; align-items: center; gap: 8px; opacity: 0; transform: translateY(8px);
+      transition: opacity 0.2s ease, transform 0.2s ease; pointer-events: none;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.ok { border-color: var(--ok); }
+    .toast.err { border-color: var(--err); color: var(--err); }
+  </style>
+</head>
+<body>
+  <!-- Login View -->
+  <div id="loginView" class="login-wrap hidden">
+    <form id="loginForm" class="login-card">
+      <h1>全网链路拓扑监控</h1>
+      <p>请输入访问密码以查看实时探针与延迟走势</p>
+      <input id="pwInput" type="password" class="input" placeholder="输入访问密码" autocomplete="current-password" required />
+      <button type="submit" class="btn-primary">登录看板</button>
+      <div id="loginErr" class="login-err"></div>
+    </form>
+  </div>
+
+  <!-- App View -->
+  <div id="appView" class="hidden">
+    <header>
+      <div class="container header-inner">
+        <div class="brand">
+          <div class="brand-icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="4" width="18" height="6" rx="1.5"></rect>
+              <rect x="3" y="14" width="18" height="6" rx="1.5"></rect>
+              <circle cx="7" cy="7" r="1" fill="currentColor"></circle>
+              <circle cx="7" cy="17" r="1" fill="currentColor"></circle>
+            </svg>
+          </div>
+          <div>
+            <h1>全网链路拓扑监控</h1>
+            <p>云端下发探针 · 实时延迟拓扑 · 根因收敛告警</p>
+          </div>
+        </div>
+        <div class="toolbar">
+          <span class="pill"><span id="connDot" class="dot pulse" style="background:var(--ok)"></span><span id="connText">实时数据</span></span>
+          <div id="rangeTabs" class="seg">
+            <button data-range="30m" class="active">30 分钟</button>
+            <button data-range="1h">1 小时</button>
+            <button data-range="6h">6 小时</button>
+            <button data-range="24h">24 小时</button>
+          </div>
+          <button id="adminBtn" class="btn">后台管理</button>
+          <button id="editTopoBtn" class="btn">编辑拓扑</button>
+          <button id="themeBtn" class="btn">浅色</button>
+          <button id="refreshBtn" class="btn">刷新</button>
+          <button id="logoutBtn" class="btn">退出</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div class="subbar">
+        <div id="chainTabs" class="tabs"></div>
+        <div class="stats-row">
+          <span class="pill"><span class="dot" style="background:var(--ok)"></span>正常 <strong id="cntOk" class="mono" style="color:var(--ok)">0</strong></span>
+          <span class="pill"><span class="dot" style="background:var(--warn)"></span>告警 <strong id="cntWarn" class="mono" style="color:var(--warn)">0</strong></span>
+          <span class="pill"><span class="dot" style="background:var(--err)"></span>异常 <strong id="cntErr" class="mono" style="color:var(--err)">0</strong></span>
+          <span class="pill"><span class="dot" style="background:var(--muted)"></span>未知 <strong id="cntUnk" class="mono" style="color:var(--muted)">0</strong></span>
+          <span id="updateMeta" class="mono" style="color:var(--muted)"></span>
+        </div>
+      </div>
+
+      <div id="alertBanner" class="alert-banner hidden"></div>
+
+      <section id="canvasCard" class="canvas-card">
+        <div id="editBar" class="edit-bar hidden">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="dot" style="background:var(--primary)"></span>
+            <span><strong>拓扑编辑模式</strong> · 拖动节点调位置，点击节点或连线直接编辑</span>
+          </div>
+          <div class="edit-bar-actions">
+            <button id="addNodeBtn" class="btn">+ 新增节点</button>
+            <button id="addLinkBtn" class="btn">+ 新增链路</button>
+            <button id="saveLayoutBtn" class="btn solid">保存布局</button>
+            <button id="resetLayoutBtn" class="btn">重置当前布局</button>
+            <button id="exitEditBtn" class="btn">退出编辑</button>
+          </div>
+        </div>
+        <div class="canvas-head">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <span id="selectionHint" class="pill" style="color:var(--muted)">单击节点或连线高亮 · 再次点击查看详情</span>
+            <button id="clearSelectionBtn" class="btn hidden">取消高亮</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button id="curveToggleBtn" class="btn active">平滑流线</button>
+            <button id="targetToggleBtn" class="btn">显示 IP 与端口</button>
+            <span id="graphCount" class="pill mono" style="color:var(--muted)">节点 0 · 实测链路 0</span>
+          </div>
+        </div>
+        <div class="dot-grid">
+          <svg id="topoSvg" role="img" aria-label="全网链路拓扑图"></svg>
+        </div>
+        <div class="canvas-foot">
+          <div class="legend">
+            <span><i style="display:inline-block;width:16px;border-top:2px dashed var(--entry)"></i>入口流量</span>
+            <span><span class="dot" style="background:var(--ok)"></span>正常</span>
+            <span><span class="dot" style="background:var(--warn)"></span>告警</span>
+            <span><span class="dot" style="background:var(--err)"></span>异常</span>
+            <span><span class="dot" style="background:var(--muted)"></span>等待上报 / 离线</span>
+          </div>
+          <div class="zoom-box mono">
+            <button id="zoomOutBtn">−</button>
+            <span id="zoomLabel" style="color:var(--muted);min-width:40px;text-align:center">100%</span>
+            <button id="zoomInBtn">+</button>
+            <button id="zoomResetBtn" style="border-left:1px solid var(--border);padding-left:7px">⌖</button>
+          </div>
+        </div>
+      </section>
+
+      <section style="display:flex;flex-direction:column;gap:10px;">
+        <div class="section-head">
+          <h2>活跃探测明细</h2>
+          <span>每 15 秒自动刷新 · 点击卡片查看详细走势或编辑阈值</span>
+        </div>
+        <div id="cardsGrid" class="cards-grid"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Admin Management Modal -->
+  <div id="adminBackdrop" class="admin-backdrop hidden">
+    <div class="admin-modal" onclick="event.stopPropagation()">
+      <div class="admin-head">
+        <div>
+          <h2>后台管理</h2>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px">在线增删节点与探测目标 · 自动云端下发至探针（30s 内生效）· 生成一键部署命令</div>
+        </div>
+        <button id="closeAdminBtn" class="btn">关闭</button>
+      </div>
+      <div id="adminTabs" class="admin-tabs">
+        <button data-atab="nodes" class="tab-btn active">节点与一键部署</button>
+        <button data-atab="links" class="tab-btn">链路与探测目标</button>
+        <button data-atab="chains" class="tab-btn">分组管理</button>
+        <button data-atab="settings" class="tab-btn">告警与系统</button>
+      </div>
+      <div id="adminBody" class="admin-body"></div>
+    </div>
+  </div>
+
+  <!-- Detail / Edit Drawer -->
+  <div id="drawerBackdrop" class="backdrop hidden"></div>
+  <aside id="detailDrawer" class="drawer hidden"></aside>
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const FLAG_LIST = [
+      { code: 'CN', label: 'CN' }, { code: 'HK', label: 'HK' }, { code: 'TW', label: 'TW' },
+      { code: 'MO', label: 'MO' }, { code: 'JP', label: 'JP' }, { code: 'SG', label: 'SG' },
+      { code: 'US', label: 'US' }, { code: 'DE', label: 'DE' }, { code: 'GB', label: 'GB' },
+      { code: 'KR', label: 'KR' },
+    ];
+    const FLAG_INNER = {
+      CN: '<rect width="18" height="12" rx="2" fill="#DE2910"/><polygon points="3.6,2.1 4.15,3.8 5.95,3.8 4.5,4.85 5.05,6.55 3.6,5.5 2.15,6.55 2.7,4.85 1.25,3.8 3.05,3.8" fill="#FFDE00"/><circle cx="7.4" cy="2.2" r="0.65" fill="#FFDE00"/><circle cx="8.5" cy="3.5" r="0.65" fill="#FFDE00"/><circle cx="8.5" cy="5.3" r="0.65" fill="#FFDE00"/><circle cx="7.4" cy="6.6" r="0.65" fill="#FFDE00"/>',
+      HK: '<rect width="18" height="12" rx="2" fill="#DE2910"/><g transform="translate(9,6)" fill="#FFFFFF"><ellipse cx="0" cy="-2.3" rx="1.0" ry="1.9" transform="rotate(0)"/><ellipse cx="0" cy="-2.3" rx="1.0" ry="1.9" transform="rotate(72)"/><ellipse cx="0" cy="-2.3" rx="1.0" ry="1.9" transform="rotate(144)"/><ellipse cx="0" cy="-2.3" rx="1.0" ry="1.9" transform="rotate(216)"/><ellipse cx="0" cy="-2.3" rx="1.0" ry="1.9" transform="rotate(288)"/><circle cx="0" cy="0" r="0.9" fill="#DE2910"/></g>',
+      TW: '<rect width="18" height="12" rx="2" fill="#FE0000"/><path d="M2,0 H9 V6 H0 V2 A2,2 0 0,1 2,0 Z" fill="#000095"/><circle cx="4.5" cy="3" r="1.75" fill="#FFFFFF"/><circle cx="4.5" cy="3" r="1.05" fill="#000095"/><circle cx="4.5" cy="3" r="0.72" fill="#FFFFFF"/>',
+      MO: '<rect width="18" height="12" rx="2" fill="#00785E"/><circle cx="9" cy="2.8" r="0.7" fill="#FFDE00"/><circle cx="6.7" cy="3.6" r="0.5" fill="#FFDE00"/><circle cx="11.3" cy="3.6" r="0.5" fill="#FFDE00"/><ellipse cx="9" cy="6.7" rx="2.6" ry="1.5" fill="#FFFFFF"/><rect x="5.2" y="8.8" width="7.6" height="0.8" rx="0.4" fill="#FFFFFF"/><rect x="6.5" y="10.1" width="5" height="0.7" rx="0.35" fill="#FFFFFF"/>',
+      JP: '<rect x="0.3" y="0.3" width="17.4" height="11.4" rx="1.8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="0.6"/><circle cx="9" cy="6" r="3.2" fill="#BC002D"/>',
+      SG: '<rect width="18" height="6" rx="2" fill="#EF3340"/><rect y="4" width="18" height="2" fill="#EF3340"/><rect y="6" width="18" height="6" rx="1" fill="#FFFFFF"/><circle cx="4.6" cy="3.2" r="1.8" fill="#FFFFFF"/><circle cx="5.4" cy="3.2" r="1.55" fill="#EF3340"/><circle cx="6.8" cy="2.3" r="0.45" fill="#FFFFFF"/><circle cx="7.5" cy="3.5" r="0.45" fill="#FFFFFF"/><circle cx="6.2" cy="4.1" r="0.45" fill="#FFFFFF"/>',
+      US: '<rect width="18" height="12" rx="2" fill="#FFFFFF"/><rect width="18" height="1.7" fill="#B22234"/><rect y="3.4" width="18" height="1.7" fill="#B22234"/><rect y="6.8" width="18" height="1.7" fill="#B22234"/><rect y="10.2" width="18" height="1.8" fill="#B22234"/><rect width="8.5" height="6.5" rx="1.5" fill="#3C3B6E"/><circle cx="2.3" cy="2.1" r="0.55" fill="#FFFFFF"/><circle cx="4.5" cy="2.1" r="0.55" fill="#FFFFFF"/><circle cx="6.7" cy="2.1" r="0.55" fill="#FFFFFF"/><circle cx="3.4" cy="4.2" r="0.55" fill="#FFFFFF"/><circle cx="5.6" cy="4.2" r="0.55" fill="#FFFFFF"/>',
+      DE: '<rect width="18" height="4" rx="1.5" fill="#111827"/><rect y="4" width="18" height="4" fill="#DD0000"/><rect y="8" width="18" height="4" rx="1" fill="#FFCE00"/>',
+      GB: '<rect width="18" height="12" rx="2" fill="#012169"/><path d="M0,0 L18,12 M18,0 L0,12" stroke="#FFFFFF" stroke-width="2.2"/><path d="M0,0 L18,12 M18,0 L0,12" stroke="#C8102E" stroke-width="1"/><path d="M9,0 V12 M0,6 H18" stroke="#FFFFFF" stroke-width="3.4"/><path d="M9,0 V12 M0,6 H18" stroke="#C8102E" stroke-width="1.9"/>',
+      KR: '<rect x="0.3" y="0.3" width="17.4" height="11.4" rx="1.8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="0.6"/><path d="M6.2,6 A2.8,2.8 0 0,1 11.8,6 Z" fill="#CD2E3A"/><path d="M11.8,6 A2.8,2.8 0 0,1 6.2,6 Z" fill="#0047A0"/><rect x="2.5" y="2.5" width="2.2" height="0.7" transform="rotate(-35 3.6 2.8)" fill="#111827"/><rect x="13.3" y="2.5" width="2.2" height="0.7" transform="rotate(35 14.4 2.8)" fill="#111827"/><rect x="2.5" y="8.8" width="2.2" height="0.7" transform="rotate(35 3.6 9.1)" fill="#111827"/><rect x="13.3" y="8.8" width="2.2" height="0.7" transform="rotate(-35 14.4 9.1)" fill="#111827"/>',
+    };
+
+    const esc = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    const flagHtml = code => `<svg width="18" height="12" viewBox="0 0 18 12" style="display:inline-block;flex-shrink:0;border-radius:2px;vertical-align:-1px">${FLAG_INNER[code] || FLAG_INNER.HK}</svg>`;
+    const flagSvg = (code, x, y) => `<g transform="translate(${x},${y})">${FLAG_INNER[code] || FLAG_INNER.HK}</g>`;
+
+    const state = {
+      chain: 'all',
+      range: '30m',
+      smooth: true,
+      showPorts: false,
+      zoom: 1,
+      editMode: false,
+      editingForm: false,
+      drawerOpen: false,
+      adminOpen: false,
+      adminTab: 'nodes',
+      activeCmd: null, // { title, cmd, note }
+      layoutDirty: false,
+      draftLayout: {},
+      selectedNode: null,
+      selectedLink: null,
+      data: null,
+      pollTimer: null,
+      drag: null,
+      suppressClickUntil: 0,
+      lastPositions: {},
+      toastTimer: null,
+    };
+
+    const stCol = s => s === 'error' ? 'var(--err)' : s === 'warning' ? 'var(--warn)' : s === 'ok' ? 'var(--ok)' : 'var(--muted)';
+    const stLbl = s => s === 'error' ? '异常' : s === 'warning' ? '告警' : s === 'ok' ? '正常' : '未知';
+
+    function showToast(msg, kind = 'ok') {
+      const el = document.getElementById('toast');
+      el.className = `toast show ${kind}`;
+      el.textContent = msg;
+      clearTimeout(state.toastTimer);
+      state.toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+    }
+
+    async function copyText(text, okMsg = '已复制到剪贴板') {
+      try { await navigator.clipboard.writeText(text); showToast(okMsg); }
+      catch { showToast('复制失败，请手动选中复制', 'err'); }
+    }
+
+    async function apiPost(url, payload) {
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+      });
+      if (r.status === 401) { checkAuth(); throw new Error('登录已过期，请重新登录'); }
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || j.ok === false) throw new Error(j.error || `请求失败 (${r.status})`);
+      return j;
+    }
+
+    async function checkAuth() {
+      const r = await fetch('/api/auth/me');
+      const j = await r.json();
+      if (j.authenticated) {
+        document.getElementById('loginView').classList.add('hidden');
+        document.getElementById('appView').classList.remove('hidden');
+        await fetchData();
+        if (!state.pollTimer) state.pollTimer = setInterval(fetchData, 15000);
+      } else {
+        document.getElementById('appView').classList.add('hidden');
+        document.getElementById('loginView').classList.remove('hidden');
+        if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+      }
+    }
+
+    async function fetchData() {
+      if (state.drag) return;
+      try {
+        const r = await fetch(`/api/topology?range=${encodeURIComponent(state.range)}`);
+        if (r.status === 401) { checkAuth(); return; }
+        state.data = await r.json();
+        const validChains = ['all', ...(state.data.chains || []).map(c => c.id)];
+        if (!validChains.includes(state.chain)) state.chain = 'all';
+        document.getElementById('connDot').style.background = 'var(--ok)';
+        document.getElementById('connText').textContent = '数据源已连接';
+        renderAll();
+        if (state.adminOpen && !state.editingForm && state.adminTab !== 'settings') renderAdminBody();
+        if (state.drawerOpen && !state.editingForm) {
+          if (state.selectedLink) {
+            const lk = getVisibleLinks().find(x => x.id === state.selectedLink);
+            if (lk) openLinkDrawer(lk);
+          } else if (state.selectedNode && state.data.nodes[state.selectedNode]) {
+            openNodeDrawer(state.selectedNode, getVisibleLinks());
+          }
+        }
+      } catch (e) {
+        document.getElementById('connDot').style.background = 'var(--err)';
+        document.getElementById('connText').textContent = '拉取失败';
+      }
+    }
+
+    function getChains() { return (state.data && state.data.chains) || []; }
+    function chainName(cid) {
+      const f = getChains().find(c => c.id === cid);
+      return f ? f.name : cid;
+    }
+
+    function getVisibleLinks() {
+      if (!state.data) return [];
+      return state.data.links.filter(l => state.chain === 'all' || l.chain === state.chain);
+    }
+
+    function renderChainTabs() {
+      const box = document.getElementById('chainTabs');
+      const items = [{ id: 'all', name: '全网全景' }, ...getChains()];
+      box.innerHTML = items.map(c => `<button data-chain="${esc(c.id)}" class="tab-btn ${state.chain===c.id?'active':''}">${esc(c.name)}</button>`).join('');
+      box.querySelectorAll('button').forEach(b => {
+        b.onclick = () => {
+          state.chain = b.getAttribute('data-chain');
+          state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll();
+        };
+      });
+    }
+
+    function computeLayout(links, nodesMap) {
+      const ids = new Set();
+      links.forEach(l => { ids.add(l.src); ids.add(l.dst); });
+      Object.values(nodesMap).forEach(n => {
+        if (state.chain === 'all' || (Array.isArray(n.chains) && n.chains.includes(state.chain))) ids.add(n.id);
+      });
+      const activeNodes = [...ids].map(id => nodesMap[id]).filter(Boolean);
+      const effCol = {};
+      activeNodes.forEach(n => {
+        if (n.col >= 4) {
+          const hasDeepInbound = links.some(l => l.dst === n.id && nodesMap[l.src] && nodesMap[l.src].col >= 3);
+          effCol[n.id] = hasDeepInbound ? n.col : 3;
+        } else {
+          effCol[n.id] = n.col;
+        }
+      });
+      const rawCols = [...new Set(activeNodes.map(n => effCol[n.id]))].sort((a,b) => a-b);
+      const colIdx = new Map(rawCols.map((c, i) => [c, i]));
+      const byCol = rawCols.map(() => []);
+      activeNodes.forEach(n => byCol[colIdx.get(effCol[n.id])].push(n));
+
+      const numCols = rawCols.length || 1;
+      const nodeW = 196, nodeH = 66, padL = 86, padR = 46, padY = 44, rowGap = 30;
+      const colGap = numCols <= 2 ? 380 : numCols === 3 ? 230 : numCols === 4 ? 156 : 122;
+      const maxRows = Math.max(1, ...byCol.map(c => c.length));
+      let height = Math.max(340, padY * 2 + maxRows * nodeH + (maxRows - 1) * rowGap);
+      let width = padL + padR + numCols * nodeW + Math.max(0, numCols - 1) * colGap;
+
+      const savedChainLayout = (state.data && state.data.layout && state.data.layout[state.chain]) || {};
+      const draftChainLayout = state.draftLayout[state.chain] || {};
+
+      const positions = {};
+      byCol.forEach((colNodes, cIdx) => {
+        const totalH = colNodes.length * nodeH + (colNodes.length - 1) * rowGap;
+        const startY = (height - totalH) / 2;
+        const autoX = padL + cIdx * (nodeW + colGap);
+        colNodes.forEach((n, rIdx) => {
+          const autoY = startY + rIdx * (nodeH + rowGap);
+          const custom = draftChainLayout[n.id] || savedChainLayout[n.id];
+          const x = custom ? Number(custom.x) : autoX;
+          const y = custom ? Number(custom.y) : autoY;
+          positions[n.id] = { x, y, w: nodeW, h: nodeH, cx: x + nodeW/2, cy: y + nodeH/2 };
+          if (x + nodeW + 56 > width) width = Math.ceil(x + nodeW + 56);
+          if (y + nodeH + 44 > height) height = Math.ceil(y + nodeH + 44);
+        });
+      });
+      return { activeNodes, positions, width, height };
+    }
+
+    function computeNodeStatuses(activeNodes, links) {
+      const map = {};
+      activeNodes.forEach(n => {
+        const rel = links.filter(l => l.src === n.id || l.dst === n.id);
+        const inb = links.filter(l => l.dst === n.id);
+        if (!rel.length || rel.every(l => l.status === 'unknown')) map[n.id] = 'unknown';
+        else if (inb.length > 0 && inb.every(l => l.status === 'error')) map[n.id] = 'error';
+        else if (rel.some(l => l.status === 'error')) map[n.id] = n.entry ? 'warning' : 'error';
+        else if (rel.some(l => l.status === 'warning')) map[n.id] = 'warning';
+        else map[n.id] = 'ok';
+      });
+      return map;
+    }
+
+    function renderTopology(links) {
+      const svg = document.getElementById('topoSvg');
+      const nodesMap = state.data.nodes;
+      const { activeNodes, positions, width, height } = computeLayout(links, nodesMap);
+      state.lastPositions = positions;
+      const nodeSt = computeNodeStatuses(activeNodes, links);
+
+      svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+      svg.setAttribute('width', Math.round(width * state.zoom));
+      svg.setAttribute('height', Math.round(height * state.zoom));
+
+      const realCount = links.filter(l => !l.isMirror).length;
+      document.getElementById('graphCount').textContent = `节点 ${activeNodes.length} · 实测链路 ${realCount}`;
+
+      const hasFocus = !state.editMode && Boolean(state.selectedNode || state.selectedLink);
+      const focusNodes = new Set(), focusLinks = new Set();
+      if (state.selectedNode) {
+        focusNodes.add(state.selectedNode);
+        links.forEach(l => {
+          if (l.src === state.selectedNode || l.dst === state.selectedNode) {
+            focusLinks.add(l.id); focusNodes.add(l.src); focusNodes.add(l.dst);
+          }
+        });
+      } else if (state.selectedLink) {
+        const lk = links.find(l => l.id === state.selectedLink);
+        if (lk) { focusLinks.add(lk.id); focusNodes.add(lk.src); focusNodes.add(lk.dst); }
+      }
+
+      const parts = [`
+        <defs>
+          <marker id="ar-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--muted)" opacity="0.85"/></marker>
+          <marker id="ar-act" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--primary)"/></marker>
+          <marker id="ar-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--warn)"/></marker>
+          <marker id="ar-err" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--err)"/></marker>
+          <marker id="ar-ent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--entry)"/></marker>
+        </defs>
+      `];
+
+      activeNodes.filter(n => n.entry).forEach(n => {
+        const p = positions[n.id];
+        const op = (hasFocus && !focusNodes.has(n.id)) ? 0.18 : 0.9;
+        parts.push(`<g style="opacity:${op}"><circle cx="${p.x-52}" cy="${p.cy}" r="4.5" fill="none" stroke="var(--entry)" stroke-width="1.6"/><line x1="${p.x-45}" y1="${p.cy}" x2="${p.x-9}" y2="${p.cy}" stroke="var(--entry)" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#ar-ent)"/></g>`);
+      });
+
+      const inSrcsByDst = new Map();
+      links.forEach(l => {
+        if (l.isMirror) return;
+        if (!inSrcsByDst.has(l.dst)) inSrcsByDst.set(l.dst, []);
+        const arr = inSrcsByDst.get(l.dst);
+        if (!arr.includes(l.src)) arr.push(l.src);
+      });
+      inSrcsByDst.forEach(arr => arr.sort((a, b) => ((positions[a]?.cy || 0) - (positions[b]?.cy || 0))));
+
+      const pills = [];
+      links.forEach((l, idx) => {
+        const s = positions[l.src], d = positions[l.dst];
+        if (!s || !d) return;
+        const x1 = s.x + s.w, y1 = s.cy, x2 = d.x - 6, y2 = d.cy;
+        const dx = Math.max(40, Math.abs(x2 - x1) * 0.48);
+        const peers = inSrcsByDst.get(l.dst) || [l.src];
+        const lane = peers.indexOf(l.src);
+        let t = 0.50;
+        if (peers.length === 2) t = lane === 0 ? 0.34 : 0.68;
+        else if (peers.length >= 3) t = 0.26 + (lane / (peers.length - 1)) * 0.48;
+        else t = idx % 3 === 0 ? 0.44 : idx % 3 === 1 ? 0.56 : 0.50;
+
+        let pathD, mx, my;
+        if (state.smooth) {
+          const cx1 = x1 + dx, cy1 = y1, cx2 = x2 - dx, cy2 = y2, u = 1 - t;
+          pathD = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
+          mx = u*u*u*x1 + 3*u*u*t*cx1 + 3*u*t*t*cx2 + t*t*t*x2;
+          my = u*u*u*y1 + 3*u*u*t*cy1 + 3*u*t*t*cy2 + t*t*t*y2;
+        } else {
+          const midX = x1 + (x2 - x1) * t;
+          pathD = `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}`;
+          mx = midX; my = y1 + (y2 - y1) * 0.5;
+        }
+        const isFoc = focusLinks.has(l.id), isDim = hasFocus && !isFoc;
+        let stroke = 'color-mix(in srgb, var(--muted) 55%, transparent)', marker = 'url(#ar-ok)', sw = 1.6, dash = l.isMirror ? '5 4' : '';
+        if (l.status === 'error') { stroke = 'var(--err)'; marker = 'url(#ar-err)'; sw = isFoc ? 2.8 : 2.1; dash = '6 4'; }
+        else if (l.status === 'warning') { stroke = 'var(--warn)'; marker = 'url(#ar-warn)'; sw = isFoc ? 2.8 : 2.1; }
+        else if (isFoc) { stroke = 'var(--primary)'; marker = 'url(#ar-act)'; sw = 2.6; }
+
+        parts.push(`<g class="edge-path" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.16 : 1}"><path d="${pathD}" fill="none" stroke="transparent" stroke-width="14"/><path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${sw}" ${dash ? `stroke-dasharray="${dash}"` : ''} marker-end="${marker}"/></g>`);
+        if (!l.isMirror) {
+          const mutePrefix = l.alertEnabled === false ? '🔕 ' : '';
+          const lbl = l.status === 'unknown' ? `${mutePrefix}等待` : (l.current === null ? `${mutePrefix}断连` : (state.showPorts ? `${mutePrefix}${l.current}ms :${l.port}` : `${mutePrefix}${l.current} ms`));
+          const pw = Math.max(58, lbl.length * 7.6 + 16), ph = 22;
+          pills.push({ l, lbl, pw, ph, mx, my, isFoc, isDim });
+        }
+      });
+
+      for (let iter = 0; iter < 12; iter++) {
+        let moved = false;
+        for (let i = 0; i < pills.length; i++) {
+          for (let j = i + 1; j < pills.length; j++) {
+            const a = pills[i], b = pills[j];
+            const ox = (a.pw + b.pw) / 2 + 6 - Math.abs(a.mx - b.mx);
+            const oy = (a.ph + b.ph) / 2 + 4 - Math.abs(a.my - b.my);
+            if (ox > 0 && oy > 0) {
+              const push = oy / 2 + 0.5;
+              if (a.my <= b.my) { a.my -= push; b.my += push; }
+              else { a.my += push; b.my -= push; }
+              moved = true;
+            }
+          }
+        }
+        if (!moved) break;
+      }
+
+      pills.forEach(({ l, lbl, pw, ph, mx, my, isFoc, isDim }) => {
+        const bc = l.status === 'error' ? 'var(--err)' : l.status === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--border)');
+        const tc = l.status === 'unknown' ? 'var(--muted)' : (l.status === 'ok' && isFoc ? 'var(--primary)' : stCol(l.status));
+        parts.push(`<g class="pill-group" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.18 : 1}"><rect x="${mx-pw/2}" y="${my-ph/2}" width="${pw}" height="${ph}" rx="11" fill="var(--card)" stroke="${bc}" stroke-width="${isFoc ? 1.6 : 1.1}"/><text x="${mx}" y="${my+4}" text-anchor="middle" font-size="12" font-family="ui-monospace,monospace" font-weight="600" fill="${tc}">${esc(lbl)}</text></g>`);
+      });
+
+      activeNodes.forEach(n => {
+        const p = positions[n.id], st = nodeSt[n.id];
+        const isSel = state.selectedNode === n.id, isFoc = focusNodes.has(n.id), isDim = hasFocus && !isFoc;
+        const isDragging = state.drag && state.drag.nodeId === n.id;
+        const bc = (isSel || isDragging) ? 'var(--primary)' : st === 'error' ? 'var(--err)' : st === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--border)');
+        const dc = stCol(st);
+        const subRaw = state.showPorts ? (n.ip || n.role) : `${n.role}${n.sub ? ' · ' + n.sub.split('·')[0].trim() : ''}`;
+        const subText = subRaw.length > 14 ? subRaw.slice(0, 13) + '…' : subRaw;
+        const nameText = n.name.length > 14 ? n.name.slice(0, 13) + '…' : n.name;
+        parts.push(`
+          <g class="node-group ${isDragging ? 'dragging' : ''}" data-node="${esc(n.id)}" style="opacity:${isDim ? 0.24 : 1}">
+            ${(isSel || state.editMode) ? `<rect x="${p.x-3}" y="${p.y-3}" width="${p.w+6}" height="${p.h+6}" rx="15" fill="none" stroke="var(--primary)" stroke-width="${isSel || isDragging ? 1.6 : 1}" ${state.editMode && !isSel ? 'stroke-dasharray="4 3"' : ''} opacity="${isSel || isDragging ? 0.65 : 0.4}"/>` : ''}
+            <rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="12" fill="var(--card)" stroke="${bc}" stroke-width="${isSel || isDragging || st==='error' || st==='warning' ? 1.8 : 1.1}"/>
+            <rect x="${p.x+12}" y="${p.y+16}" width="32" height="32" rx="8" fill="var(--surface)" stroke="var(--border)" stroke-width="1"/>
+            <rect x="${p.x+20}" y="${p.y+23}" width="16" height="6" rx="1.5" fill="none" stroke="var(--primary)" stroke-width="1.4"/>
+            <rect x="${p.x+20}" y="${p.y+33}" width="16" height="6" rx="1.5" fill="none" stroke="var(--primary)" stroke-width="1.4"/>
+            <circle cx="${p.x+23.5}" cy="${p.y+26}" r="1" fill="var(--primary)"/>
+            <circle cx="${p.x+23.5}" cy="${p.y+36}" r="1" fill="var(--primary)"/>
+            <text x="${p.x+54}" y="${p.y+28}" font-size="13" font-weight="600" fill="var(--fg)">${esc(nameText)}</text>
+            ${flagSvg(n.flag, p.x+54, p.y+37)}
+            <text x="${p.x+77}" y="${p.y+47}" font-size="11.5" ${state.showPorts ? 'font-family="ui-monospace,monospace"' : ''} fill="var(--muted)">${esc(subText)}</text>
+            <circle cx="${p.x+p.w-16}" cy="${p.cy}" r="5" fill="${dc}" opacity="0.22"/>
+            <circle cx="${p.x+p.w-16}" cy="${p.cy}" r="3.4" fill="${dc}"/>
+          </g>
+        `);
+      });
+
+      svg.innerHTML = parts.join('');
+
+      svg.querySelectorAll('[data-node]').forEach(el => {
+        el.onpointerdown = e => {
+          const nid = el.getAttribute('data-node');
+          if (!state.editMode) return;
+          e.stopPropagation(); e.preventDefault();
+          const pos = state.lastPositions[nid];
+          if (!pos) return;
+          state.drag = { nodeId: nid, startClientX: e.clientX, startClientY: e.clientY, origX: pos.x, origY: pos.y, moved: false };
+        };
+        el.onclick = e => {
+          e.stopPropagation();
+          if (Date.now() < state.suppressClickUntil) return;
+          const nid = el.getAttribute('data-node');
+          if (state.editMode) {
+            state.selectedLink = null; state.selectedNode = nid; renderAll(); openNodeEditDrawer(nid); return;
+          }
+          const alreadySelected = state.selectedNode === nid && !state.selectedLink;
+          state.selectedLink = null; state.selectedNode = nid; renderAll();
+          if (alreadySelected) openNodeDrawer(nid, links);
+          else closeDrawer();
+        };
+      });
+
+      svg.querySelectorAll('[data-link]').forEach(el => {
+        el.onclick = e => {
+          e.stopPropagation();
+          const lid = el.getAttribute('data-link');
+          const lk = links.find(x => x.id === lid);
+          if (!lk) return;
+          if (state.editMode) {
+            state.selectedNode = null; state.selectedLink = lid; renderAll();
+            openLinkEditDrawer(lk.isMirror && lk.mirror_of ? (state.data.links.find(x => x.id === lk.mirror_of) || lk) : lk);
+            return;
+          }
+          const alreadySelected = state.selectedLink === lid && !state.selectedNode;
+          state.selectedNode = null; state.selectedLink = lid; renderAll();
+          if (alreadySelected) openLinkDrawer(lk);
+          else closeDrawer();
+        };
+      });
+    }
+
+    window.addEventListener('pointermove', e => {
+      if (!state.drag) return;
+      const dx = (e.clientX - state.drag.startClientX) / state.zoom;
+      const dy = (e.clientY - state.drag.startClientY) / state.zoom;
+      if (Math.hypot(dx, dy) > 4) state.drag.moved = true;
+      if (!state.drag.moved) return;
+      const nx = Math.max(64, Math.round((state.drag.origX + dx) / 4) * 4);
+      const ny = Math.max(16, Math.round((state.drag.origY + dy) / 4) * 4);
+      if (!state.draftLayout[state.chain]) state.draftLayout[state.chain] = {};
+      state.draftLayout[state.chain][state.drag.nodeId] = { x: nx, y: ny };
+      state.layoutDirty = true;
+      updateEditBarUi();
+      renderTopology(getVisibleLinks());
+    });
+    window.addEventListener('pointerup', () => {
+      if (!state.drag) return;
+      const wasMoved = state.drag.moved;
+      state.drag = null;
+      if (wasMoved) { state.suppressClickUntil = Date.now() + 250; renderTopology(getVisibleLinks()); }
+    });
+
+    function renderCards(links) {
+      const nodes = state.data.nodes;
+      const realLinks = links.filter(l => !l.isMirror);
+      const grid = document.getElementById('cardsGrid');
+      grid.innerHTML = realLinks.map(l => {
+        const s = nodes[l.src], d = nodes[l.dst], col = stCol(l.status);
+        if (!s || !d) return '';
+        const sel = state.selectedLink === l.id || state.selectedNode === l.src || state.selectedNode === l.dst;
+        const rtt = l.status === 'unknown' ? '--' : (l.current === null ? '超时' : `${l.current} ms`);
+        return `
+          <div data-card-link="${esc(l.id)}" class="probe-card ${sel ? 'selected' : ''}">
+            <div class="card-top">
+              <div class="card-title">${flagHtml(s.flag)}<span class="nm">${esc(s.name)}</span><span style="color:var(--muted)">→</span>${flagHtml(d.flag)}<span class="nm">${esc(d.name)}</span></div>
+              <div style="display:flex;align-items:center;gap:5px;flex-shrink:0">
+                ${l.alertEnabled === false ? '<span class="mute-tag">🔕 静音</span>' : ''}
+                <span class="pill" style="color:${col};padding:2px 8px"><span class="dot" style="width:6px;height:6px;background:${col}"></span>${stLbl(l.status)}</span>
+              </div>
+            </div>
+            <div class="card-metrics">
+              <div><div class="lbl">${esc(l.method)}</div><div class="val mono" style="color:${col}">${rtt}</div></div>
+              <div><div class="lbl">TCP 失败率</div><div class="val mono">${l.tcpFail.toFixed(2)}%</div></div>
+              <div><div class="lbl">ICMP 丢包</div><div class="val mono">${l.icmpLoss.toFixed(2)}%</div></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+      grid.querySelectorAll('[data-card-link]').forEach(el => {
+        el.onclick = () => {
+          const lid = el.getAttribute('data-card-link');
+          state.selectedNode = null; state.selectedLink = lid; renderAll();
+          const lk = links.find(x => x.id === lid);
+          if (lk) openLinkDrawer(lk);
+        };
+      });
+    }
+
+    function openNodeDrawer(nodeId, links) {
+      const nodes = state.data.nodes, n = nodes[nodeId];
+      if (!n) return;
+      state.editingForm = false; state.drawerOpen = true;
+      const outL = links.filter(l => l.src === nodeId && !l.isMirror);
+      const inL = links.filter(l => l.dst === nodeId && !l.isMirror);
+      const mkList = (title, arr, dir) => !arr.length ? '' : `
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="font-size:12px;color:var(--muted)">${title} (${arr.length})</div>
+          ${arr.map(l => {
+            const peer = dir === 'out' ? nodes[l.dst] : nodes[l.src], col = stCol(l.status);
+            if (!peer) return '';
+            const val = l.status === 'unknown' ? '--' : (l.current === null ? '断连' : `${l.current} ms`);
+            return `<button data-jump="${esc(l.id)}" class="peer-btn">
+              <div style="min-width:0">
+                <div style="display:flex;align-items:center;gap:6px;font-weight:600"><span>${dir==='out'?'→':'←'}</span>${flagHtml(peer.flag)}<span>${esc(peer.name)}</span>${l.alertEnabled===false?'<span class="mute-tag">静音</span>':''}</div>
+                <div style="font-size:12px;color:var(--muted);margin-top:3px">${esc(l.method)} · :${esc(l.port)} · ${esc(peer.ip)}</div>
+              </div>
+              <div style="text-align:right;flex-shrink:0">
+                <div class="mono" style="font-weight:600;color:${col}">${val}</div>
+                <div style="font-size:12px;color:var(--muted)">${stLbl(l.status)}</div>
+              </div>
+            </button>`;
+          }).join('')}
+        </div>`;
+
+      const drawer = document.getElementById('detailDrawer');
+      drawer.innerHTML = `
+        <div class="drawer-head">
+          <div style="min-width:0">
+            <h3>${flagHtml(n.flag)}<span>${esc(n.name)}</span></h3>
+            <p>${esc(n.role)}${n.sub ? ' · ' + esc(n.sub) : ''}</p>
+            <p class="mono">IP ${esc(n.ip || '-')} · ID ${esc(n.id)}</p>
+          </div>
+          <div class="drawer-actions">
+            <button id="nodeDeployBtn" class="btn">一键部署</button>
+            <button id="editNodeBtn" class="btn">编辑</button>
+            <button id="closeDrawerBtn" class="btn">关闭</button>
+          </div>
+        </div>
+        ${mkList('出站探测链路', outL, 'out')}
+        ${mkList('入站关联链路', inL, 'in')}
+        <div class="note-box"><strong style="color:var(--fg)">云端同步探针：</strong>上游节点自动拉取后台最新探测目标（0 MB 空闲常驻），通过 HTTPS 推送至主控端保存 7 天历史。</div>
+      `;
+      document.getElementById('closeDrawerBtn').onclick = closeDrawer;
+      document.getElementById('editNodeBtn').onclick = () => openNodeEditDrawer(nodeId);
+      document.getElementById('nodeDeployBtn').onclick = () => {
+        closeDrawer();
+        openAdmin('nodes');
+        requestInstallCmd(nodeId, 'probe');
+      };
+      drawer.querySelectorAll('[data-jump]').forEach(b => {
+        b.onclick = () => {
+          const lid = b.getAttribute('data-jump');
+          state.selectedNode = null; state.selectedLink = lid; renderAll();
+          const lk = getVisibleLinks().find(x => x.id === lid);
+          if (lk) openLinkDrawer(lk);
+        };
+      });
+      document.getElementById('drawerBackdrop').classList.remove('hidden');
+      drawer.classList.remove('hidden');
+    }
+
+    function renderFlagPicker(selectedCode) {
+      return `<div class="flag-grid" id="flagPicker">${FLAG_LIST.map(f => `
+        <button type="button" class="flag-opt ${f.code === selectedCode ? 'active' : ''}" data-flag="${f.code}">
+          ${flagHtml(f.code)}<span>${f.label}</span>
+        </button>`).join('')}</div>`;
+    }
+
+    function renderChainCheckboxes(selectedChains) {
+      return getChains().map(c => `
+        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:var(--fg)">
+          <input type="checkbox" name="chain_${esc(c.id)}" ${(selectedChains||[]).includes(c.id)?'checked':''} />${esc(c.name)}
+        </label>`).join('');
+    }
+
+    function openNodeEditDrawer(nodeId) {
+      const n = state.data.nodes[nodeId];
+      if (!n) return;
+      state.editingForm = true; state.drawerOpen = true;
+      let chosenFlag = n.flag || 'HK';
+      const drawer = document.getElementById('detailDrawer');
+      drawer.innerHTML = `
+        <div class="drawer-head">
+          <div>
+            <h3>编辑节点</h3>
+            <p>ID: <span class="mono">${esc(n.id)}</span>（固定标识，改名不影响历史数据与探针）</p>
+          </div>
+          <button id="closeDrawerBtn" class="btn">关闭</button>
+        </div>
+        <form id="nodeEditForm" class="form-grid">
+          <div class="field"><label>节点显示名称</label><input name="name" class="input" value="${esc(n.name)}" maxlength="40" required /></div>
+          <div class="field"><label>地区国旗</label>${renderFlagPicker(chosenFlag)}</div>
+          <div class="form-row2">
+            <div class="field"><label>角色标签</label><input name="role" class="input" value="${esc(n.role)}" maxlength="24" /></div>
+            <div class="field"><label>脱敏 IP 展示</label><input name="ip" class="input mono" value="${esc(n.ip)}" maxlength="40" placeholder="如：203.0.*.*" /></div>
+          </div>
+          <div class="field"><label>副标题 / 备注（· 前显示于卡片，· 后显示于抽屉）</label><input name="sub" class="input" value="${esc(n.sub)}" maxlength="80" /></div>
+          <div class="form-row2">
+            <div class="field">
+              <label>默认拓扑列（层级）</label>
+              <select name="col" class="select">
+                <option value="0" ${n.col===0?'selected':''}>第 1 列（入口）</option>
+                <option value="1" ${n.col===1?'selected':''}>第 2 列（专线/传输）</option>
+                <option value="2" ${n.col===2?'selected':''}>第 3 列（中转）</option>
+                <option value="3" ${n.col===3?'selected':''}>第 4 列（落地）</option>
+                <option value="4" ${n.col===4?'selected':''}>第 5 列（二次落地）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>所属分组</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px;font-size:12px;">${renderChainCheckboxes(n.chains)}</div>
+            </div>
+          </div>
+          <label class="switch-row" style="cursor:pointer">
+            <div><div style="font-size:13px;font-weight:500">显示左侧入口流量箭头</div><div class="field-hint">入口机开启后在节点左侧绘制虚线入站箭头</div></div>
+            <input type="checkbox" name="entry" ${n.entry ? 'checked' : ''} />
+          </label>
+          <div class="form-footer">
+            <button type="button" id="delNodeBtn" class="btn danger">删除节点</button>
+            <div class="right">
+              <button type="button" id="cancelEditBtn" class="btn">取消</button>
+              <button type="submit" class="btn solid">保存修改</button>
+            </div>
+          </div>
+        </form>
+      `;
+      document.getElementById('closeDrawerBtn').onclick = closeDrawer;
+      document.getElementById('cancelEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openNodeDrawer(nodeId, getVisibleLinks());
+      drawer.querySelectorAll('#flagPicker .flag-opt').forEach(btn => {
+        btn.onclick = () => {
+          chosenFlag = btn.getAttribute('data-flag');
+          drawer.querySelectorAll('#flagPicker .flag-opt').forEach(x => x.classList.toggle('active', x === btn));
+        };
+      });
+      document.getElementById('delNodeBtn').onclick = async () => {
+        if (!confirm(`确定删除节点「${n.name}」吗？\n关联的拓扑连线也会一并移除（不会删除历史库）。`)) return;
+        try {
+          await apiPost('/api/topology/node/delete', { id: nodeId });
+          state.selectedNode = null; closeDrawer(); showToast('节点已删除'); await fetchData();
+        } catch (e) { showToast(e.message, 'err'); }
+      };
+      document.getElementById('nodeEditForm').onsubmit = async e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const chains = ['all'];
+        getChains().forEach(c => { if (fd.get(`chain_${c.id}`)) chains.push(c.id); });
+        try {
+          await apiPost('/api/topology/node/update', {
+            id: nodeId, name: fd.get('name'), flag: chosenFlag, role: fd.get('role'),
+            sub: fd.get('sub'), ip: fd.get('ip'), col: Number(fd.get('col')),
+            entry: Boolean(fd.get('entry')), chains,
+          });
+          showToast('已保存节点设置');
+          state.editingForm = false;
+          await fetchData();
+          if (state.adminOpen) closeDrawer(); else openNodeDrawer(nodeId, getVisibleLinks());
+        } catch (err) { showToast(err.message, 'err'); }
+      };
+      document.getElementById('drawerBackdrop').classList.remove('hidden');
+      drawer.classList.remove('hidden');
+    }
+
+    function openAddNodeDrawer() {
+      state.editingForm = true; state.drawerOpen = true;
+      let chosenFlag = 'HK';
+      const defaultChain = state.chain === 'all' ? (getChains()[0]?.id || '') : state.chain;
+      const drawer = document.getElementById('detailDrawer');
+      drawer.innerHTML = `
+        <div class="drawer-head">
+          <div><h3>+ 新增节点</h3><p>创建后可立即在后台一键生成部署命令或新增探测链路</p></div>
+          <button id="closeDrawerBtn" class="btn">关闭</button>
+        </div>
+        <form id="addNodeForm" class="form-grid">
+          <div class="form-row2">
+            <div class="field"><label>节点 ID（英文唯一标识）</label><input name="id" class="input mono" placeholder="如：us-la" required pattern="[a-z0-9][a-z0-9_-]{1,31}" /></div>
+            <div class="field"><label>显示名称</label><input name="name" class="input" placeholder="如：美西洛杉矶" maxlength="40" required /></div>
+          </div>
+          <div class="field"><label>地区国旗</label>${renderFlagPicker(chosenFlag)}</div>
+          <div class="form-row2">
+            <div class="field"><label>角色标签</label><input name="role" class="input" value="落地" maxlength="24" /></div>
+            <div class="field"><label>脱敏 IP 展示</label><input name="ip" class="input mono" placeholder="如：103.22.*.*" maxlength="40" /></div>
+          </div>
+          <div class="field"><label>副标题 / 备注</label><input name="sub" class="input" placeholder="如：商家 · 线路说明" maxlength="80" /></div>
+          <div class="form-row2">
+            <div class="field">
+              <label>默认拓扑列</label>
+              <select name="col" class="select">
+                <option value="0">第 1 列（入口）</option>
+                <option value="1">第 2 列（专线/传输）</option>
+                <option value="2">第 3 列（中转）</option>
+                <option value="3" selected>第 4 列（落地）</option>
+                <option value="4">第 5 列（二次落地）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>所属分组</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px;font-size:12px;">${renderChainCheckboxes([defaultChain])}</div>
+            </div>
+          </div>
+          <label class="switch-row" style="cursor:pointer">
+            <div><div style="font-size:13px;font-weight:500">显示入口流量箭头</div><div class="field-hint">仅入口机建议开启</div></div>
+            <input type="checkbox" name="entry" />
+          </label>
+          <div class="form-footer">
+            <div class="right">
+              <button type="button" id="cancelAddBtn" class="btn">取消</button>
+              <button type="submit" class="btn solid">创建节点</button>
+            </div>
+          </div>
+        </form>
+      `;
+      document.getElementById('closeDrawerBtn').onclick = closeDrawer;
+      document.getElementById('cancelAddBtn').onclick = closeDrawer;
+      drawer.querySelectorAll('#flagPicker .flag-opt').forEach(btn => {
+        btn.onclick = () => {
+          chosenFlag = btn.getAttribute('data-flag');
+          drawer.querySelectorAll('#flagPicker .flag-opt').forEach(x => x.classList.toggle('active', x === btn));
+        };
+      });
+      document.getElementById('addNodeForm').onsubmit = async e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const chains = ['all'];
+        getChains().forEach(c => { if (fd.get(`chain_${c.id}`)) chains.push(c.id); });
+        try {
+          await apiPost('/api/topology/node/add', {
+            id: String(fd.get('id')).trim().toLowerCase(), name: fd.get('name'), flag: chosenFlag,
+            role: fd.get('role'), sub: fd.get('sub'), ip: fd.get('ip'),
+            col: Number(fd.get('col')), entry: Boolean(fd.get('entry')), chains,
+          });
+          showToast('节点已创建');
+          closeDrawer();
+          await fetchData();
+        } catch (err) { showToast(err.message, 'err'); }
+      };
+      document.getElementById('drawerBackdrop').classList.remove('hidden');
+      drawer.classList.remove('hidden');
+    }
+
+    function openLinkDrawer(l) {
+      const nodes = state.data.nodes, s = nodes[l.src], d = nodes[l.dst], col = stCol(l.status);
+      if (!s || !d) return;
+      state.editingForm = false; state.drawerOpen = true;
+      const rLabels = { '30m': '30 分钟', '1h': '1 小时', '6h': '6 小时', '24h': '24 小时' };
+      const validPts = (l.series || []).filter(p => p.rtt !== null);
+      const cw = 376, ch = 156, pL = 38, pR = 10, pT = 14, pB = 24, pw = cw-pL-pR, ph = ch-pT-pB;
+      let chartSvg = `<div style="height:120px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px">暂无该时间段采样数据</div>`;
+      if (validPts.length >= 2) {
+        const yMax = Math.max((l.max || 10) * 1.25, 10);
+        const pts = validPts.map((p, i) => [pL + (i/(validPts.length-1))*pw, pT + ph - (Math.min(p.rtt, yMax)/yMax)*ph]);
+        const lineD = pts.map((p,i) => `${i===0?'M':'L'} ${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(' ');
+        const areaD = `${lineD} L ${pts[pts.length-1][0].toFixed(1)} ${(pT+ph).toFixed(1)} L ${pts[0][0].toFixed(1)} ${(pT+ph).toFixed(1)} Z`;
+        const yTicks = [0, Math.round(yMax/2), Math.round(yMax)];
+        const fmtT = ts => { const dt = new Date(ts*1000); return `${String(dt.getHours()).padStart(2,'0')}:${String(dt.getMinutes()).padStart(2,'0')}`; };
+        const t0 = validPts[0].ts, tMid = validPts[Math.floor(validPts.length/2)].ts, t1 = validPts[validPts.length-1].ts;
+        chartSvg = `<svg viewBox="0 0 ${cw} ${ch}" style="width:100%;height:auto;display:block">
+          <defs><linearGradient id="ag" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${col}" stop-opacity="0.32"/><stop offset="100%" stop-color="${col}" stop-opacity="0.02"/></linearGradient></defs>
+          ${yTicks.map(v => {
+            const y = pT + ph - (v/yMax)*ph;
+            return `<line x1="${pL}" y1="${y.toFixed(1)}" x2="${cw-pR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/><text x="${pL-6}" y="${(y+4).toFixed(1)}" text-anchor="end" font-size="12" fill="var(--muted)" font-family="ui-monospace,monospace">${v}</text>`;
+          }).join('')}
+          <path d="${areaD}" fill="url(#ag)"/><path d="${lineD}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+          <text x="${pL}" y="${ch-4}" font-size="12" fill="var(--muted)" font-family="ui-monospace,monospace">${fmtT(t0)}</text>
+          <text x="${pL+pw/2}" y="${ch-4}" text-anchor="middle" font-size="12" fill="var(--muted)" font-family="ui-monospace,monospace">${fmtT(tMid)}</text>
+          <text x="${cw-pR}" y="${ch-4}" text-anchor="end" font-size="12" fill="var(--muted)" font-family="ui-monospace,monospace">${fmtT(t1)}</text>
+        </svg>`;
+      }
+
+      const fmtVal = v => v === null || v === undefined ? '--' : `${v} ms`;
+      const editTarget = l.isMirror && l.mirror_of ? (state.data.links.find(x => x.id === l.mirror_of) || l) : l;
+      const drawer = document.getElementById('detailDrawer');
+      drawer.innerHTML = `
+        <div class="drawer-head">
+          <div style="min-width:0">
+            <h3>${flagHtml(s.flag)}<span>${esc(s.name)}</span><span style="color:var(--muted)">→</span>${flagHtml(d.flag)}<span>${esc(d.name)}</span></h3>
+            <p class="mono">探针：${esc(l.method)} (:${esc(l.port)}) · IP ${esc(d.ip)}</p>
+          </div>
+          <div class="drawer-actions">
+            <button id="editLinkBtn" class="btn">编辑</button>
+            <button id="closeDrawerBtn" class="btn">关闭</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;gap:8px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:6px">
+            <span class="pill" style="color:${col}"><span class="dot" style="background:${col}"></span>当前状态：${stLbl(l.status)}</span>
+            ${l.alertEnabled === false ? '<span class="mute-tag">🔕 告警已静音</span>' : ''}
+          </div>
+          <span style="color:var(--muted)">告警 ≥${l.warnMs}ms / 异常 ≥${l.errMs}ms</span>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi-box"><div class="k-lbl">${esc(l.method)} 耗时 (近 90s)</div><div class="k-val mono" style="color:${col}">${l.status==='unknown'?'--':(l.current===null?'超时':l.current+' ms')}</div><div class="k-sub">近 5 分钟失败率 ${l.recentFail.toFixed(2)}%</div></div>
+          <div class="kpi-box"><div class="k-lbl">最近探测结果</div><div class="k-val" style="color:${col}">${l.status==='unknown'?'等待':(l.current===null?'失败':'成功')}</div><div class="k-sub">${l.lastTs ? '更新 ' + new Date(l.lastTs*1000).toLocaleTimeString('zh-CN',{hour12:false}) : '尚无记录'}</div></div>
+          <div class="kpi-box"><div class="k-lbl">TCP 失败率 (${rLabels[state.range]})</div><div class="k-val mono">${l.tcpFail.toFixed(2)}%</div><div class="k-sub">失败 ${l.failedProbes} / ${l.totalProbes} 次</div></div>
+          <div class="kpi-box"><div class="k-lbl">ICMP 丢包率 (${rLabels[state.range]})</div><div class="k-val mono">${l.icmpLoss.toFixed(2)}%</div><div class="k-sub">未回 ${l.icmpLost} / ${l.icmpSent} 包</div></div>
+        </div>
+        <div class="chart-box">
+          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:8px"><strong>${esc(l.method)} 延迟走势 · ${rLabels[state.range]}</strong><span style="color:var(--muted)">30~60s 采样</span></div>
+          ${chartSvg}
+          <div class="chart-stats mono">
+            <div><div style="color:var(--muted);font-family:sans-serif">均值</div><div style="font-weight:600;margin-top:2px">${fmtVal(l.avg)}</div></div>
+            <div><div style="color:var(--muted);font-family:sans-serif">最低</div><div style="font-weight:600;margin-top:2px">${fmtVal(l.min)}</div></div>
+            <div><div style="color:var(--muted);font-family:sans-serif">P95</div><div style="font-weight:600;margin-top:2px">${fmtVal(l.p95)}</div></div>
+            <div><div style="color:var(--muted);font-family:sans-serif">峰值</div><div style="font-weight:600;margin-top:2px">${fmtVal(l.max)}</div></div>
+          </div>
+        </div>
+        <div class="note-box"><strong style="color:var(--fg)">链路说明：</strong>${esc(l.note || '无')}</div>
+      `;
+      document.getElementById('closeDrawerBtn').onclick = closeDrawer;
+      document.getElementById('editLinkBtn').onclick = () => openLinkEditDrawer(editTarget);
+      document.getElementById('drawerBackdrop').classList.remove('hidden');
+      drawer.classList.remove('hidden');
+    }
+
+    function openLinkEditDrawer(l) {
+      const nodes = state.data.nodes, s = nodes[l.src], d = nodes[l.dst];
+      if (!s || !d) return;
+      state.editingForm = true; state.drawerOpen = true;
+      const chainOpts = getChains().map(c => `<option value="${esc(c.id)}" ${l.chain===c.id?'selected':''}>${esc(c.name)}</option>`).join('');
+      const drawer = document.getElementById('detailDrawer');
+      drawer.innerHTML = `
+        <div class="drawer-head">
+          <div style="min-width:0">
+            <h3>编辑链路与探测目标</h3>
+            <p>${esc(s.name)} → ${esc(d.name)} · ID <span class="mono">${esc(l.id)}</span></p>
+          </div>
+          <button id="closeDrawerBtn" class="btn">关闭</button>
+        </div>
+        <form id="linkEditForm" class="form-grid">
+          <div class="note-box" style="border-color:var(--primary)">
+            <strong style="color:var(--fg)">云端自动下发：</strong>修改下方真实探测目标与端口后，源节点「${esc(s.name)}」的探针将在 30 秒内自动同步生效，无需 SSH 改配置。
+          </div>
+          <div class="form-row2">
+            <div class="field"><label>真实探测目标（IP 或域名）</label><input name="probeHost" class="input mono" value="${esc(l.probeHost || '')}" placeholder="如：198.51.100.10" /></div>
+            <div class="field"><label>真实探测端口</label><input name="probePort" type="number" min="1" max="65535" class="input mono" value="${l.probePort || 443}" required /></div>
+          </div>
+          <div class="form-row2">
+            <div class="field">
+              <label>探针底层模式</label>
+              <select name="probeMode" class="select">
+                <option value="tcp" ${(l.probeMode||'tcp')==='tcp'?'selected':''}>TCP 握手 (TCPing)</option>
+                <option value="echo" ${l.probeMode==='echo'?'selected':''}>1B Echo 穿透测速</option>
+              </select>
+            </div>
+            <div class="field"><label>界面探测方式标签</label><input name="method" class="input" value="${esc(l.method)}" maxlength="20" /></div>
+          </div>
+          <div class="form-row2">
+            <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">IPv6 探测</span><input type="checkbox" name="probeIpv6" ${l.probeIpv6 ? 'checked' : ''} /></label>
+            <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">附带 ICMP Ping</span><input type="checkbox" name="probeIcmp" ${l.probeIcmp !== false ? 'checked' : ''} /></label>
+          </div>
+          <div class="form-row2">
+            <div class="field"><label>告警延迟阈值 (ms)</label><input name="warnMs" type="number" min="1" max="5000" class="input mono" value="${l.warnMs}" required /></div>
+            <div class="field"><label>异常延迟阈值 (ms)</label><input name="errMs" type="number" min="1" max="10000" class="input mono" value="${l.errMs}" required /></div>
+          </div>
+          <div class="form-row2">
+            <div class="field"><label>离线判定超时 (秒)</label><input name="staleSec" type="number" min="60" max="3600" class="input mono" value="${l.staleSec || 180}" required /></div>
+            <div class="field"><label>所属链路分组</label><select name="chain" class="select">${chainOpts}</select></div>
+          </div>
+          <label class="switch-row" style="cursor:pointer">
+            <div><div style="font-size:13px;font-weight:500">启用企微 + Telegram 告警</div><div class="field-hint">关闭后静音，维护期间不再推送通知</div></div>
+            <input type="checkbox" name="alertEnabled" ${l.alertEnabled !== false ? 'checked' : ''} />
+          </label>
+          <div class="field"><label>链路说明</label><textarea name="note" class="textarea" maxlength="240">${esc(l.note || '')}</textarea></div>
+          <div class="form-footer">
+            <button type="button" id="delLinkBtn" class="btn danger">删除链路</button>
+            <div class="right">
+              <button type="button" id="cancelLinkEditBtn" class="btn">取消</button>
+              <button type="submit" class="btn solid">保存并云端下发</button>
+            </div>
+          </div>
+        </form>
+      `;
+      document.getElementById('closeDrawerBtn').onclick = closeDrawer;
+      document.getElementById('cancelLinkEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openLinkDrawer(l);
+      document.getElementById('delLinkBtn').onclick = async () => {
+        if (!confirm(`确定删除链路「${s.name} → ${d.name}」吗？\n删除后探针将在 30 秒内自动停止探测该目标。`)) return;
+        try {
+          await apiPost('/api/topology/link/delete', { id: l.id });
+          state.selectedLink = null; closeDrawer(); showToast('链路已删除'); await fetchData();
+        } catch (err) { showToast(err.message, 'err'); }
+      };
+      document.getElementById('linkEditForm').onsubmit = async e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const pp = Number(fd.get('probePort'));
+        try {
+          await apiPost('/api/topology/link/update', {
+            id: l.id,
+            probeHost: String(fd.get('probeHost')).trim(),
+            probePort: pp,
+            port: String(pp),
+            probeMode: fd.get('probeMode'),
+            probeIpv6: Boolean(fd.get('probeIpv6')),
+            probeIcmp: Boolean(fd.get('probeIcmp')),
+            warnMs: Number(fd.get('warnMs')),
+            errMs: Number(fd.get('errMs')),
+            staleSec: Number(fd.get('staleSec')),
+            chain: fd.get('chain'),
+            alertEnabled: Boolean(fd.get('alertEnabled')),
+            method: fd.get('method'),
+            note: fd.get('note'),
+          });
+          showToast('已保存，探针将在 30 秒内自动同步');
+          state.editingForm = false;
+          await fetchData();
+          if (state.adminOpen) closeDrawer();
+          else { const updated = getVisibleLinks().find(x => x.id === l.id); if (updated) openLinkDrawer(updated); else closeDrawer(); }
+        } catch (err) { showToast(err.message, 'err'); }
+      };
+      document.getElementById('drawerBackdrop').classList.remove('hidden');
+      drawer.classList.remove('hidden');
+    }
+
+    function openAddLinkDrawer() {
+      const nodesArr = Object.values(state.data.nodes);
+      if (nodesArr.length < 2) { showToast('至少需要 2 个节点才能创建链路', 'err'); return; }
+      state.editingForm = true; state.drawerOpen = true;
+      const defaultChain = state.chain === 'all' ? (getChains()[0]?.id || '') : state.chain;
+      const opts = nodesArr.map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.id)})</option>`).join('');
+      const chainOpts = getChains().map(c => `<option value="${esc(c.id)}" ${defaultChain===c.id?'selected':''}>${esc(c.name)}</option>`).join('');
+      const drawer = document.getElementById('detailDrawer');
+      drawer.innerHTML = `
+        <div class="drawer-head">
+          <div><h3>+ 新增探测链路</h3><p>填写目标 IP/端口后自动云端下发至源节点探针，无需 SSH 配置</p></div>
+          <button id="closeDrawerBtn" class="btn">关闭</button>
+        </div>
+        <form id="addLinkForm" class="form-grid">
+          <div class="field"><label>链路 ID（英文唯一标识）</label><input name="id" class="input mono" placeholder="如：ah-us" required pattern="[a-z0-9][a-z0-9_-]{1,31}" /></div>
+          <div class="form-row2">
+            <div class="field"><label>源节点（探测发起方）</label><select name="src" class="select">${opts}</select></div>
+            <div class="field"><label>目标节点（被探测方）</label><select name="dst" class="select">${opts}</select></div>
+          </div>
+          <div class="form-row2">
+            <div class="field"><label>真实探测目标（IP 或域名）</label><input name="probeHost" class="input mono" placeholder="如：1.2.3.4 或 ddns.example.com" required /></div>
+            <div class="field"><label>探测端口</label><input name="probePort" type="number" min="1" max="65535" class="input mono" value="443" required /></div>
+          </div>
+          <div class="form-row2">
+            <div class="field"><label>所属分组</label><select name="chain" class="select">${chainOpts}</select></div>
+            <div class="field">
+              <label>探针底层模式</label>
+              <select name="probeMode" id="addProbeMode" class="select">
+                <option value="tcp">TCP 握手 (TCPing)</option>
+                <option value="echo">1B Echo 穿透测速</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row2">
+            <div class="field"><label>界面方式标签</label><input name="method" id="addMethodLbl" class="input" value="TCPing" maxlength="20" /></div>
+            <div class="field"><label>离线判定 (秒)</label><input name="staleSec" type="number" min="60" max="3600" class="input mono" value="180" /></div>
+          </div>
+          <div class="form-row2">
+            <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">IPv6 探测</span><input type="checkbox" name="probeIpv6" /></label>
+            <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">附带 ICMP Ping</span><input type="checkbox" name="probeIcmp" checked /></label>
+          </div>
+          <div class="form-row2">
+            <div class="field"><label>告警延迟阈值 (ms)</label><input name="warnMs" type="number" min="1" max="5000" class="input mono" value="60" required /></div>
+            <div class="field"><label>异常延迟阈值 (ms)</label><input name="errMs" type="number" min="1" max="10000" class="input mono" value="150" required /></div>
+          </div>
+          <label class="switch-row" style="cursor:pointer">
+            <div><div style="font-size:13px;font-weight:500">启用企微 + Telegram 告警</div></div>
+            <input type="checkbox" name="alertEnabled" checked />
+          </label>
+          <div class="field"><label>链路说明</label><textarea name="note" class="textarea" maxlength="240" placeholder="可选备注"></textarea></div>
+          <div class="form-footer">
+            <div class="right">
+              <button type="button" id="cancelAddLinkBtn" class="btn">取消</button>
+              <button type="submit" class="btn solid">创建并下发探针</button>
+            </div>
+          </div>
+        </form>
+      `;
+      const dstSel = drawer.querySelector('select[name="dst"]');
+      if (dstSel && nodesArr.length > 1) dstSel.selectedIndex = 1;
+      document.getElementById('addProbeMode').onchange = e => {
+        document.getElementById('addMethodLbl').value = e.target.value === 'echo' ? '穿透测速' : 'TCPing';
+      };
+      document.getElementById('closeDrawerBtn').onclick = closeDrawer;
+      document.getElementById('cancelAddLinkBtn').onclick = closeDrawer;
+      document.getElementById('addLinkForm').onsubmit = async e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const pp = Number(fd.get('probePort'));
+        try {
+          await apiPost('/api/topology/link/add', {
+            id: String(fd.get('id')).trim().toLowerCase(),
+            src: fd.get('src'), dst: fd.get('dst'), chain: fd.get('chain'),
+            probeHost: String(fd.get('probeHost')).trim(),
+            probePort: pp, port: String(pp),
+            probeMode: fd.get('probeMode'),
+            probeIpv6: Boolean(fd.get('probeIpv6')),
+            probeIcmp: Boolean(fd.get('probeIcmp')),
+            method: fd.get('method'),
+            warnMs: Number(fd.get('warnMs')), errMs: Number(fd.get('errMs')),
+            staleSec: Number(fd.get('staleSec')),
+            alertEnabled: Boolean(fd.get('alertEnabled')), note: fd.get('note'),
+          });
+          showToast('链路已创建，源节点探针将在 30 秒内自动开始探测');
+          closeDrawer();
+          await fetchData();
+        } catch (err) { showToast(err.message, 'err'); }
+      };
+      document.getElementById('drawerBackdrop').classList.remove('hidden');
+      drawer.classList.remove('hidden');
+    }
+
+    function closeDrawer() {
+      state.editingForm = false; state.drawerOpen = false;
+      document.getElementById('detailDrawer').classList.add('hidden');
+      document.getElementById('drawerBackdrop').classList.add('hidden');
+    }
+
+    // ---- Built-in Admin Management Panel ----
+    function openAdmin(tab = 'nodes') {
+      state.adminOpen = true;
+      state.adminTab = tab;
+      document.getElementById('adminBackdrop').classList.remove('hidden');
+      renderAdminTabs();
+      renderAdminBody();
+    }
+
+    function closeAdmin() {
+      state.adminOpen = false;
+      state.activeCmd = null;
+      document.getElementById('adminBackdrop').classList.add('hidden');
+    }
+
+    function renderAdminTabs() {
+      document.querySelectorAll('#adminTabs button').forEach(b => b.classList.toggle('active', b.getAttribute('data-atab') === state.adminTab));
+    }
+
+    async function requestInstallCmd(nodeId, kind = 'probe', echoPort = 18707) {
+      try {
+        const res = await apiPost('/api/admin/install-cmd', { node: nodeId, kind, echo_port: echoPort });
+        const nodeName = (state.data.nodes[nodeId] && state.data.nodes[nodeId].name) || nodeId;
+        const titleMap = {
+          probe: `一键部署云同步探针 → ${nodeName} (${nodeId})`,
+          uninstall: `一键卸载探针 → ${nodeName} (${nodeId})`,
+          echo: `一键部署 1B Echo 穿透测速服务端（:${echoPort}）`,
+        };
+        const noteMap = {
+          probe: '自动兼容 Debian/Ubuntu (systemd timer 30s) 与 Alpine/LXC (crond 60s，无 Python 自动切纯 sh 版)，空闲 0 MB 常驻。签名链接 10 分钟内有效，不含永久明文 Token。',
+          uninstall: '干净卸载探针脚本、配置与定时任务。链接 10 分钟内有效。',
+          echo: '在中转落地机执行即可在指定端口启动双栈 1B Echo 应答服务。链接 10 分钟内有效。',
+        };
+        state.activeCmd = { title: titleMap[kind], cmd: res.command, note: noteMap[kind] };
+        renderAdminBody();
+      } catch (e) { showToast(e.message, 'err'); }
+    }
+
+    function fmtAgo(ts) {
+      if (!ts) return '未上报';
+      const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+      if (diff < 60) return `${diff} 秒前`;
+      if (diff < 3600) return `${Math.floor(diff/60)} 分钟前`;
+      return `${Math.floor(diff/3600)} 小时前`;
+    }
+
+    function renderAdminBody() {
+      if (!state.data) return;
+      const body = document.getElementById('adminBody');
+      const nodes = Object.values(state.data.nodes);
+      const realLinks = state.data.links.filter(l => !l.isMirror);
+      const hbs = state.data.heartbeats || {};
+      const nowSec = state.data.now || Math.floor(Date.now() / 1000);
+
+      if (state.adminTab === 'nodes') {
+        const cmdBanner = state.activeCmd ? `
+          <div class="cmd-box">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <strong>${esc(state.activeCmd.title)}</strong>
+              <div style="display:flex;gap:6px">
+                <button id="copyActiveCmdBtn" class="btn solid sm">一键复制命令</button>
+                <button id="closeActiveCmdBtn" class="btn sm">收起</button>
+              </div>
+            </div>
+            <pre class="code-box mono">${esc(state.activeCmd.cmd)}</pre>
+            <div class="field-hint">${esc(state.activeCmd.note)}</div>
+          </div>` : '';
+
+        const rows = nodes.map(n => {
+          const outCnt = realLinks.filter(l => l.src === n.id).length;
+          const hb = hbs[n.id];
+          const lastAny = hb ? Math.max(hb.lastConfigTs || 0, hb.lastPushTs || 0) : 0;
+          const online = lastAny > 0 && (nowSec - lastAny) <= 300;
+          const cloudSynced = hb && hb.lastConfigTs > 0 && (nowSec - hb.lastConfigTs) <= 300;
+          let stBadge = `<span style="color:var(--muted)">仅落地节点</span>`;
+          if (outCnt > 0 || lastAny > 0) {
+            if (cloudSynced) stBadge = `<span style="color:var(--ok)">● 云同步在线 (${fmtAgo(lastAny)})</span>`;
+            else if (online) stBadge = `<span style="color:var(--primary)">● 在线推送 (${fmtAgo(lastAny)})</span>`;
+            else stBadge = `<span style="color:var(--warn)">● 等待部署 / 离线</span>`;
+          }
+          return `<tr>
+            <td><div style="display:flex;align-items:center;gap:6px;font-weight:600">${flagHtml(n.flag)}<span>${esc(n.name)}</span></div></td>
+            <td class="mono" style="color:var(--muted)">${esc(n.id)}</td>
+            <td>${esc(n.role)}</td>
+            <td class="mono">${esc(n.ip || '-')}</td>
+            <td>${outCnt} 条出站</td>
+            <td>${stBadge}</td>
+            <td>
+              <div style="display:flex;gap:5px">
+                <button class="btn sm solid" data-deploy="${esc(n.id)}">一键部署</button>
+                <button class="btn sm" data-edit-node="${esc(n.id)}">编辑</button>
+                <button class="btn sm" data-uninst="${esc(n.id)}">卸载</button>
+                <button class="btn sm danger" data-del-node="${esc(n.id)}">删除</button>
+              </div>
+            </td>
+          </tr>`;
+        }).join('');
+
+        body.innerHTML = `
+          <div class="admin-bar">
+            <div style="font-size:12px;color:var(--muted)">新节点点击「一键部署」复制一行命令粘贴到目标 VPS 即可上线；已有节点增删链路无需重新部署。</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button id="adminEchoCmdBtn" class="btn">生成 Echo 服务端命令</button>
+              <button id="adminAddNodeBtn" class="btn solid">+ 新增节点</button>
+            </div>
+          </div>
+          ${cmdBanner}
+          <div class="tbl-wrap">
+            <table class="tbl">
+              <thead><tr><th>节点名称</th><th>节点 ID</th><th>角色</th><th>脱敏 IP</th><th>探针任务</th><th>探针状态</th><th>操作</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        `;
+        if (state.activeCmd) {
+          document.getElementById('copyActiveCmdBtn').onclick = () => copyText(state.activeCmd.cmd, '一键命令已复制，直接粘贴到 VPS 执行');
+          document.getElementById('closeActiveCmdBtn').onclick = () => { state.activeCmd = null; renderAdminBody(); };
+        }
+        document.getElementById('adminAddNodeBtn').onclick = openAddNodeDrawer;
+        document.getElementById('adminEchoCmdBtn').onclick = () => {
+          const portStr = prompt('请输入 Echo 服务端监听端口（默认 18707）：', '18707');
+          if (portStr === null) return;
+          requestInstallCmd('echo-server', 'echo', Number(portStr) || 18707);
+        };
+        body.querySelectorAll('[data-deploy]').forEach(b => b.onclick = () => requestInstallCmd(b.getAttribute('data-deploy'), 'probe'));
+        body.querySelectorAll('[data-uninst]').forEach(b => b.onclick = () => requestInstallCmd(b.getAttribute('data-uninst'), 'uninstall'));
+        body.querySelectorAll('[data-edit-node]').forEach(b => b.onclick = () => openNodeEditDrawer(b.getAttribute('data-edit-node')));
+        body.querySelectorAll('[data-del-node]').forEach(b => b.onclick = async () => {
+          const nid = b.getAttribute('data-del-node');
+          const nd = state.data.nodes[nid];
+          if (!confirm(`确定删除节点「${nd?.name || nid}」及其关联链路吗？`)) return;
+          try { await apiPost('/api/topology/node/delete', { id: nid }); showToast('节点已删除'); await fetchData(); }
+          catch (e) { showToast(e.message, 'err'); }
+        });
+        return;
+      }
+
+      if (state.adminTab === 'links') {
+        const rows = realLinks.map(l => {
+          const s = state.data.nodes[l.src], d = state.data.nodes[l.dst];
+          const col = stCol(l.status);
+          const targetDisp = l.probeHost ? `${l.probeHost}:${l.probePort}` : '<span style="color:var(--warn)">未填真实目标</span>';
+          return `<tr>
+            <td><div style="display:flex;align-items:center;gap:5px;font-weight:600">${s?flagHtml(s.flag):''}<span>${esc(s?.name||l.src)}</span><span style="color:var(--muted)">→</span>${d?flagHtml(d.flag):''}<span>${esc(d?.name||l.dst)}</span></div></td>
+            <td>${esc(chainName(l.chain))}</td>
+            <td class="mono">${targetDisp}</td>
+            <td>${esc(l.method)} ${l.probeIpv6?'· v6':''} ${l.probeIcmp===false?'· 无ICMP':''}</td>
+            <td class="mono">${l.warnMs} / ${l.errMs} ms</td>
+            <td><span style="color:${col}">● ${stLbl(l.status)}</span> ${l.alertEnabled===false?'<span class="mute-tag">静音</span>':''}</td>
+            <td>
+              <div style="display:flex;gap:5px">
+                <button class="btn sm" data-edit-link="${esc(l.id)}">编辑</button>
+                <button class="btn sm danger" data-del-link="${esc(l.id)}">删除</button>
+              </div>
+            </td>
+          </tr>`;
+        }).join('');
+        body.innerHTML = `
+          <div class="admin-bar">
+            <div style="font-size:12px;color:var(--muted)">在此配置每条链路的真实探测目标（IP/域名 + 端口），保存后 30 秒内自动云端同步到对应源节点探针。</div>
+            <button id="adminAddLinkBtn" class="btn solid">+ 新增链路</button>
+          </div>
+          <div class="tbl-wrap">
+            <table class="tbl">
+              <thead><tr><th>链路</th><th>分组</th><th>真实探测目标</th><th>方式</th><th>阈值 (警/异)</th><th>状态</th><th>操作</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        `;
+        document.getElementById('adminAddLinkBtn').onclick = openAddLinkDrawer;
+        body.querySelectorAll('[data-edit-link]').forEach(b => b.onclick = () => {
+          const lk = realLinks.find(x => x.id === b.getAttribute('data-edit-link'));
+          if (lk) openLinkEditDrawer(lk);
+        });
+        body.querySelectorAll('[data-del-link]').forEach(b => b.onclick = async () => {
+          const lid = b.getAttribute('data-del-link');
+          if (!confirm(`确定删除链路 '${lid}' 吗？探针将在 30 秒内停止探测该目标。`)) return;
+          try { await apiPost('/api/topology/link/delete', { id: lid }); showToast('链路已删除'); await fetchData(); }
+          catch (e) { showToast(e.message, 'err'); }
+        });
+        return;
+      }
+
+      if (state.adminTab === 'chains') {
+        const rows = getChains().map(c => {
+          const cnt = realLinks.filter(l => l.chain === c.id).length;
+          return `<tr>
+            <td class="mono">${esc(c.id)}</td>
+            <td><strong>${esc(c.name)}</strong></td>
+            <td>${cnt} 条链路</td>
+            <td>
+              <div style="display:flex;gap:6px">
+                <button class="btn sm" data-ren-chain="${esc(c.id)}" data-cname="${esc(c.name)}">重命名</button>
+                <button class="btn sm danger" data-del-chain="${esc(c.id)}">删除</button>
+              </div>
+            </td>
+          </tr>`;
+        }).join('');
+        body.innerHTML = `
+          <div class="admin-bar">
+            <div style="font-size:12px;color:var(--muted)">自定义顶部链路分组标签页，删除分组时原链路会自动归入第一个分组。</div>
+          </div>
+          <form id="addChainForm" style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end">
+            <div class="field" style="flex:1;min-width:160px"><label>新分组 ID（英文）</label><input name="id" class="input mono" placeholder="如：us" required pattern="[a-z0-9][a-z0-9_-]{1,31}" /></div>
+            <div class="field" style="flex:1;min-width:180px"><label>显示名称</label><input name="name" class="input" placeholder="如：美西线路" maxlength="24" required /></div>
+            <button type="submit" class="btn solid" style="height:37px">+ 新增分组</button>
+          </form>
+          <div class="tbl-wrap">
+            <table class="tbl">
+              <thead><tr><th>分组 ID</th><th>显示名称</th><th>包含链路</th><th>操作</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        `;
+        document.getElementById('addChainForm').onsubmit = async e => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try { await apiPost('/api/topology/chain/add', { id: fd.get('id'), name: fd.get('name') }); showToast('分组已添加'); await fetchData(); }
+          catch (err) { showToast(err.message, 'err'); }
+        };
+        body.querySelectorAll('[data-ren-chain]').forEach(b => b.onclick = async () => {
+          const cid = b.getAttribute('data-ren-chain'), cur = b.getAttribute('data-cname');
+          const next = prompt('请输入新的分组显示名称：', cur);
+          if (!next || next.trim() === cur) return;
+          try { await apiPost('/api/topology/chain/update', { id: cid, name: next.trim() }); showToast('已重命名分组'); await fetchData(); }
+          catch (err) { showToast(err.message, 'err'); }
+        });
+        body.querySelectorAll('[data-del-chain]').forEach(b => b.onclick = async () => {
+          const cid = b.getAttribute('data-del-chain');
+          if (!confirm(`确定删除分组 '${cid}' 吗？原分组内的链路将自动移入第一个分组。`)) return;
+          try { await apiPost('/api/topology/chain/delete', { id: cid }); showToast('分组已删除'); await fetchData(); }
+          catch (err) { showToast(err.message, 'err'); }
+        });
+        return;
+      }
+
+      if (state.adminTab === 'settings') {
+        const s = state.data.alertSettings || {};
+        body.innerHTML = `
+          <div class="settings-grid">
+            <form id="alertSettingsForm" class="panel-card">
+              <h4>告警策略与通道开关</h4>
+              <label class="switch-row" style="cursor:pointer"><span>启用全局告警通知</span><input type="checkbox" name="enabled" ${s.enabled!==false?'checked':''} /></label>
+              <div class="form-row2">
+                <label class="switch-row" style="cursor:pointer"><span>企业微信推送</span><input type="checkbox" name="wecom" ${s.wecom!==false?'checked':''} /></label>
+                <label class="switch-row" style="cursor:pointer"><span>Telegram 推送</span><input type="checkbox" name="telegram" ${s.telegram!==false?'checked':''} /></label>
+              </div>
+              <div class="form-row2">
+                <div class="field"><label>防抖连错次数</label><input name="fail_streak" type="number" min="1" max="20" class="input mono" value="${s.fail_streak || 3}" /></div>
+                <div class="field"><label>恢复确认次数</label><input name="recover_streak" type="number" min="1" max="20" class="input mono" value="${s.recover_streak || 3}" /></div>
+              </div>
+              <div class="form-row2">
+                <div class="field"><label>同告警冷却 (秒)</label><input name="cooldown_seconds" type="number" min="60" max="86400" class="input mono" value="${s.cooldown_seconds || 1800}" /></div>
+                <div class="field"><label>根因收敛最少链路数</label><input name="root_cause_min_links" type="number" min="2" max="20" class="input mono" value="${s.root_cause_min_links || 2}" /></div>
+              </div>
+              <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">
+                <button type="button" id="testAlertBtn" class="btn">发送测试告警</button>
+                <button type="submit" class="btn solid">保存告警设置</button>
+              </div>
+            </form>
+
+            <div style="display:flex;flex-direction:column;gap:14px">
+              <form id="pwChangeForm" class="panel-card">
+                <h4>修改看板登录密码</h4>
+                <div class="field"><label>当前密码</label><input name="current_password" type="password" class="input" required autocomplete="current-password" /></div>
+                <div class="form-row2">
+                  <div class="field"><label>新密码 (≥6位)</label><input name="new_password" type="password" class="input" required minlength="6" autocomplete="new-password" /></div>
+                  <div class="field"><label>确认新密码</label><input name="confirm_password" type="password" class="input" required minlength="6" autocomplete="new-password" /></div>
+                </div>
+                <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn solid">更新密码</button></div>
+              </form>
+
+              <div class="panel-card">
+                <h4>拓扑配置备份与恢复</h4>
+                <div class="field-hint">导出完整的 topology.json（含分组、节点、探测目标和坐标），可用于迁移或灾备还原。</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" id="exportTopoCfgBtn" class="btn">导出配置 JSON</button>
+                  <button type="button" id="importTopoCfgBtn" class="btn">导入配置 JSON</button>
+                  <input type="file" id="importFileInput" accept=".json,application/json" class="hidden" />
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+        document.getElementById('alertSettingsForm').onsubmit = async e => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            await apiPost('/api/admin/settings', {
+              enabled: Boolean(fd.get('enabled')),
+              wecom: Boolean(fd.get('wecom')),
+              telegram: Boolean(fd.get('telegram')),
+              fail_streak: Number(fd.get('fail_streak')),
+              recover_streak: Number(fd.get('recover_streak')),
+              cooldown_seconds: Number(fd.get('cooldown_seconds')),
+              root_cause_min_links: Number(fd.get('root_cause_min_links')),
+            });
+            showToast('告警设置已保存');
+            await fetchData();
+          } catch (err) { showToast(err.message, 'err'); }
+        };
+        document.getElementById('testAlertBtn').onclick = async () => {
+          try {
+            const res = await apiPost('/api/admin/test-alert', {});
+            const r = res.results || {};
+            const summary = Object.entries(r).map(([k, v]) => `${k}:${v.ok ? '成功' : v.msg}`).join(' | ');
+            showToast(summary || '已发送测试告警');
+          } catch (err) { showToast(err.message, 'err'); }
+        };
+        document.getElementById('pwChangeForm').onsubmit = async e => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          if (fd.get('new_password') !== fd.get('confirm_password')) { showToast('两次输入的新密码不一致', 'err'); return; }
+          try {
+            await apiPost('/api/admin/password', {
+              current_password: fd.get('current_password'),
+              new_password: fd.get('new_password'),
+            });
+            e.target.reset();
+            showToast('登录密码已更新');
+          } catch (err) { showToast(err.message, 'err'); }
+        };
+        document.getElementById('exportTopoCfgBtn').onclick = async () => {
+          const r = await fetch('/api/admin/export');
+          const txt = await r.text();
+          const blob = new Blob([txt], { type: 'application/json' });
+          const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'link-topology-config.json'; a.click();
+        };
+        const fileIn = document.getElementById('importFileInput');
+        document.getElementById('importTopoCfgBtn').onclick = () => fileIn.click();
+        fileIn.onchange = async () => {
+          const f = fileIn.files[0];
+          if (!f) return;
+          if (!confirm(`确定导入「${f.name}」覆盖当前拓扑配置吗？`)) { fileIn.value = ''; return; }
+          try {
+            const parsed = JSON.parse(await f.text());
+            await apiPost('/api/admin/import', parsed);
+            showToast('配置已导入并生效');
+            await fetchData();
+          } catch (err) { showToast('导入失败: ' + err.message, 'err'); }
+          fileIn.value = '';
+        };
+      }
+    }
+
+    function updateEditBarUi() {
+      const card = document.getElementById('canvasCard');
+      const bar = document.getElementById('editBar');
+      const btn = document.getElementById('editTopoBtn');
+      const saveBtn = document.getElementById('saveLayoutBtn');
+      card.classList.toggle('editing', state.editMode);
+      bar.classList.toggle('hidden', !state.editMode);
+      btn.classList.toggle('active', state.editMode);
+      btn.textContent = state.editMode ? '完成编辑' : '编辑拓扑';
+      saveBtn.textContent = state.layoutDirty ? '保存布局 *' : '保存布局';
+    }
+
+    function renderAll() {
+      if (!state.data) return;
+      renderChainTabs();
+      const links = getVisibleLinks();
+      const realLinks = links.filter(l => !l.isMirror);
+      document.getElementById('cntOk').textContent = realLinks.filter(l => l.status === 'ok').length;
+      document.getElementById('cntWarn').textContent = realLinks.filter(l => l.status === 'warning').length;
+      document.getElementById('cntErr').textContent = realLinks.filter(l => l.status === 'error').length;
+      document.getElementById('cntUnk').textContent = realLinks.filter(l => l.status === 'unknown').length;
+      document.getElementById('updateMeta').textContent = `更新于 ${state.data.now_cst} UTC+8`;
+
+      const banner = document.getElementById('alertBanner');
+      const alerts = state.data.alerts || [];
+      if (alerts.length > 0) {
+        banner.classList.remove('hidden');
+        banner.innerHTML = alerts.map(a => `<div class="alert-item"><span class="dot pulse" style="background:${stCol(a.level)}"></span><span>${esc(a.message)}</span></div>`).join('');
+      } else {
+        banner.classList.add('hidden');
+      }
+
+      document.querySelectorAll('#rangeTabs button').forEach(b => b.classList.toggle('active', b.getAttribute('data-range') === state.range));
+      document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
+      document.getElementById('targetToggleBtn').classList.toggle('active', state.showPorts);
+      document.getElementById('zoomLabel').textContent = `${Math.round(state.zoom * 100)}%`;
+
+      const hint = document.getElementById('selectionHint'), clr = document.getElementById('clearSelectionBtn');
+      if (state.editMode) {
+        hint.textContent = '编辑模式：拖动节点调位置 · 点击节点/连线直接编辑';
+        clr.classList.add('hidden');
+      } else if (state.selectedNode && state.data.nodes[state.selectedNode]) {
+        hint.textContent = `当前节点：${state.data.nodes[state.selectedNode].name}（再次点击查看详情）`;
+        clr.classList.remove('hidden');
+      } else if (state.selectedLink) {
+        const lk = links.find(x => x.id === state.selectedLink);
+        if (lk && state.data.nodes[lk.src] && state.data.nodes[lk.dst]) {
+          hint.textContent = `当前链路：${state.data.nodes[lk.src].name} → ${state.data.nodes[lk.dst].name}（再次点击查看详情）`;
+          clr.classList.remove('hidden');
+        } else {
+          state.selectedLink = null;
+          hint.textContent = '单击节点或连线高亮 · 再次点击查看详情';
+          clr.classList.add('hidden');
+        }
+      } else {
+        hint.textContent = '单击节点或连线高亮 · 再次点击查看详情';
+        clr.classList.add('hidden');
+      }
+
+      updateEditBarUi();
+      renderTopology(links);
+      renderCards(links);
+    }
+
+    // Event bindings
+    document.getElementById('loginForm').onsubmit = async e => {
+      e.preventDefault();
+      const err = document.getElementById('loginErr');
+      err.textContent = '';
+      const pw = document.getElementById('pwInput').value;
+      const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) });
+      if (r.ok) { document.getElementById('pwInput').value = ''; await checkAuth(); }
+      else { const j = await r.json().catch(() => ({})); err.textContent = j.error || '登录失败'; }
+    };
+    document.getElementById('logoutBtn').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); closeDrawer(); closeAdmin(); checkAuth(); };
+    document.getElementById('themeBtn').onclick = () => {
+      const cur = document.documentElement.getAttribute('data-theme');
+      const next = cur === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      document.getElementById('themeBtn').textContent = next === 'dark' ? '浅色' : '深色';
+      localStorage.setItem('lm_theme', next);
+    };
+    if (localStorage.getItem('lm_theme') === 'light') {
+      document.documentElement.setAttribute('data-theme', 'light');
+      document.getElementById('themeBtn').textContent = '深色';
+    }
+    document.querySelectorAll('#rangeTabs button').forEach(b => {
+      b.onclick = () => { state.range = b.getAttribute('data-range'); fetchData(); };
+    });
+    document.getElementById('refreshBtn').onclick = fetchData;
+    document.getElementById('curveToggleBtn').onclick = () => { state.smooth = !state.smooth; renderAll(); };
+    document.getElementById('targetToggleBtn').onclick = () => { state.showPorts = !state.showPorts; renderAll(); };
+    document.getElementById('zoomInBtn').onclick = () => { state.zoom = Math.min(1.4, +(state.zoom+0.1).toFixed(2)); renderAll(); };
+    document.getElementById('zoomOutBtn').onclick = () => { state.zoom = Math.max(0.7, +(state.zoom-0.1).toFixed(2)); renderAll(); };
+    document.getElementById('zoomResetBtn').onclick = () => { state.zoom = 1; renderAll(); };
+    document.getElementById('clearSelectionBtn').onclick = () => { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); };
+    document.getElementById('drawerBackdrop').onclick = closeDrawer;
+    document.getElementById('topoSvg').onclick = () => { if (!state.editMode && (state.selectedNode || state.selectedLink)) { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); } };
+
+    // Admin modal bindings
+    document.getElementById('adminBtn').onclick = () => openAdmin('nodes');
+    document.getElementById('closeAdminBtn').onclick = closeAdmin;
+    document.getElementById('adminBackdrop').onclick = closeAdmin;
+    document.querySelectorAll('#adminTabs button').forEach(b => {
+      b.onclick = () => { state.adminTab = b.getAttribute('data-atab'); renderAdminTabs(); renderAdminBody(); };
+    });
+
+    // Topology edit mode actions
+    const toggleEditMode = () => {
+      state.editMode = !state.editMode;
+      if (!state.editMode) { state.draftLayout = {}; state.layoutDirty = false; closeDrawer(); }
+      else { state.selectedNode = null; state.selectedLink = null; closeDrawer(); }
+      renderAll();
+    };
+    document.getElementById('editTopoBtn').onclick = toggleEditMode;
+    document.getElementById('exitEditBtn').onclick = toggleEditMode;
+    document.getElementById('addNodeBtn').onclick = openAddNodeDrawer;
+    document.getElementById('addLinkBtn').onclick = openAddLinkDrawer;
+    document.getElementById('saveLayoutBtn').onclick = async () => {
+      const positions = {};
+      Object.entries(state.lastPositions).forEach(([nid, p]) => { positions[nid] = { x: p.x, y: p.y }; });
+      try {
+        await apiPost('/api/topology/layout/save', { chain: state.chain, positions });
+        delete state.draftLayout[state.chain];
+        state.layoutDirty = Object.keys(state.draftLayout).length > 0;
+        showToast('已保存当前分组的拓扑布局');
+        await fetchData();
+      } catch (err) { showToast(err.message, 'err'); }
+    };
+    document.getElementById('resetLayoutBtn').onclick = async () => {
+      if (!confirm('确定将当前视图的节点坐标恢复为自动排版吗？')) return;
+      try {
+        await apiPost('/api/topology/layout/reset', { chain: state.chain });
+        delete state.draftLayout[state.chain];
+        state.layoutDirty = Object.keys(state.draftLayout).length > 0;
+        showToast('已恢复默认自动布局');
+        await fetchData();
+      } catch (err) { showToast(err.message, 'err'); }
+    };
+
+    checkAuth();
+  </script>
+</body>
+</html>

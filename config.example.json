@@ -1,0 +1,26 @@
+{
+  "domain": "link.example.com",
+  "listen_host": "127.0.0.1",
+  "listen_port": 18860,
+  "retention_days": 7,
+  "push_token": "REPLACE_WITH_RANDOM_HEX_TOKEN",
+  "session_secret": "REPLACE_WITH_RANDOM_HEX_SECRET",
+  "web_password_salt": "GENERATED_BY_INSTALLER",
+  "web_password_hash": "GENERATED_BY_INSTALLER",
+  "alert": {
+    "enabled": true,
+    "wecom": false,
+    "telegram": false,
+    "fail_streak": 3,
+    "recover_streak": 3,
+    "cooldown_seconds": 1800,
+    "root_cause_min_links": 2,
+    "telegram_bot_token": "",
+    "telegram_chat_ids": [],
+    "wecom_corp_id": "",
+    "wecom_agent_id": 0,
+    "wecom_secret": "",
+    "wecom_proxy_base": "https://qyapi.weixin.qq.com",
+    "wecom_to_user": "@all"
+  }
+}

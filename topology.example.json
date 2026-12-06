@@ -1,0 +1,62 @@
+{
+  "chains": [
+    { "id": "tunnel", "name": "专线链路" },
+    { "id": "direct", "name": "直连均衡" }
+  ],
+  "nodes": {
+    "entry-cn": {
+      "id": "entry-cn",
+      "name": "国内前置",
+      "flag": "CN",
+      "role": "入口",
+      "sub": "200M · 前置转发机",
+      "ip": "10.0.*.*",
+      "col": 0,
+      "entry": true,
+      "chains": ["all", "tunnel"]
+    },
+    "relay-ix": {
+      "id": "relay-ix",
+      "name": "跨境专线",
+      "flag": "HK",
+      "role": "专线",
+      "sub": "IX · 深港传输通道",
+      "ip": "10.2.*.*",
+      "col": 1,
+      "entry": false,
+      "chains": ["all", "tunnel"]
+    },
+    "landing-hk": {
+      "id": "landing-hk",
+      "name": "香港落地",
+      "flag": "HK",
+      "role": "落地",
+      "sub": "主力 · 香港落地节点",
+      "ip": "10.3.*.*",
+      "col": 3,
+      "entry": false,
+      "chains": ["all", "tunnel", "direct"]
+    }
+  },
+  "links": [
+    {
+      "id": "cn-ix",
+      "src": "entry-cn",
+      "dst": "relay-ix",
+      "chain": "tunnel",
+      "method": "穿透测速",
+      "port": "18707",
+      "probeHost": "10.2.0.1",
+      "probePort": 18707,
+      "probeMode": "echo",
+      "probeIpv6": false,
+      "probeIcmp": true,
+      "warnMs": 45,
+      "errMs": 100,
+      "staleSec": 180,
+      "alertEnabled": true,
+      "note": "示例跨境专线 1B Echo 穿透测速"
+    }
+  ],
+  "layout": {}
+}

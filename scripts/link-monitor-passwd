@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Interactive password reset helper for Link-Topology."""
+
+from __future__ import annotations
+
+import getpass
+import hashlib
+import json
+import os
+import secrets
+from pathlib import Path
+
+CFG_PATH = Path(os.environ.get("LINK_MONITOR_CONFIG", "/etc/link-monitor/config.json"))
+
+
+def main() -> None:
+    if not CFG_PATH.exists():
+        raise SystemExit(f"Config not found: {CFG_PATH}")
+    pw1 = getpass.getpass("New dashboard password (min 6 chars): ")
+    if len(pw1) < 6:
+        raise SystemExit("Password must be at least 6 characters.")
+    pw2 = getpass.getpass("Confirm new password: ")
+    if pw1 != pw2:
+        raise SystemExit("Passwords do not match.")
+
+    cfg = json.loads(CFG_PATH.read_text(encoding="utf-8"))
+    salt = secrets.token_hex(16)
+    cfg["web_password_salt"] = salt
+    cfg["web_password_hash"] = hashlib.pbkdf2_hmac("sha256", pw1.encode("utf-8"), salt.encode("utf-8"), 120000).hex()
+
+    tmp = CFG_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, CFG_PATH)
+
+    init_pw = CFG_PATH.parent / "initial-password.txt"
+    if init_pw.exists():
+        init_pw.unlink()
+    print("Password updated. Reloading link-monitor.service if running...")
+    os.system("systemctl restart link-monitor.service 2>/dev/null || true")
+
+
+if __name__ == "__main__":
+    main()
