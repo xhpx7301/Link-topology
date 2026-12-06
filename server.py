@@ -2085,11 +2085,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return
             cfg = get_config()
             exp = int(time.time()) + 600
-            sig = sign_install_params(kind, node, port, exp, cfg)
-            qs = urllib.parse.urlencode({"node": node, "kind": kind, "port": str(port), "exp": str(exp), "sig": sig})
-            url = f"{self._public_base_url()}/api/install.sh?{qs}"
-            cmd = f'curl -fsSL "{url}" | sudo sh'
-            self._send_json(200, {"ok": True, "command": cmd, "expires_in": 600})
+            base_url = self._public_base_url()
+
+            def signed_command(command_kind: str) -> str:
+                sig = sign_install_params(command_kind, node, port, exp, cfg)
+                qs = urllib.parse.urlencode({"node": node, "kind": command_kind, "port": str(port), "exp": str(exp), "sig": sig})
+                return f'curl -fsSL "{base_url}/api/install.sh?{qs}" | sudo sh'
+
+            result = {"ok": True, "command": signed_command(kind), "expires_in": 600}
+            if kind == "probe":
+                result["uninstall_command"] = signed_command("uninstall")
+            self._send_json(200, result)
             return
 
         if path in ("/api/admin/settings", "/api/admin/notifications"):
