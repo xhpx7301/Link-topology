@@ -2,6 +2,7 @@
   "domain": "link.example.com",
   "listen_host": "127.0.0.1",
   "listen_port": 18860,
+  "trusted_proxy_cidrs": ["127.0.0.0/8", "::1/128"],
   "retention_days": 7,
   "push_token": "REPLACE_WITH_RANDOM_HEX_TOKEN",
   "session_secret": "REPLACE_WITH_RANDOM_HEX_SECRET",

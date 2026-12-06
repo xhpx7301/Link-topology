@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import os
 import re
 import socket
 import subprocess
@@ -70,46 +71,54 @@ def fetch_cloud_targets(cfg: dict) -> tuple[str, list[dict]]:
 
 def probe_tcp_or_echo(host: str, port: int, mode: str, ipv6: bool, timeout: float = 3.0) -> tuple[bool, float | None]:
     family = socket.AF_INET6 if ipv6 else socket.AF_INET
-    addr = (host, port, 0, 0) if ipv6 else (host, port)
-    sock = socket.socket(family, socket.SOCK_STREAM)
-    sock.settimeout(timeout)
     try:
-        if mode == "echo":
-            sock.connect(addr)
-            t0 = time.perf_counter()
-            sock.sendall(b"P")
-            resp = sock.recv(16)
-            t1 = time.perf_counter()
-            if resp == b"P":
-                return True, round((t1 - t0) * 1000.0, 2)
-            return False, None
-        t0 = time.perf_counter()
-        sock.connect(addr)
-        t1 = time.perf_counter()
-        return True, round((t1 - t0) * 1000.0, 2)
-    except Exception:
+        infos = socket.getaddrinfo(host, port, family, socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
         return False, None
-    finally:
+
+    deadline = time.perf_counter() + timeout
+    for af, socktype, proto, _, sockaddr in infos:
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            break
         try:
-            sock.close()
-        except Exception:
-            pass
+            with socket.socket(af, socktype, proto) as sock:
+                sock.settimeout(remaining)
+                start = time.perf_counter()
+                sock.connect(sockaddr)
+                if mode == "echo":
+                    start = time.perf_counter()
+                    remaining = deadline - start
+                    if remaining <= 0:
+                        break
+                    sock.settimeout(remaining)
+                    sock.sendall(b"P")
+                    if sock.recv(16) != b"P":
+                        continue
+                return True, round((time.perf_counter() - start) * 1000.0, 2)
+        except OSError:
+            continue
+    return False, None
 
 
 def probe_icmp(host: str, ipv6: bool, count: int = 3) -> tuple[int, int, float | None]:
-    if ipv6:
-        cmds = [
-            ["ping", "-6", "-c", str(count), "-i", "0.2", "-W", "2", host],
-            ["ping6", "-c", str(count), "-W", "2", host],
-        ]
-    else:
-        cmds = [
-            ["ping", "-4", "-c", str(count), "-i", "0.2", "-W", "2", host],
-            ["ping", "-c", str(count), "-W", "2", host],
-        ]
-    for cmd in cmds:
+    if not host or host.startswith("-"):
+        return 0, 0, None
+    if ipv6 and ":" not in host:
         try:
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=8)
+            addresses = socket.getaddrinfo(host, None, socket.AF_INET6, socket.SOCK_DGRAM)
+        except (OSError, UnicodeError):
+            return 0, 0, None
+        if not addresses:
+            return 0, 0, None
+        host = addresses[0][4][0]
+    primary = ["ping", "-6" if ipv6 else "-4"]
+    fallback = ["ping6" if ipv6 else "ping"]
+    env = {**os.environ, "LC_ALL": "C"}
+    for cmd in (primary + ["-i", "0.2"], primary, fallback):
+        try:
+            res = subprocess.run(cmd + ["-c", str(count), "-W", "2", host], stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, text=True, timeout=8, env=env)
             m = re.search(r"(\d+)\s+packets?\s+transmitted,\s+(\d+)\s+(?:packets?\s+)?received", res.stdout)
             if m:
                 sent = int(m.group(1))
@@ -119,16 +128,18 @@ def probe_icmp(host: str, ipv6: bool, count: int = 3) -> tuple[int, int, float |
                 if mr and recvd > 0:
                     avg_rtt = round(float(mr.group(1)), 2)
                 return sent, max(0, sent - recvd), avg_rtt
-        except Exception:
+        except (OSError, subprocess.TimeoutExpired):
             continue
     return 0, 0, None
 
 
 def run_target(t: dict) -> dict:
     host = str(t["host"]).strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
     port = int(t.get("port") or 0)
     mode = str(t.get("mode", "tcp")).lower()
-    ipv6 = bool(t.get("ipv6", ":" in host))
+    ipv6 = ":" in host or bool(t.get("ipv6", False))
     do_icmp = bool(t.get("icmp", True))
 
     if mode == "icmp":

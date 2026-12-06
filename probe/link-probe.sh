@@ -1,6 +1,7 @@
 #!/bin/sh
 # Link-Topology Cloud-Synced Pure POSIX sh Probe (for zero-Python Alpine / NAT LXC containers)
-set -eu
+set -efu
+export LC_ALL=C
 
 . /etc/link-probe.env
 
@@ -19,8 +20,36 @@ else
 fi
 
 SAMPLES=""
-FIRST=1
 TS="$(date +%s)"
+
+probe_ping() {
+  PING_OUT="$(ping "$FAMILY" -c "$1" -W 2 "$HOST" 2>/dev/null || true)"
+  case "$PING_OUT" in
+    *'packets transmitted'*) ;;
+    *)
+      PING_BIN=ping
+      [ "$FAMILY" != "-6" ] || PING_BIN=ping6
+      PING_OUT="$("$PING_BIN" -c "$1" -W 2 "$HOST" 2>/dev/null || true)"
+      ;;
+  esac
+  case "$FAMILY/$HOST" in
+    -6/*:*) ;;
+    -6/*)
+      if ! printf '%s\n' "$PING_OUT" | grep -q 'packets transmitted'; then
+        ADDR="$(getent hosts "$HOST" 2>/dev/null | awk '$1 ~ /:/ {print $1; exit}')"
+        if [ -n "$ADDR" ]; then
+          PING_OUT="$(ping -6 -c "$1" -W 2 "$ADDR" 2>/dev/null || true)"
+        fi
+      fi
+      ;;
+  esac
+  SENT="$(printf '%s\n' "$PING_OUT" | awk '/packets transmitted/{print $1; exit}')"
+  RECV="$(printf '%s\n' "$PING_OUT" | awk '/packets transmitted/{print $4; exit}')"
+  SENT="${SENT:-0}"
+  RECV="${RECV:-0}"
+  LOST=$((SENT - RECV))
+  [ "$LOST" -ge 0 ] || LOST=0
+}
 
 OLD_IFS="$IFS"
 IFS='
@@ -34,26 +63,28 @@ for LINE in $TSV_DATA; do
   IPV6="$(printf '%s' "$LINE" | awk -F '\t' '{print $5}')"
   DO_ICMP="$(printf '%s' "$LINE" | awk -F '\t' '{print $6}')"
   [ -n "$LID" ] && [ -n "$HOST" ] || continue
+  case "$HOST" in
+    \[*\]) HOST="${HOST#\[}"; HOST="${HOST%\]}" ;;
+    -*) continue ;;
+  esac
 
+  FAMILY=-4
+  URL_HOST="$HOST"
+  case "$HOST" in
+    *:*)
+      IPV6=1
+      URL_HOST="[$(printf '%s' "$HOST" | sed 's/%/%25/')]"
+      ;;
+  esac
   if [ "$IPV6" = "1" ]; then
-    URL="https://[${HOST}]:${PORT}"
-    PING_BIN="ping6"
-  else
-    URL="https://${HOST}:${PORT}"
-    PING_BIN="ping"
+    FAMILY=-6
   fi
 
   SENT=0
   LOST=0
   if [ "$MODE" = "icmp" ]; then
-    PING_OUT="$($PING_BIN -c 4 -W 2 "$HOST" 2>/dev/null || true)"
-    SENT="$(printf '%s\n' "$PING_OUT" | awk '/packets transmitted/{print $1; exit}')"
-    RECV="$(printf '%s\n' "$PING_OUT" | awk '/packets transmitted/{print $4; exit}')"
-    SENT="${SENT:-0}"
-    RECV="${RECV:-0}"
-    LOST=$((SENT - RECV))
-    [ "$LOST" -ge 0 ] || LOST=0
-    AVG_MS="$(printf '%s\n' "$PING_OUT" | awk -F'[=/]' '/min\/avg\/max/{gsub(/ /,"",$5); printf "%.2f", $5+0; exit}')"
+    probe_ping 4
+    AVG_MS="$(printf '%s\n' "$PING_OUT" | awk '/min\/avg\/max/ {split($0, fields, "="); split(fields[2], rtt, "/"); if (rtt[2] != "") printf "%.2f", rtt[2]; exit}')"
     if [ -n "$AVG_MS" ] && [ "$RECV" -gt 0 ]; then
       OK="true"
       RTT_MS="$AVG_MS"
@@ -63,28 +94,18 @@ for LINE in $TSV_DATA; do
     fi
   else
     [ -n "$PORT" ] || continue
-    TC="$(curl -sk --connect-timeout 3 --max-time 4 -o /dev/null -w '%{time_connect}' "$URL" 2>/dev/null || printf '0')"
+    TC="$(curl -sk "$FAMILY" --noproxy '*' --globoff --connect-timeout 3 --max-time 4 \
+      -o /dev/null -w '%{time_connect}' "https://${URL_HOST}:${PORT}" 2>/dev/null || true)"
     RTT_MS="$(awk -v t="$TC" 'BEGIN { if (t+0 > 0) printf "%.2f", (t+0)*1000; else print "null" }')"
     if [ "$RTT_MS" != "null" ]; then OK="true"; else OK="false"; fi
 
     if [ "$DO_ICMP" != "0" ]; then
-      PING_OUT="$($PING_BIN -c 3 -W 2 "$HOST" 2>/dev/null || true)"
-      SENT="$(printf '%s\n' "$PING_OUT" | awk '/packets transmitted/{print $1; exit}')"
-      RECV="$(printf '%s\n' "$PING_OUT" | awk '/packets transmitted/{print $4; exit}')"
-      SENT="${SENT:-0}"
-      RECV="${RECV:-0}"
-      LOST=$((SENT - RECV))
-      [ "$LOST" -ge 0 ] || LOST=0
+      probe_ping 3
     fi
   fi
 
   ITEM="{\"ts\":${TS},\"link_id\":\"${LID}\",\"ok\":${OK},\"rtt_ms\":${RTT_MS},\"icmp_sent\":${SENT},\"icmp_lost\":${LOST}}"
-  if [ "$FIRST" -eq 1 ]; then
-    SAMPLES="$ITEM"
-    FIRST=0
-  else
-    SAMPLES="${SAMPLES},${ITEM}"
-  fi
+  SAMPLES="${SAMPLES}${SAMPLES:+,}${ITEM}"
 done
 IFS="$OLD_IFS"
 

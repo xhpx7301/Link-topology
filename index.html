@@ -501,6 +501,7 @@
       font-size: 12px; cursor: pointer; transition: all 0.15s ease; user-select: none;
     }
     .chain-chip input { display: none; }
+    .probe-node-chip input { display: inline-block; margin: 0; accent-color: var(--primary); }
     .chain-chip:has(input:checked) {
       border-color: var(--primary); color: var(--primary); font-weight: 600;
       background: color-mix(in srgb, var(--primary) 14%, var(--surface));
@@ -550,6 +551,15 @@
     @media (max-width: 820px) { .settings-grid { grid-template-columns: 1fr; } }
     .panel-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
     .panel-card h4 { margin: 0; font-size: 14px; }
+
+    .node-delete-dialog {
+      width: min(420px, calc(100% - 32px)); padding: 20px; border-radius: 16px;
+      border: 1px solid var(--border); background: var(--card); color: var(--fg); box-shadow: var(--shadow);
+    }
+    .node-delete-dialog::backdrop { background: rgba(2,6,23,0.58); }
+    .node-delete-dialog h2 { margin: 0; font-size: 16px; }
+    .node-delete-dialog p { margin: 0; overflow-wrap: anywhere; font-size: 13px; line-height: 1.55; }
+    .node-delete-dialog button:disabled { opacity: 0.6; cursor: default; }
 
     /* Toast */
     .toast {
@@ -742,7 +752,7 @@
       <div class="admin-head">
         <div>
           <h2>后台管理</h2>
-          <div style="font-size:12px;color:var(--muted);margin-top:2px">在线增删节点与探测目标 · 自动云端下发至探针（30s 内生效）· 生成一键部署命令</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px">在线管理节点与探测目标 · 探针在下次同步时应用更新 · 生成一键部署命令</div>
         </div>
         <button id="closeAdminBtn" class="btn" title="关闭 (Esc)">关闭</button>
       </div>
@@ -762,9 +772,24 @@
   <!-- Detail / Edit Drawer -->
   <div id="drawerBackdrop" class="backdrop hidden"></div>
   <aside id="detailDrawer" class="drawer hidden"></aside>
+  <dialog id="nodeDeleteDialog" class="node-delete-dialog" role="alertdialog" aria-labelledby="nodeDeleteTitle" aria-describedby="nodeDeleteName nodeDeleteDetails">
+    <form method="dialog" class="form-grid">
+      <h2 id="nodeDeleteTitle">删除节点</h2>
+      <p id="nodeDeleteName"></p>
+      <p id="nodeDeleteDetails" style="color:var(--muted)">关联链路将一并移除，历史监控数据会保留。</p>
+      <p id="nodeDeleteError" role="alert" class="hidden" style="color:var(--err)"></p>
+      <div class="form-footer">
+        <div class="right">
+          <button type="submit" class="btn" autofocus>取消</button>
+          <button type="submit" id="confirmNodeDeleteBtn" class="btn danger">删除节点</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
   <div id="toast" class="toast"></div>
 
   <script>
+    const nodeDeleteDialog = document.getElementById('nodeDeleteDialog');
     const FLAG_LIST = [
       { code: 'CN', label: 'CN' }, { code: 'HK', label: 'HK' }, { code: 'TW', label: 'TW' },
       { code: 'MO', label: 'MO' }, { code: 'JP', label: 'JP' }, { code: 'SG', label: 'SG' },
@@ -1058,6 +1083,7 @@
 
     function showLoginView(pushUrl = false) {
       if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+      if (nodeDeleteDialog.open) nodeDeleteDialog.close();
       closeDrawer();
       closeAdmin();
       if (state.themePopOpen) { state.themePopOpen = false; renderThemePopover(); }
@@ -1144,7 +1170,9 @@
         document.getElementById('connDot').style.background = 'var(--ok)';
         document.getElementById('connText').textContent = '数据源已连接';
         renderAll();
-        if (state.adminOpen && !state.editingForm && ['nodes', 'links', 'chains'].includes(state.adminTab)) renderAdminBody(false);
+        if (state.adminOpen && !state.editingForm && !nodeDeleteDialog.open && ['nodes', 'links', 'chains'].includes(state.adminTab)) renderAdminBody(false);
+        const nodeEditForm = document.getElementById('nodeEditForm');
+        if (state.drawerOpen && state.editingForm && nodeEditForm) updateNodeIpDisplay(nodeEditForm);
         if (state.drawerOpen && !state.editingForm) {
           if (state.selectedLink) {
             const lk = getVisibleLinks().find(x => x.id === state.selectedLink);
@@ -2023,7 +2051,8 @@
             ${state.isAdmin ? `<p class="mono">IP ${esc(n.ip || '-')} · ID ${esc(n.id)}</p>` : ''}
           </div>
           <div class="drawer-actions">
-            ${state.isAdmin ? '<button id="nodeDeployBtn" class="btn">一键部署</button><button id="editNodeBtn" class="btn">编辑</button>' : ''}
+            ${state.isAdmin && n.kind !== 'target' ? '<button id="nodeDeployBtn" class="btn">一键部署</button>' : ''}
+            ${state.isAdmin ? '<button id="editNodeBtn" class="btn">编辑</button>' : ''}
             <button id="closeDrawerBtn" class="btn" title="关闭 (Esc)">关闭</button>
           </div>
         </div>
@@ -2035,7 +2064,10 @@
       document.getElementById('closeDrawerBtn').onclick = closeDrawer;
       if (state.isAdmin) {
         document.getElementById('editNodeBtn').onclick = () => openNodeEditDrawer(nodeId);
-        document.getElementById('nodeDeployBtn').onclick = () => {
+      }
+      const deployBtn = document.getElementById('nodeDeployBtn');
+      if (deployBtn) {
+        deployBtn.onclick = () => {
           closeDrawer();
           openAdmin('nodes');
           requestInstallCmd(nodeId, 'probe');
@@ -2067,6 +2099,171 @@
         </label>`).join('');
     }
 
+    function renderNodeIpDisplay() {
+      return `<div class="field">
+        <label for="nodeIpDisplay">脱敏 IP 展示</label>
+        <output id="nodeIpDisplay" class="input mono"></output>
+        <div id="nodeIpHint" class="field-hint"></div>
+      </div>`;
+    }
+
+    function updateNodeIpDisplay(form) {
+      const isTarget = form.elements.kind.value === 'target';
+      const node = state.data?.nodes[form.dataset.nodeId];
+      const sameKind = node && (node.kind === 'target') === isTarget;
+      const ip = sameKind ? node.ip : '';
+      form.querySelector('#nodeIpDisplay').textContent = ip || '—';
+      form.querySelector('#nodeIpHint').textContent = isTarget
+        ? '保存时根据填写的测速 IP 生成。'
+        : (ip ? '来自探针同步时的公网出口。' : '一键部署后，探针首次同步时自动填入。');
+    }
+
+    function openNodeDeleteDialog(nodeId) {
+      if (nodeDeleteDialog.open) return;
+      const form = nodeDeleteDialog.querySelector('form');
+      const confirmBtn = document.getElementById('confirmNodeDeleteBtn');
+      const cancelBtn = form.querySelector('[autofocus]');
+      const error = document.getElementById('nodeDeleteError');
+      const name = state.data.nodes[nodeId]?.name || nodeId;
+      document.getElementById('nodeDeleteName').textContent = `确定删除「${name}」吗？`;
+      error.classList.add('hidden');
+      error.textContent = '';
+      cancelBtn.disabled = confirmBtn.disabled = false;
+      form.onsubmit = async event => {
+        if (event.submitter === cancelBtn) return;
+        event.preventDefault();
+        if (confirmBtn.disabled) return;
+        cancelBtn.disabled = confirmBtn.disabled = true;
+        error.classList.add('hidden');
+        try {
+          await apiPost('/api/topology/node/delete', { id: nodeId });
+          const selectedLink = state.data?.links.find(link => link.id === state.selectedLink);
+          const selectedNodeRemoved = state.selectedNode === nodeId;
+          const selectedLinkRemoved = selectedLink && (selectedLink.src === nodeId || selectedLink.dst === nodeId);
+          const editedNode = document.getElementById('nodeEditForm')?.dataset.nodeId;
+          if (selectedNodeRemoved) state.selectedNode = null;
+          if (selectedLinkRemoved) state.selectedLink = null;
+          if (state.drawerOpen && (editedNode === nodeId || selectedNodeRemoved || selectedLinkRemoved)) closeDrawer();
+          nodeDeleteDialog.close();
+          showToast('节点已删除');
+          await fetchData();
+          document.getElementById(state.adminOpen ? 'adminAddNodeBtn' : 'refreshBtn')?.focus();
+        } catch (err) {
+          error.classList.remove('hidden');
+          error.textContent = err.message;
+          cancelBtn.disabled = confirmBtn.disabled = false;
+          cancelBtn.focus();
+        }
+      };
+      nodeDeleteDialog.oncancel = event => { if (confirmBtn.disabled) event.preventDefault(); };
+      nodeDeleteDialog.showModal();
+    }
+
+    function renderNodeTargetFields(node) {
+      const isTarget = node?.kind === 'target';
+      const isIcmp = node?.targetMode === 'icmp';
+      const vps = node ? [] : Object.values(state.data.nodes).filter(n => n.kind !== 'target');
+      return `
+        <div class="field">
+          <label for="nodeKind">节点类型</label>
+          <select name="kind" id="nodeKind" class="select">
+            <option value="server" ${isTarget ? '' : 'selected'}>普通 VPS 节点</option>
+            <option value="target" ${isTarget ? 'selected' : ''}>国内 / 公共测速点</option>
+          </select>
+        </div>
+        <div id="nodeTargetFields" class="form-grid ${isTarget ? '' : 'hidden'}">
+          <div class="field">
+            <label for="nodeTargetHost">真实测速点 IP / 域名</label>
+            <input name="targetHost" id="nodeTargetHost" class="input mono" value="${esc(node?.targetHost || '')}" maxlength="128" placeholder="例如 203.0.113.8、[2001:db8::8] 或 ping.example.com" spellcheck="false" />
+            <div class="field-hint">此地址仅用于探测。填写 IP 时会自动识别 IPv4 或 IPv6。</div>
+          </div>
+          <div class="form-row2">
+            <div class="field">
+              <label for="nodeTargetMode">探测模式</label>
+              <select name="targetMode" id="nodeTargetMode" class="select">
+                <option value="tcp" ${isIcmp ? '' : 'selected'}>TCPing</option>
+                <option value="icmp" ${isIcmp ? 'selected' : ''}>ICMP Ping</option>
+              </select>
+            </div>
+            <div class="field" id="nodeTargetPortField">
+              <label for="nodeTargetPort">探测端口</label>
+              <input name="targetPort" id="nodeTargetPort" type="number" class="input mono" min="1" max="65535" value="${esc(node?.targetPort || 443)}" />
+            </div>
+          </div>
+          <label class="switch-row" style="cursor:pointer">
+            <div><div>使用 IPv6</div><div class="field-hint">域名开启后使用 AAAA 记录，关闭则使用 A 记录。</div></div>
+            <input type="checkbox" name="targetIpv6" ${node?.targetIpv6 ? 'checked' : ''} />
+          </label>
+          <label class="switch-row" id="nodeTargetIcmpField" style="cursor:pointer">
+            <div><div>附带 ICMP</div><div class="field-hint">TCPing 时同时统计 ICMP 丢包。</div></div>
+            <input type="checkbox" name="targetIcmp" ${node?.targetIcmp === false ? '' : 'checked'} />
+          </label>
+          ${node ? '<div class="field-hint">保存后会同步更新现有关联的反向探测链路。</div>' : `
+            <div class="field">
+              <div>选择执行反向探测的 VPS（可选）</div>
+              <div class="field-hint" id="nodeTargetChainHint"></div>
+              ${vps.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${vps.map(n => `
+                <label class="chain-chip probe-node-chip"><input type="checkbox" name="bindNodes" value="${esc(n.id)}" />${flagHtml(n.flag)}<span>${esc(n.name)}</span></label>
+              `).join('')}</div>` : '<div class="field-hint">当前没有可选的 VPS 节点。</div>'}
+            </div>`}
+        </div>`;
+    }
+
+    function setupNodeTargetFields(form, isNew) {
+      const { kind, targetHost, targetMode, targetPort, targetIpv6, targetIcmp, role, col } = form.elements;
+      let lastKind = kind.value;
+      let domainIpv6 = targetIpv6.checked;
+      const sync = () => {
+        const isTarget = kind.value === 'target';
+        const tcp = targetMode.value === 'tcp';
+        const host = targetHost.value.trim();
+        const isIpv6 = host.includes(':');
+        const isIpv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+        if (isNew && kind.value !== lastKind) {
+          if (role.value === (isTarget ? '落地' : '测速点')) role.value = isTarget ? '测速点' : '落地';
+          if (col.value === (isTarget ? '3' : '0')) {
+            col.value = isTarget ? '0' : '3';
+            col._syncCSelect?.();
+          }
+        }
+        if (kind.value !== lastKind) updateNodeIpDisplay(form);
+        lastKind = kind.value;
+        form.querySelector('#nodeTargetFields').classList.toggle('hidden', !isTarget);
+        form.querySelector('#nodeTargetPortField').classList.toggle('hidden', !tcp);
+        form.querySelector('#nodeTargetIcmpField').classList.toggle('hidden', !tcp);
+        targetHost.required = isTarget;
+        targetHost.disabled = !isTarget;
+        targetPort.required = isTarget && tcp;
+        targetPort.disabled = targetIcmp.disabled = !isTarget || !tcp;
+        targetIpv6.disabled = !isTarget || isIpv6 || isIpv4;
+        targetIpv6.checked = isIpv6 || (!isIpv4 && domainIpv6);
+        if (isNew) {
+          const chains = getChains();
+          const first = chains.find(c => form.elements.namedItem(`chain_${c.id}`)?.checked) || chains[0];
+          form.querySelector('#nodeTargetChainHint').textContent = first ? `所选 VPS 会在「${first.name}」分组下各创建一条反向链路。` : '';
+        }
+      };
+      form.addEventListener('change', e => {
+        if (e.target === targetIpv6) domainIpv6 = targetIpv6.checked;
+        sync();
+      });
+      targetHost.addEventListener('input', sync);
+      sync();
+      updateNodeIpDisplay(form);
+    }
+
+    function readNodeTargetFields(form, fd) {
+      const kind = fd.get('kind');
+      if (kind !== 'target') return { kind };
+      const mode = fd.get('targetMode');
+      return {
+        kind, targetHost: fd.get('targetHost').trim(), targetMode: mode,
+        targetPort: mode === 'icmp' ? 0 : Number(fd.get('targetPort')),
+        targetIpv6: form.elements.targetIpv6.checked,
+        targetIcmp: form.elements.targetIcmp.checked, bindNodes: fd.getAll('bindNodes'),
+      };
+    }
+
     function openNodeEditDrawer(nodeId) {
       const n = state.data.nodes[nodeId];
       if (!n) return;
@@ -2081,11 +2278,11 @@
           </div>
           <button id="closeDrawerBtn" class="btn">关闭</button>
         </div>
-        <form id="nodeEditForm" class="form-grid">
+        <form id="nodeEditForm" class="form-grid" data-node-id="${esc(nodeId)}">
           <div class="form-row2">
             <div class="field">
               <label>节点 ID（唯一标识）</label>
-              <input name="new_id" class="input mono" value="${esc(n.id)}" maxlength="32" pattern="[a-z0-9][a-z0-9_-]{1,31}" required />
+              <input name="new_id" class="input mono" value="${esc(n.id)}" maxlength="32" pattern="[a-z0-9][a-z0-9_\\-]{1,31}" required />
             </div>
             <div class="field">
               <label>节点显示名称</label>
@@ -2093,10 +2290,11 @@
             </div>
           </div>
           <div class="field-hint" style="margin-top:-6px">提示：纯落地节点修改 ID 后立即生效；若该节点部署了云同步探针，修改 ID 后需在后台重新执行一次「一键部署」同步新 ID。</div>
+          ${renderNodeTargetFields(n)}
           <div class="field"><label>地区国旗</label>${renderFlagPicker(chosenFlag)}</div>
           <div class="form-row2">
             <div class="field"><label>角色标签</label><input name="role" class="input" value="${esc(n.role)}" maxlength="24" /></div>
-            <div class="field"><label>脱敏 IP 展示</label><input name="ip" class="input mono" value="${esc(n.ip)}" maxlength="40" placeholder="如：203.0.*.*" /></div>
+            ${renderNodeIpDisplay()}
           </div>
           <div class="field"><label>副标题 / 备注（· 前显示于卡片，· 后显示于抽屉）</label><input name="sub" class="input" value="${esc(n.sub)}" maxlength="80" /></div>
           <div class="form-row2">
@@ -2136,13 +2334,7 @@
           drawer.querySelectorAll('#flagPicker .flag-opt').forEach(x => x.classList.toggle('active', x === btn));
         };
       });
-      document.getElementById('delNodeBtn').onclick = async () => {
-        if (!confirm(`确定删除节点「${n.name}」吗？\n关联的拓扑连线也会一并移除（不会删除历史库）。`)) return;
-        try {
-          await apiPost('/api/topology/node/delete', { id: nodeId });
-          state.selectedNode = null; closeDrawer(); showToast('节点已删除'); await fetchData();
-        } catch (e) { showToast(e.message, 'err'); }
-      };
+      document.getElementById('delNodeBtn').onclick = () => openNodeDeleteDialog(nodeId);
       document.getElementById('nodeEditForm').onsubmit = async e => {
         e.preventDefault();
         const fd = new FormData(e.target);
@@ -2152,8 +2344,9 @@
         try {
           const res = await apiPost('/api/topology/node/update', {
             id: nodeId, new_id: newId, name: fd.get('name'), flag: chosenFlag, role: fd.get('role'),
-            sub: fd.get('sub'), ip: fd.get('ip'), col: Number(fd.get('col')),
+            sub: fd.get('sub'), col: Number(fd.get('col')),
             entry: Boolean(fd.get('entry')), chains,
+            ...readNodeTargetFields(e.target, fd),
           });
           const finalId = res.id || newId;
           if (state.selectedNode === nodeId) state.selectedNode = finalId;
@@ -2165,12 +2358,14 @@
             openAdmin('nodes');
             requestInstallCmd(finalId, 'probe');
           } else {
-            showToast(res.renamed ? `节点 ID 已更新为 ${finalId}` : '已保存节点设置');
+            const message = res.renamed ? `节点 ID 已更新为 ${finalId}` : '已保存节点设置';
+            showToast(res.syncedLinks ? `${message}，已同步 ${res.syncedLinks} 条反向链路` : message);
             if (state.adminOpen) closeDrawer(); else openNodeDrawer(finalId, getVisibleLinks());
           }
         } catch (err) { showToast(err.message, 'err'); }
       };
       enhanceSelects(drawer);
+      setupNodeTargetFields(document.getElementById('nodeEditForm'), false);
       document.getElementById('drawerBackdrop').classList.remove('hidden');
       drawer.classList.remove('hidden');
     }
@@ -2182,18 +2377,19 @@
       const drawer = document.getElementById('detailDrawer');
       drawer.innerHTML = `
         <div class="drawer-head">
-          <div><h3>+ 新增节点</h3><p>创建后可立即在后台一键生成部署命令或新增探测链路</p></div>
+          <div><h3>+ 新增节点</h3></div>
           <button id="closeDrawerBtn" class="btn">关闭</button>
         </div>
         <form id="addNodeForm" class="form-grid">
           <div class="form-row2">
-            <div class="field"><label>节点 ID（英文唯一标识）</label><input name="id" class="input mono" placeholder="如：us-la" required pattern="[a-z0-9][a-z0-9_-]{1,31}" /></div>
+            <div class="field"><label>节点 ID（英文唯一标识）</label><input name="id" class="input mono" placeholder="如：us-la" maxlength="32" required pattern="[a-z0-9][a-z0-9_\\-]{1,31}" /></div>
             <div class="field"><label>显示名称</label><input name="name" class="input" placeholder="如：美西洛杉矶" maxlength="40" required /></div>
           </div>
+          ${renderNodeTargetFields()}
           <div class="field"><label>地区国旗</label>${renderFlagPicker(chosenFlag)}</div>
           <div class="form-row2">
             <div class="field"><label>角色标签</label><input name="role" class="input" value="落地" maxlength="24" /></div>
-            <div class="field"><label>脱敏 IP 展示</label><input name="ip" class="input mono" placeholder="如：103.22.*.*" maxlength="40" /></div>
+            ${renderNodeIpDisplay()}
           </div>
           <div class="field"><label>副标题 / 备注</label><input name="sub" class="input" placeholder="如：商家 · 线路说明" maxlength="80" /></div>
           <div class="form-row2">
@@ -2238,17 +2434,19 @@
         const chains = ['all'];
         getChains().forEach(c => { if (fd.get(`chain_${c.id}`)) chains.push(c.id); });
         try {
-          await apiPost('/api/topology/node/add', {
+          const res = await apiPost('/api/topology/node/add', {
             id: String(fd.get('id')).trim().toLowerCase(), name: fd.get('name'), flag: chosenFlag,
-            role: fd.get('role'), sub: fd.get('sub'), ip: fd.get('ip'),
+            role: fd.get('role'), sub: fd.get('sub'),
             col: Number(fd.get('col')), entry: Boolean(fd.get('entry')), chains,
+            ...readNodeTargetFields(e.target, fd),
           });
-          showToast('节点已创建');
+          showToast(res.createdLinks ? `测速点已创建，已生成 ${res.createdLinks} 条反向链路` : '节点已创建');
           closeDrawer();
           await fetchData();
         } catch (err) { showToast(err.message, 'err'); }
       };
       enhanceSelects(drawer);
+      setupNodeTargetFields(document.getElementById('addNodeForm'), true);
       document.getElementById('drawerBackdrop').classList.remove('hidden');
       drawer.classList.remove('hidden');
     }
@@ -2620,13 +2818,16 @@
           </div>` : '';
 
         const rows = nodes.map(n => {
+          const isTarget = n.kind === 'target';
           const outCnt = realLinks.filter(l => (l.probeNode || l.src) === n.id).length;
           const hb = hbs[n.id];
           const lastAny = hb ? Math.max(hb.lastConfigTs || 0, hb.lastPushTs || 0) : 0;
           const online = lastAny > 0 && (nowSec - lastAny) <= 300;
           const cloudSynced = hb && hb.lastConfigTs > 0 && (nowSec - hb.lastConfigTs) <= 300;
           let stBadge = `<span style="color:var(--muted)">仅落地节点</span>`;
-          if (outCnt > 0 || lastAny > 0) {
+          if (isTarget) {
+            stBadge = '<span style="color:var(--muted)">由关联 VPS 探测</span>';
+          } else if (outCnt > 0 || lastAny > 0) {
             if (cloudSynced) stBadge = `<span style="color:var(--ok)">● 云同步在线 (${fmtAgo(lastAny)})</span>`;
             else if (online) stBadge = `<span style="color:var(--primary)">● 在线推送 (${fmtAgo(lastAny)})</span>`;
             else stBadge = `<span style="color:var(--warn)">● 等待部署 / 离线</span>`;
@@ -2634,15 +2835,15 @@
           return `<tr>
             <td><div style="display:flex;align-items:center;gap:6px;font-weight:600">${flagHtml(n.flag)}<span>${esc(n.name)}</span></div></td>
             <td class="mono" style="color:var(--muted)">${esc(n.id)}</td>
-            <td>${esc(n.role)}</td>
+            <td>${isTarget ? `公共测速点 · ${n.targetHost ? (n.targetIpv6 ? 'IPv6' : 'IPv4') : '待配置'}` : esc(n.role)}</td>
             <td class="mono">${esc(n.ip || '-')}</td>
-            <td>${outCnt} 条任务</td>
+            <td>${isTarget ? '—' : `${outCnt} 条任务`}</td>
             <td>${stBadge}</td>
             <td>
               <div style="display:flex;gap:5px">
-                <button class="btn sm solid" data-deploy="${esc(n.id)}">一键部署</button>
+                ${isTarget ? '' : `<button class="btn sm solid" data-deploy="${esc(n.id)}">一键部署</button>`}
                 <button class="btn sm" data-edit-node="${esc(n.id)}">编辑</button>
-                <button class="btn sm" data-uninst="${esc(n.id)}">卸载</button>
+                ${isTarget ? '' : `<button class="btn sm" data-uninst="${esc(n.id)}">卸载</button>`}
                 <button class="btn sm danger" data-del-node="${esc(n.id)}">删除</button>
               </div>
             </td>
@@ -2678,13 +2879,7 @@
         body.querySelectorAll('[data-deploy]').forEach(b => b.onclick = () => requestInstallCmd(b.getAttribute('data-deploy'), 'probe'));
         body.querySelectorAll('[data-uninst]').forEach(b => b.onclick = () => requestInstallCmd(b.getAttribute('data-uninst'), 'uninstall'));
         body.querySelectorAll('[data-edit-node]').forEach(b => b.onclick = () => openNodeEditDrawer(b.getAttribute('data-edit-node')));
-        body.querySelectorAll('[data-del-node]').forEach(b => b.onclick = async () => {
-          const nid = b.getAttribute('data-del-node');
-          const nd = state.data.nodes[nid];
-          if (!confirm(`确定删除节点「${nd?.name || nid}」及其关联链路吗？`)) return;
-          try { await apiPost('/api/topology/node/delete', { id: nid }); showToast('节点已删除'); await fetchData(); }
-          catch (e) { showToast(e.message, 'err'); }
-        });
+        body.querySelectorAll('[data-del-node]').forEach(b => b.onclick = () => openNodeDeleteDialog(b.dataset.delNode));
         return;
       }
 
@@ -2693,7 +2888,9 @@
           const s = state.data.nodes[l.src], d = state.data.nodes[l.dst];
           const col = stCol(l.status);
           const runner = l.probeNode && l.probeNode !== l.src ? ` <span style="color:var(--primary)">(由 ${esc(state.data.nodes[l.probeNode]?.name || l.probeNode)} 执行)</span>` : '';
-          const targetDisp = l.probeHost ? `${esc(l.probeHost)}${l.probeMode==='icmp' ? ' (ICMP)' : ':' + esc(l.probePort)}${runner}` : '<span style="color:var(--warn)">未填真实目标</span>';
+          const host = l.probeHost || '';
+          const address = l.probeMode !== 'icmp' && host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+          const targetDisp = host ? `${esc(address)}${l.probeMode==='icmp' ? ' (ICMP)' : ':' + esc(l.probePort)}${runner}` : '<span style="color:var(--warn)">未填真实目标</span>';
           return `<tr>
             <td><div style="display:flex;align-items:center;gap:5px;font-weight:600">${s?flagHtml(s.flag):''}<span>${esc(s?.name||l.src)}</span><span style="color:var(--muted)">→</span>${d?flagHtml(d.flag):''}<span>${esc(d?.name||l.dst)}</span></div></td>
             <td>${esc(chainName(l.chain))}</td>
@@ -3528,6 +3725,7 @@
     });
     window.addEventListener('keydown', e => {
       if (e.key === 'Escape' || e.key === 'Esc' || e.keyCode === 27) {
+        if (nodeDeleteDialog.open) return;
         const hadOpenSel = document.querySelectorAll('.cselect.open').length > 0;
         if (hadOpenSel || state.themePopOpen) {
           e.preventDefault();
