@@ -1914,12 +1914,23 @@
       icmp_asc: 'ICMP 丢包 ↑',
     };
 
+    const icmpLossValue = l => l.icmpEnabled !== false && l.icmpSent > 0 ? l.icmpLoss : null;
+    const hasProbeLoss = l => l.tcpFail > 0 || icmpLossValue(l) > 0;
+
+    function icmpMetric(l) {
+      const value = icmpLossValue(l);
+      if (value === null) {
+        return { value, text: l.icmpEnabled === false ? '已关闭' : '暂无样本', color: 'var(--muted)' };
+      }
+      return { value, text: `${value.toFixed(2)}%`, color: value >= 15 ? 'var(--err)' : value > 0 ? 'var(--warn)' : 'var(--fg)' };
+    }
+
     function filterAndSortLinks(realLinks, nodes) {
       const q = (state.detailQuery || '').trim().toLowerCase();
       let list = realLinks.filter(l => {
         if (state.chain === 'all' && state.detailChain !== 'all' && l.chain !== state.detailChain) return false;
         if (state.detailFilter === 'abnormal' && l.status === 'ok') return false;
-        if (state.detailFilter === 'loss' && !(l.tcpFail > 0 || l.icmpLoss > 0)) return false;
+        if (state.detailFilter === 'loss' && !hasProbeLoss(l)) return false;
         if (state.detailFilter === 'muted' && l.alertEnabled !== false) return false;
         if (q) {
           const s = nodes[l.src], d = nodes[l.dst];
@@ -1953,9 +1964,9 @@
       } else if (s === 'tcp_asc') {
         list = [...list].sort((a, b) => numVal(a.tcpFail, 999) - numVal(b.tcpFail, 999) || rttVal(a, 999999, 999998) - rttVal(b, 999999, 999998));
       } else if (s === 'icmp_desc') {
-        list = [...list].sort((a, b) => numVal(b.icmpLoss, -1) - numVal(a.icmpLoss, -1) || rttVal(b, -1, 999999) - rttVal(a, -1, 999999));
+        list = [...list].sort((a, b) => numVal(icmpLossValue(b), -1) - numVal(icmpLossValue(a), -1) || rttVal(b, -1, 999999) - rttVal(a, -1, 999999));
       } else if (s === 'icmp_asc') {
-        list = [...list].sort((a, b) => numVal(a.icmpLoss, 999) - numVal(b.icmpLoss, 999) || rttVal(a, 999999, 999998) - rttVal(b, 999999, 999998));
+        list = [...list].sort((a, b) => numVal(icmpLossValue(a), 999) - numVal(icmpLossValue(b), 999) || rttVal(a, 999999, 999998) - rttVal(b, 999999, 999998));
       } else if (s === 'status') {
         list = [...list].sort((a, b) => (stRank[a.status] ?? 9) - (stRank[b.status] ?? 9) || rttVal(b, -1, 999999) - rttVal(a, -1, 999999));
       }
@@ -1972,7 +1983,7 @@
         : realLinks;
       const cntAll = scopedReal.length;
       const cntAbn = scopedReal.filter(l => l.status !== 'ok').length;
-      const cntLoss = scopedReal.filter(l => l.tcpFail > 0 || l.icmpLoss > 0).length;
+      const cntLoss = scopedReal.filter(hasProbeLoss).length;
       const cntMute = scopedReal.filter(l => l.alertEnabled === false).length;
       const fDefs = [
         { id: 'all', label: '全部', cnt: cntAll },
@@ -2071,7 +2082,7 @@
         const slaTxt = (l.sla !== null && l.sla !== undefined) ? `${l.sla.toFixed(2)}%` : '--';
         const slaCol = (l.sla !== null && l.sla < 95) ? 'var(--err)' : (l.sla !== null && l.sla < 99.5) ? 'var(--warn)' : 'var(--ok)';
         const tcpCol = l.tcpFail >= 10 ? 'var(--err)' : l.tcpFail > 0 ? 'var(--warn)' : 'var(--fg)';
-        const icmpCol = l.icmpLoss >= 15 ? 'var(--err)' : l.icmpLoss > 0 ? 'var(--warn)' : 'var(--fg)';
+        const icmp = icmpMetric(l);
         return `<tr data-row-link="${esc(l.id)}" class="${sel ? 'selected' : ''}">
           <td>
             <div style="display:flex;align-items:center;gap:6px">
@@ -2095,7 +2106,7 @@
           <td class="mono" style="color:var(--muted)">${jitterTxt}</td>
           <td class="mono" style="font-weight:600;color:${slaCol}">${slaTxt}</td>
           <td class="mono" style="font-weight:600;color:${tcpCol}">${l.tcpFail.toFixed(2)}%</td>
-          <td class="mono" style="font-weight:600;color:${icmpCol}">${l.icmpLoss.toFixed(2)}%</td>
+          <td class="mono" style="font-weight:600;color:${icmp.color}">${icmp.text}</td>
         </tr>`;
       };
 
@@ -2169,7 +2180,7 @@
         const sel = state.focusLinks.has(l.id);
         const rtt = l.status === 'unknown' ? '--' : (l.current === null ? '超时' : `${l.current} ms`);
         const tcpCol = l.tcpFail >= 10 ? 'var(--err)' : l.tcpFail > 0 ? 'var(--warn)' : 'var(--fg)';
-        const icmpCol = l.icmpLoss >= 15 ? 'var(--err)' : l.icmpLoss > 0 ? 'var(--warn)' : 'var(--fg)';
+        const icmp = icmpMetric(l);
         return `
           <div data-card-link="${esc(l.id)}" class="probe-card ${sel ? 'selected' : ''}">
             <div class="card-top">
@@ -2182,7 +2193,7 @@
             <div class="card-metrics">
               <div><div class="lbl">${esc(l.method)}</div><div class="val mono" style="color:${col}">${rtt}</div></div>
               <div><div class="lbl">TCP 失败率</div><div class="val mono" style="color:${tcpCol}">${l.tcpFail.toFixed(2)}%</div></div>
-              <div><div class="lbl">ICMP 丢包</div><div class="val mono" style="color:${icmpCol}">${l.icmpLoss.toFixed(2)}%</div></div>
+              <div><div class="lbl">ICMP 丢包</div><div class="val mono" style="color:${icmp.color}">${icmp.text}</div></div>
             </div>
           </div>
         `;
@@ -2707,6 +2718,7 @@
       }
 
       const fmtVal = v => v === null || v === undefined ? '--' : `${v} ms`;
+      const icmp = icmpMetric(l);
       const editTarget = l.isMirror && l.mirror_of ? (state.data.links.find(x => x.id === l.mirror_of) || l) : l;
       const drawer = document.getElementById('detailDrawer');
       drawer.innerHTML = `
@@ -2731,7 +2743,7 @@
           <div class="kpi-box"><div class="k-lbl">${esc(l.method)} 耗时 (近 90s)</div><div class="k-val mono" style="color:${col}">${l.status==='unknown'?'--':(l.current===null?'超时':l.current+' ms')}</div><div class="k-sub">近 5 分钟失败率 ${l.recentFail.toFixed(2)}%</div></div>
           <div class="kpi-box"><div class="k-lbl">最近探测结果</div><div class="k-val" style="color:${col}">${l.status==='unknown'?'等待':(l.current===null?'失败':'成功')}</div><div class="k-sub">${l.lastTs ? '更新 ' + new Date(l.lastTs*1000).toLocaleTimeString('zh-CN',{hour12:false}) : '尚无记录'}</div></div>
           <div class="kpi-box"><div class="k-lbl">TCP 失败率 (${rLabels[state.range]})</div><div class="k-val mono">${l.tcpFail.toFixed(2)}%</div><div class="k-sub">失败 ${l.failedProbes} / ${l.totalProbes} 次</div></div>
-          <div class="kpi-box"><div class="k-lbl">ICMP 丢包率 (${rLabels[state.range]})</div><div class="k-val mono">${l.icmpLoss.toFixed(2)}%</div><div class="k-sub">未回 ${l.icmpLost} / ${l.icmpSent} 包</div></div>
+          <div class="kpi-box"><div class="k-lbl">ICMP 丢包率 (${rLabels[state.range]})</div><div class="k-val mono" style="color:${icmp.color}">${icmp.text}</div>${icmp.value === null ? '' : `<div class="k-sub">未回 ${l.icmpLost} / ${l.icmpSent} 包</div>`}</div>
         </div>
         <div class="chart-box">
           <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:8px"><strong>${esc(l.method)} 延迟走势 · ${rLabels[state.range]}</strong><span style="color:var(--muted)">30~60s 采样</span></div>
@@ -3235,7 +3247,7 @@
             <td role="cell"><div class="admin-row-name">${s?flagHtml(s.flag):''}<span>${esc(s?.name||l.src)}</span><span class="link-arrow">→</span>${d?flagHtml(d.flag):''}<span>${esc(d?.name||l.dst)}</span></div></td>
             <td role="cell" data-label="分组">${esc(chainName(l.chain))}</td>
             <td role="cell" data-label="被探测地址" class="mono">${targetDisp}</td>
-            <td role="cell" data-label="方式">${esc(l.method)} ${l.probeIpv6?'· v6':''} ${l.probeIcmp===false?'· 无ICMP':''}</td>
+            <td role="cell" data-label="方式">${esc(l.method)} ${l.probeIpv6?'· v6':''} ${l.probeMode !== 'icmp' && l.probeIcmp === false ? '· ICMP 已关闭' : ''}</td>
             <td role="cell" data-label="阈值 (警/异)" class="mono admin-link-threshold">${l.warnMs} / ${l.errMs} ms</td>
             <td role="cell" data-label="状态"><span style="color:${col}">${status}</span> ${!l.probePaused && l.alertEnabled === false ? '<span class="mute-tag">静音</span>' : ''}</td>
             <td role="cell">

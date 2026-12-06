@@ -788,6 +788,14 @@ def node_label(nodes: dict[str, dict], nid: str) -> str:
     return n["name"] if n else nid
 
 
+def _recent_icmp_summary(link: dict, precision: int) -> str:
+    if not link["icmpEnabled"]:
+        return "ICMP 已关闭"
+    if not link["recentIcmpSent"]:
+        return "ICMP 暂无样本"
+    return f"ICMP 丢包 {link['recentIcmpLoss']:.{precision}f}%"
+
+
 def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: bool = True) -> dict:
     cache_key = (range_key, is_admin)
     with CACHE_LOCK:
@@ -853,12 +861,13 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         recent_failed = sum(1 for p in recent_pts if p[2] == 0)
         recent_fail_pct = round((recent_failed / recent_total) * 100.0, 2) if recent_total else 0.0
 
-        icmp_sent = sum(p[4] for p in pts)
-        icmp_lost = sum(p[5] for p in pts)
+        icmp_enabled = meta.get("probeMode") == "icmp" or meta.get("probeIcmp", True)
+        icmp_sent = sum(p[4] for p in pts) if icmp_enabled else 0
+        icmp_lost = sum(p[5] for p in pts) if icmp_sent else 0
         icmp_loss_pct = round((icmp_lost / icmp_sent) * 100.0, 2) if icmp_sent else 0.0
 
-        recent_icmp_sent = sum(p[4] for p in recent_pts)
-        recent_icmp_lost = sum(p[5] for p in recent_pts)
+        recent_icmp_sent = sum(p[4] for p in recent_pts) if icmp_sent else 0
+        recent_icmp_lost = sum(p[5] for p in recent_pts) if recent_icmp_sent else 0
         recent_icmp_loss_pct = round((recent_icmp_lost / recent_icmp_sent) * 100.0, 2) if recent_icmp_sent else 0.0
 
         ok_rtts = [float(p[3]) for p in pts if p[2] == 1 and p[3] is not None]
@@ -926,8 +935,10 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
             "recentFail": recent_fail_pct,
             "failedProbes": failed_probes,
             "totalProbes": total_probes,
+            "icmpEnabled": icmp_enabled,
             "icmpLoss": icmp_loss_pct,
             "recentIcmpLoss": recent_icmp_loss_pct,
+            "recentIcmpSent": recent_icmp_sent,
             "icmpLost": icmp_lost,
             "icmpSent": icmp_sent,
             "lastTs": last["ts"] if last else 0,
@@ -974,7 +985,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
                 "level": l["status"],
                 "type": "link",
                 "target": l["id"],
-                "message": f"链路 {src_name} → {dst_name} {('异常' if l['status']=='error' else '告警')}：当前 {rtt_s}，近 5 分钟失败率 {l['recentFail']:.1f}%，近 5 分钟 ICMP 丢包 {l['recentIcmpLoss']:.1f}%",
+                "message": f"链路 {src_name} → {dst_name} {('异常' if l['status']=='error' else '告警')}：当前 {rtt_s}，近 5 分钟失败率 {l['recentFail']:.1f}%，{_recent_icmp_summary(l, 1)}",
             })
 
     uicfg = cfg.get("ui", {})
@@ -1373,19 +1384,20 @@ def _evaluate_alerts() -> None:
             port_disp = "ICMP" if l.get("port") == "ICMP" else f":{l['port']}"
             probe_disp = f"{l['method']} ({port_disp})"
             is_err = l["status"] == "error"
+            loss_summary = f"TCP 失败 {l['recentFail']:.2f}% · {_recent_icmp_summary(l, 2)}"
             fields = [
                 ("🔗", "异常链路" if is_err else "告警链路", f"{src_name} → {dst_name}", False),
                 ("📂", "所属分组", ch_label, False),
                 ("📡", "探测方式", probe_disp, True),
                 ("⏱️", "当前延迟", f"{rtt_s}（告警 ≥{l['warnMs']}ms · 异常 ≥{l['errMs']}ms）", False),
-                ("📉", "近 5 分钟", f"TCP 失败 {l['recentFail']:.2f}% · ICMP 丢包 {l['recentIcmpLoss']:.2f}%", True),
+                ("📉", "近 5 分钟", loss_summary, True),
                 ("🕒", "触发时间", ts_str, True),
             ]
             rec_fields = [
                 ("🔗", "恢复链路", f"{src_name} → {dst_name}", False),
                 ("📂", "所属分组", ch_label, False),
                 ("⏱️", "当前延迟", rtt_s, True),
-                ("📉", "近 5 分钟", f"TCP 失败 {l['recentFail']:.2f}% · ICMP 丢包 {l['recentIcmpLoss']:.2f}%", True),
+                ("📉", "近 5 分钟", loss_summary, True),
                 ("🕒", "恢复时间", ts_str, True),
             ]
             candidates[key] = {
