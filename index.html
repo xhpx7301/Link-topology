@@ -562,7 +562,24 @@
       .tbl.admin-data-table th, .tbl.admin-data-table .admin-link-threshold { white-space: nowrap; }
       .admin-link-actions { flex-wrap: nowrap; }
     }
+    .tbl.chain-order-table :is(th, td) { white-space: normal; overflow-wrap: anywhere; }
+    .chain-order-cell { display: flex; align-items: center; gap: 8px; }
+    .chain-order-grip {
+      width: 32px; height: 32px; padding: 0; justify-content: center; flex: none;
+      cursor: grab; touch-action: none; user-select: none;
+    }
+    .chain-order-grip::before {
+      content: ""; width: 10px; height: 15px; color: var(--muted);
+      background-image: radial-gradient(currentColor 1px, transparent 1.5px); background-size: 5px 5px;
+    }
+    .chain-order-grip:disabled { cursor: default; opacity: 0.45; }
+    .chain-order-actions .btn:disabled { cursor: default; opacity: 0.55; }
+    .chain-order-dragging { opacity: 0.55; }
+    .chain-order-dragging .chain-order-grip { cursor: grabbing; }
+    .chain-order-before > td { box-shadow: inset 0 2px var(--primary); }
+    .chain-order-after > td { box-shadow: inset 0 -2px var(--primary); }
     @media (max-width: 760px) {
+      .tbl.chain-order-table :is(th, td) { padding: 8px; }
       .admin-backdrop { padding: 8px; }
       .admin-modal { max-height: 100%; }
       .admin-head, .admin-tabs, .admin-filters, .admin-body { padding-inline: 12px; }
@@ -904,6 +921,9 @@
       drawerOpen: false,
       adminOpen: false,
       adminTab: 'nodes',
+      chainOrderDraft: null,
+      chainOrderDrag: null,
+      chainOrderSaving: false,
       adminFilters: { nodes: { query: '', group: 'all' }, links: { query: '', group: 'all' } },
       activeCmd: null,
       eventsCache: null,
@@ -1318,7 +1338,7 @@
         document.getElementById('connDot').style.background = 'var(--ok)';
         document.getElementById('connText').textContent = '数据源已连接';
         renderAll();
-        if (state.adminOpen && !state.editingForm && !actionDialog.open && ['nodes', 'links', 'chains'].includes(state.adminTab)) renderAdminBody(false);
+        if (state.adminOpen && !state.editingForm && !actionDialog.open && !state.chainOrderDrag && ['nodes', 'links', 'chains'].includes(state.adminTab)) renderAdminBody(false);
         const nodeEditForm = document.getElementById('nodeEditForm');
         if (state.drawerOpen && state.editingForm && nodeEditForm) updateNodeIpDisplay(nodeEditForm);
         if (state.drawerOpen && !state.editingForm) {
@@ -3134,6 +3154,8 @@
     }
 
     function closeAdmin() {
+      state.chainOrderDrag?.cancel();
+      state.chainOrderDraft = null;
       state.adminOpen = false;
       state.activeCmd = null;
       closeAllCustomSelects();
@@ -3200,8 +3222,137 @@
       return `${Math.floor(diff/3600)} 小时前`;
     }
 
+    function getAdminChainOrder() {
+      const chains = getChains();
+      if (!state.chainOrderDraft) return chains;
+      const ranks = new Map(state.chainOrderDraft.map((id, index) => [id, index]));
+      return [...chains].sort((a, b) => (ranks.get(a.id) ?? ranks.size) - (ranks.get(b.id) ?? ranks.size));
+    }
+
+    function bindChainOrder(rows, scrollArea) {
+      const move = (row, index) => {
+        const all = [...rows.rows];
+        const from = all.indexOf(row);
+        if (index === from || index < 0 || index >= all.length) return;
+        const ids = all.map(item => item.dataset.chainRow);
+        ids.splice(index, 0, ids.splice(from, 1)[0]);
+        state.chainOrderDraft = ids;
+        row.querySelector('[data-order-chain]').focus({ preventScroll: true });
+        renderAdminBody(false);
+      };
+
+      const clearMarker = drag => {
+        drag.marker?.classList.remove('chain-order-before', 'chain-order-after');
+        drag.marker = null;
+      };
+      const updateTarget = drag => {
+        clearMarker(drag);
+        const hit = drag.others.findIndex(row => {
+          const rect = row.getBoundingClientRect();
+          return drag.y < rect.top + rect.height / 2;
+        });
+        drag.index = hit < 0 ? drag.others.length : hit;
+        if (drag.index === drag.from) return;
+        drag.marker = drag.others[hit < 0 ? drag.others.length - 1 : hit];
+        drag.marker.classList.add(hit < 0 ? 'chain-order-after' : 'chain-order-before');
+      };
+      const scrollDrag = drag => {
+        const bounds = scrollArea.getBoundingClientRect();
+        const edge = Math.min(44, bounds.height / 3);
+        const step = drag.y < bounds.top + edge ? -12 : drag.y > bounds.bottom - edge ? 12 : 0;
+        if (step && drag.x >= bounds.left && drag.x <= bounds.right) {
+          const before = scrollArea.scrollTop;
+          scrollArea.scrollTop += step;
+          if (scrollArea.scrollTop !== before) updateTarget(drag);
+        }
+        drag.frame = requestAnimationFrame(() => scrollDrag(drag));
+      };
+      const finish = commit => {
+        const drag = state.chainOrderDrag;
+        if (!drag) return;
+        state.chainOrderDrag = null;
+        cancelAnimationFrame(drag.frame);
+        clearMarker(drag);
+        drag.row.classList.remove('chain-order-dragging');
+        if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
+        if (commit && drag.moved) move(drag.row, drag.index);
+      };
+
+      rows.addEventListener('pointerdown', e => {
+        const handle = e.target.closest('[data-order-chain]');
+        if (!handle || handle.disabled || e.button !== 0 || state.chainOrderDrag) return;
+        const row = handle.closest('tr');
+        const all = [...rows.rows];
+        const from = all.indexOf(row);
+        handle.setPointerCapture(e.pointerId);
+        state.chainOrderDrag = {
+          handle, row, from, pointerId: e.pointerId, startY: e.clientY, index: from,
+          others: all.filter(item => item !== row), cancel: () => finish(false),
+        };
+      });
+      rows.addEventListener('pointermove', e => {
+        const drag = state.chainOrderDrag;
+        if (!drag || drag.pointerId !== e.pointerId) return;
+        if (!drag.moved && Math.abs(e.clientY - drag.startY) < 5) return;
+        drag.x = e.clientX;
+        drag.y = e.clientY;
+        updateTarget(drag);
+        if (!drag.moved) {
+          drag.moved = true;
+          drag.row.classList.add('chain-order-dragging');
+          scrollDrag(drag);
+        }
+      });
+      rows.addEventListener('pointerup', e => {
+        const drag = state.chainOrderDrag;
+        if (drag?.pointerId !== e.pointerId) return;
+        const bounds = scrollArea.getBoundingClientRect();
+        const inside = e.clientX >= bounds.left && e.clientX <= bounds.right
+          && e.clientY >= bounds.top && e.clientY <= bounds.bottom;
+        if (inside && drag.moved) {
+          drag.y = e.clientY;
+          updateTarget(drag);
+        }
+        finish(inside);
+      });
+      for (const event of ['pointercancel', 'lostpointercapture']) {
+        rows.addEventListener(event, e => { if (state.chainOrderDrag?.pointerId === e.pointerId) finish(false); });
+      }
+      rows.addEventListener('keydown', e => {
+        const handle = e.target.closest('[data-order-chain]');
+        if (!handle || handle.disabled || state.chainOrderDrag || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+        e.preventDefault();
+        const row = handle.closest('tr');
+        move(row, row.sectionRowIndex + (e.key === 'ArrowUp' ? -1 : 1));
+      });
+    }
+
+    async function saveChainOrder() {
+      if (!state.chainOrderDraft || state.chainOrderSaving || state.chainOrderDrag) return;
+      const ids = getAdminChainOrder().map(chain => chain.id);
+      state.chainOrderSaving = true;
+      renderAdminBody(false);
+      try {
+        const result = await apiPost('/api/topology/chain/reorder', { ids });
+        state.chainOrderDraft = null;
+        state.topologyRequests = {};
+        for (const payload of new Set([state.data, ...Object.values(state.rangeCache)])) {
+          if (payload) payload.chains = result.chains;
+        }
+        renderAll();
+        showToast('分组顺序已保存');
+      } catch (err) {
+        showToast(err.message, 'err');
+      } finally {
+        await fetchData();
+        state.chainOrderSaving = false;
+        if (state.adminOpen && state.adminTab === 'chains') renderAdminBody(false);
+      }
+    }
+
     function renderAdminBody(animate = true) {
       if (!state.data) return;
+      state.chainOrderDrag?.cancel();
       const body = document.getElementById('adminBody');
       const filters = state.adminFilters[state.adminTab];
       syncAdminFilters(filters);
@@ -3373,14 +3524,23 @@
       }
 
       if (state.adminTab === 'chains') {
-        const rows = getChains().map(c => {
+        const order = getAdminChainOrder();
+        const saved = getChains();
+        const changed = order.some((c, index) => c.id !== saved[index].id);
+        const orderFocus = document.activeElement?.dataset?.orderChain;
+        const rows = order.map((c, index) => {
           const cnt = configuredLinks.filter(l => l.chain === c.id).length;
-          return `<tr>
-            <td class="mono">${esc(c.id)}</td>
+          return `<tr data-chain-row="${esc(c.id)}">
+            <td><div class="chain-order-cell">
+              <button type="button" class="btn chain-order-grip" data-order-chain="${esc(c.id)}"
+                title="拖动排序，也可使用上下方向键" aria-label="调整${esc(c.name)}的顺序，当前第 ${index + 1} 位"
+                ${state.chainOrderSaving || order.length < 2 ? 'disabled' : ''}></button>
+              <span class="mono">${esc(c.id)}</span>
+            </div></td>
             <td><strong>${esc(c.name)}</strong></td>
             <td>${cnt} 条链路</td>
             <td>
-              <div style="display:flex;gap:6px">
+              <div class="admin-row-actions">
                 <button class="btn sm" data-ren-chain="${esc(c.id)}" data-cname="${esc(c.name)}">重命名</button>
                 <button class="btn sm danger" data-del-chain="${esc(c.id)}">删除</button>
               </div>
@@ -3389,20 +3549,32 @@
         }).join('');
         body.innerHTML = `
           <div class="admin-bar">
-            <div style="font-size:12px;color:var(--muted)">自定义顶部链路分组标签页，删除分组时原链路会自动归入第一个分组。</div>
+            <div style="font-size:12px;color:var(--muted)">拖动分组左侧手柄调整首页标签顺序。删除分组时，链路会归入剩余分组中的第一个。</div>
+            <div class="admin-row-actions chain-order-actions">
+              <button id="cancelChainOrderBtn" class="btn" ${changed && !state.chainOrderSaving ? '' : 'disabled'}>取消排序</button>
+              <button id="saveChainOrderBtn" class="btn solid" ${changed && !state.chainOrderSaving ? '' : 'disabled'}>${state.chainOrderSaving ? '保存中…' : '保存顺序'}</button>
+            </div>
           </div>
           <form id="addChainForm" style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end">
             <div class="field" style="flex:1;min-width:160px"><label>新分组 ID（英文）</label><input name="id" class="input mono" placeholder="如：us" required pattern="[a-z0-9][a-z0-9_-]{1,31}" /></div>
             <div class="field" style="flex:1;min-width:180px"><label>显示名称</label><input name="name" class="input" placeholder="如：美西线路" maxlength="24" required /></div>
             <button type="submit" class="btn solid" style="height:37px">+ 新增分组</button>
           </form>
-          <div class="tbl-wrap">
-            <table class="tbl">
+          <div class="tbl-wrap admin-data-wrap">
+            <table class="tbl chain-order-table">
               <thead><tr><th>分组 ID</th><th>显示名称</th><th>包含链路</th><th>操作</th></tr></thead>
-              <tbody>${rows}</tbody>
+              <tbody id="chainOrderRows">${rows}</tbody>
             </table>
           </div>
         `;
+        const orderRows = document.getElementById('chainOrderRows');
+        bindChainOrder(orderRows, body);
+        if (orderFocus) orderRows.querySelector(`[data-order-chain="${CSS.escape(orderFocus)}"]`)?.focus({ preventScroll: true });
+        document.getElementById('saveChainOrderBtn').onclick = saveChainOrder;
+        document.getElementById('cancelChainOrderBtn').onclick = () => {
+          state.chainOrderDraft = null;
+          renderAdminBody(false);
+        };
         document.getElementById('addChainForm').onsubmit = async e => {
           e.preventDefault();
           const fd = new FormData(e.target);
@@ -4210,6 +4382,11 @@
     window.addEventListener('keydown', e => {
       if (e.key === 'Escape' || e.key === 'Esc' || e.keyCode === 27) {
         if (actionDialog.open) return;
+        if (state.chainOrderDrag) {
+          e.preventDefault();
+          state.chainOrderDrag.cancel();
+          return;
+        }
         const hadOpenSel = document.querySelectorAll('.cselect.open').length > 0;
         if (hadOpenSel || state.themePopOpen) {
           e.preventDefault();
