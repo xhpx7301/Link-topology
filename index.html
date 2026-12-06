@@ -592,14 +592,16 @@
     .panel-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
     .panel-card h4 { margin: 0; font-size: 14px; }
 
-    .node-delete-dialog {
-      width: min(420px, calc(100% - 32px)); padding: 20px; border-radius: 16px;
+    .action-dialog {
+      width: min(440px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow-y: auto;
+      padding: 20px; border-radius: 16px;
       border: 1px solid var(--border); background: var(--card); color: var(--fg); box-shadow: var(--shadow);
     }
-    .node-delete-dialog::backdrop { background: rgba(2,6,23,0.58); }
-    .node-delete-dialog h2 { margin: 0; font-size: 16px; }
-    .node-delete-dialog p { margin: 0; overflow-wrap: anywhere; font-size: 13px; line-height: 1.55; }
-    .node-delete-dialog button:disabled { opacity: 0.6; cursor: default; }
+    .action-dialog::backdrop { background: rgba(2,6,23,0.58); }
+    .action-dialog h2 { margin: 0; font-size: 16px; }
+    .action-dialog p { margin: 0; overflow-wrap: anywhere; font-size: 13px; line-height: 1.55; color: var(--muted); }
+    .action-dialog .action-error { color: var(--err); }
+    .action-dialog button:disabled { opacity: 0.6; cursor: default; }
 
     /* Toast */
     .toast {
@@ -820,24 +822,27 @@
   <!-- Detail / Edit Drawer -->
   <div id="drawerBackdrop" class="backdrop hidden"></div>
   <aside id="detailDrawer" class="drawer hidden"></aside>
-  <dialog id="nodeDeleteDialog" class="node-delete-dialog" role="alertdialog" aria-labelledby="nodeDeleteTitle" aria-describedby="nodeDeleteName nodeDeleteDetails">
-    <form method="dialog" class="form-grid">
-      <h2 id="nodeDeleteTitle">删除节点</h2>
-      <p id="nodeDeleteName"></p>
-      <p id="nodeDeleteDetails" style="color:var(--muted)">关联链路将一并移除，历史监控数据会保留。</p>
-      <p id="nodeDeleteError" role="alert" class="hidden" style="color:var(--err)"></p>
+  <dialog id="actionDialog" class="action-dialog" aria-labelledby="actionDialogTitle">
+    <form class="form-grid" novalidate>
+      <h2 id="actionDialogTitle"></h2>
+      <p id="actionDialogMessage" class="hidden"></p>
+      <div id="actionDialogField" class="field hidden">
+        <label for="actionDialogInput" id="actionDialogLabel"></label>
+        <input id="actionDialogInput" type="text" class="input" autocomplete="off" />
+      </div>
+      <p id="actionDialogError" role="alert" class="action-error hidden"></p>
       <div class="form-footer">
         <div class="right">
-          <button type="submit" class="btn" autofocus>取消</button>
-          <button type="submit" id="confirmNodeDeleteBtn" class="btn danger">删除节点</button>
+          <button type="button" id="actionDialogCancel" class="btn">取消</button>
+          <button type="submit" id="actionDialogSubmit" class="btn solid">确认</button>
         </div>
       </div>
     </form>
   </dialog>
-  <div id="toast" class="toast"></div>
+  <div id="toast" class="toast" role="status"></div>
 
   <script>
-    const nodeDeleteDialog = document.getElementById('nodeDeleteDialog');
+    const actionDialog = document.getElementById('actionDialog');
     const topoSvg = document.getElementById('topoSvg');
     const TEST_POINT_COLUMN = -1;
     const ALIGNMENT_SNAP_PX = 8;
@@ -1102,6 +1107,84 @@
       state.toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
     }
 
+    function openActionDialog({ title, message = '', label, danger = false, field, run, after, opener = document.activeElement }) {
+      if (actionDialog.open) return;
+      const form = actionDialog.querySelector('form');
+      const description = document.getElementById('actionDialogMessage');
+      const input = document.getElementById('actionDialogInput');
+      const error = document.getElementById('actionDialogError');
+      const cancel = document.getElementById('actionDialogCancel');
+      const submit = document.getElementById('actionDialogSubmit');
+      const initialFocus = field ? input : cancel;
+      let pending = false;
+
+      document.getElementById('actionDialogTitle').textContent = title;
+      description.textContent = message;
+      description.classList.toggle('hidden', !message);
+      if (message) actionDialog.setAttribute('aria-describedby', description.id);
+      else actionDialog.removeAttribute('aria-describedby');
+      actionDialog.setAttribute('role', danger ? 'alertdialog' : 'dialog');
+      document.getElementById('actionDialogField').classList.toggle('hidden', !field);
+      document.getElementById('actionDialogLabel').textContent = field?.label || '';
+      input.value = field?.value ?? '';
+      input.inputMode = field?.inputMode || 'text';
+      if (field?.maxLength) input.maxLength = field.maxLength;
+      else input.removeAttribute('maxlength');
+      submit.className = `btn ${danger ? 'danger' : 'solid'}`;
+
+      const setPending = active => {
+        pending = active;
+        cancel.disabled = submit.disabled = input.readOnly = active;
+        submit.textContent = active ? '处理中…' : label;
+        form.setAttribute('aria-busy', String(active));
+      };
+      const restoreFocus = () => {
+        if (actionDialog.open || !state.isAdmin) return;
+        const trigger = opener?.isConnected ? opener : document.getElementById(opener?.id || '');
+        const fallback = state.drawerOpen ? document.getElementById('closeDrawerBtn')
+          : state.adminOpen ? document.querySelector('#adminTabs .active') : document.getElementById('refreshBtn');
+        (trigger?.getClientRects().length ? trigger : fallback)?.focus({ preventScroll: true });
+      };
+      const dismiss = () => {
+        if (pending) return;
+        actionDialog.close();
+        restoreFocus();
+      };
+      const onSubmit = async event => {
+        event.preventDefault();
+        if (pending) return;
+        error.classList.add('hidden');
+        setPending(true);
+        let value, result;
+        try {
+          value = field?.parse ? field.parse(input.value.trim()) : input.value.trim();
+          result = await run(value);
+        } catch (err) {
+          if (!actionDialog.open || form.onsubmit !== onSubmit) return;
+          setPending(false);
+          error.textContent = err.message;
+          error.classList.remove('hidden');
+          initialFocus.focus();
+          return;
+        }
+        if (!actionDialog.open || form.onsubmit !== onSubmit) return;
+        actionDialog.close();
+        try { await after?.(result, value); }
+        catch (err) { showToast(err.message, 'err'); }
+        restoreFocus();
+      };
+
+      setPending(false);
+      error.textContent = '';
+      error.classList.add('hidden');
+      form.onsubmit = onSubmit;
+      cancel.onclick = dismiss;
+      actionDialog.oncancel = event => { event.preventDefault(); dismiss(); };
+      actionDialog.showModal();
+      initialFocus.focus();
+      if (field) input.select();
+    }
+
     async function copyText(text, okMsg = '已复制到剪贴板') {
       try { await navigator.clipboard.writeText(text); showToast(okMsg); }
       catch { showToast('复制失败，请手动选中复制', 'err'); }
@@ -1142,7 +1225,7 @@
 
     function showLoginView(pushUrl = false) {
       if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
-      if (nodeDeleteDialog.open) nodeDeleteDialog.close();
+      if (actionDialog.open) actionDialog.close();
       closeDrawer();
       closeAdmin();
       if (state.themePopOpen) { state.themePopOpen = false; renderThemePopover(); }
@@ -1200,6 +1283,7 @@
       document.getElementById('adminLoginBtn').classList.toggle('hidden', !ro);
       document.getElementById('targetToggleBtn').classList.toggle('hidden', ro);
       if (ro) {
+        if (actionDialog.open) actionDialog.close();
         if (state.editMode) state.editMode = false;
         state.drag = null;
         state.showPorts = false;
@@ -1234,7 +1318,7 @@
         document.getElementById('connDot').style.background = 'var(--ok)';
         document.getElementById('connText').textContent = '数据源已连接';
         renderAll();
-        if (state.adminOpen && !state.editingForm && !nodeDeleteDialog.open && ['nodes', 'links', 'chains'].includes(state.adminTab)) renderAdminBody(false);
+        if (state.adminOpen && !state.editingForm && !actionDialog.open && ['nodes', 'links', 'chains'].includes(state.adminTab)) renderAdminBody(false);
         const nodeEditForm = document.getElementById('nodeEditForm');
         if (state.drawerOpen && state.editingForm && nodeEditForm) updateNodeIpDisplay(nodeEditForm);
         if (state.drawerOpen && !state.editingForm) {
@@ -2336,25 +2420,13 @@
         : (ip ? '来自探针同步时的公网出口。' : '一键部署后，探针首次同步时自动填入。');
     }
 
-    function openNodeDeleteDialog(nodeId) {
-      if (nodeDeleteDialog.open) return;
-      const form = nodeDeleteDialog.querySelector('form');
-      const confirmBtn = document.getElementById('confirmNodeDeleteBtn');
-      const cancelBtn = form.querySelector('[autofocus]');
-      const error = document.getElementById('nodeDeleteError');
+    function openNodeDeleteDialog(nodeId, opener) {
       const name = state.data.nodes[nodeId]?.name || nodeId;
-      document.getElementById('nodeDeleteName').textContent = `确定删除「${name}」吗？`;
-      error.classList.add('hidden');
-      error.textContent = '';
-      cancelBtn.disabled = confirmBtn.disabled = false;
-      form.onsubmit = async event => {
-        if (event.submitter === cancelBtn) return;
-        event.preventDefault();
-        if (confirmBtn.disabled) return;
-        cancelBtn.disabled = confirmBtn.disabled = true;
-        error.classList.add('hidden');
-        try {
-          await apiPost('/api/topology/node/delete', { id: nodeId });
+      openActionDialog({
+        title: '删除节点', label: '删除节点', danger: true, opener,
+        message: `确定删除「${name}」吗？关联链路将一并移除。`,
+        run: () => apiPost('/api/topology/node/delete', { id: nodeId }),
+        after: async () => {
           const selectedLink = state.data?.links.find(link => link.id === state.selectedLink);
           const selectedNodeRemoved = state.selectedNode === nodeId;
           const selectedLinkRemoved = selectedLink && (selectedLink.src === nodeId || selectedLink.dst === nodeId);
@@ -2362,19 +2434,10 @@
           if (selectedNodeRemoved) state.selectedNode = null;
           if (selectedLinkRemoved) state.selectedLink = null;
           if (state.drawerOpen && (editedNode === nodeId || selectedNodeRemoved || selectedLinkRemoved)) closeDrawer();
-          nodeDeleteDialog.close();
           showToast('节点已删除');
           await fetchData();
-          document.getElementById(state.adminOpen ? 'adminAddNodeBtn' : 'refreshBtn')?.focus();
-        } catch (err) {
-          error.classList.remove('hidden');
-          error.textContent = err.message;
-          cancelBtn.disabled = confirmBtn.disabled = false;
-          cancelBtn.focus();
-        }
-      };
-      nodeDeleteDialog.oncancel = event => { if (confirmBtn.disabled) event.preventDefault(); };
-      nodeDeleteDialog.showModal();
+        },
+      });
     }
 
     function renderNodeTargetFields(node) {
@@ -2569,7 +2632,7 @@
           drawer.querySelectorAll('#flagPicker .flag-opt').forEach(x => x.classList.toggle('active', x === btn));
         };
       });
-      document.getElementById('delNodeBtn').onclick = () => openNodeDeleteDialog(nodeId);
+      document.getElementById('delNodeBtn').onclick = e => openNodeDeleteDialog(nodeId, e.currentTarget);
       document.getElementById('nodeEditForm').onsubmit = async e => {
         e.preventDefault();
         const fd = new FormData(e.target);
@@ -2809,6 +2872,25 @@
       sync();
     }
 
+    function openLinkDeleteDialog(link, opener, fromDrawer = false) {
+      const nodes = state.data.nodes;
+      const name = `${nodes[link.src]?.name || link.src} → ${nodes[link.dst]?.name || link.dst}`;
+      openActionDialog({
+        title: '删除链路', label: '删除链路', danger: true, opener,
+        message: `删除「${name}」后，云同步探针会在下次同步时移除这条探测任务。`,
+        run: () => apiPost('/api/topology/link/delete', { id: link.id }),
+        after: async () => {
+          const selected = state.data?.links.find(item => item.id === state.selectedLink);
+          if (fromDrawer || selected?.id === link.id || selected?.mirror_of === link.id) {
+            state.selectedLink = null;
+            if (state.drawerOpen) closeDrawer();
+          }
+          showToast('链路已删除');
+          await fetchData();
+        },
+      });
+    }
+
     function openLinkEditDrawer(l) {
       const nodes = state.data.nodes, s = nodes[l.src], d = nodes[l.dst];
       if (!s || !d) return;
@@ -2882,13 +2964,7 @@
       `;
       document.getElementById('closeDrawerBtn').onclick = closeDrawer;
       document.getElementById('cancelLinkEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openLinkDrawer(l);
-      document.getElementById('delLinkBtn').onclick = async () => {
-        if (!confirm(`确定删除链路「${s.name} → ${d.name}」吗？\n删除后探针将在 30 秒内自动停止探测该目标。`)) return;
-        try {
-          await apiPost('/api/topology/link/delete', { id: l.id });
-          state.selectedLink = null; closeDrawer(); showToast('链路已删除'); await fetchData();
-        } catch (err) { showToast(err.message, 'err'); }
-      };
+      document.getElementById('delLinkBtn').onclick = e => openLinkDeleteDialog(l, e.currentTarget, true);
       const form = document.getElementById('linkEditForm');
       setupLinkProbeHints(form, nodes, l.src, l.dst);
       form.onsubmit = async e => {
@@ -3091,24 +3167,28 @@
       group.parentElement.querySelector('.cselect-btn')?.setAttribute('aria-label', `按分组筛选，当前为${group.selectedOptions[0].textContent}`);
     }
 
-    async function requestInstallCmd(nodeId, kind = 'probe', echoPort = 18707) {
+    function showInstallCommand(res, nodeId, kind, echoPort) {
+      const nodeName = state.data.nodes[nodeId]?.name || nodeId;
+      const titles = {
+        probe: `一键部署云同步探针 → ${nodeName} (${nodeId})`,
+        uninstall: `一键卸载探针 → ${nodeName} (${nodeId})`,
+        echo: `一键部署 1B Echo 穿透测速服务端（:${echoPort}）`,
+      };
+      const notes = {
+        probe: '自动兼容 Debian/Ubuntu (systemd timer 30s) 与 Alpine/LXC (crond 60s，无 Python 自动切纯 sh 版)，空闲 0 MB 常驻。签名链接 10 分钟内有效，不含永久明文 Token。',
+        uninstall: '在对应 VPS 执行，移除探针脚本、配置与定时任务。签名链接 10 分钟内有效。',
+        echo: '在中转落地机执行即可在指定端口启动双栈 1B Echo 应答服务。链接 10 分钟内有效。',
+      };
+      const commands = { [kind]: res.command };
+      if (kind === 'probe' && res.uninstall_command) commands.uninstall = res.uninstall_command;
+      state.activeCmd = { kind, commands, titles, notes };
+      renderAdminBody();
+    }
+
+    async function requestInstallCmd(nodeId, kind = 'probe') {
       try {
-        const res = await apiPost('/api/admin/install-cmd', { node: nodeId, kind, echo_port: echoPort });
-        const nodeName = (state.data.nodes[nodeId] && state.data.nodes[nodeId].name) || nodeId;
-        const titleMap = {
-          probe: `一键部署云同步探针 → ${nodeName} (${nodeId})`,
-          uninstall: `一键卸载探针 → ${nodeName} (${nodeId})`,
-          echo: `一键部署 1B Echo 穿透测速服务端（:${echoPort}）`,
-        };
-        const noteMap = {
-          probe: '自动兼容 Debian/Ubuntu (systemd timer 30s) 与 Alpine/LXC (crond 60s，无 Python 自动切纯 sh 版)，空闲 0 MB 常驻。签名链接 10 分钟内有效，不含永久明文 Token。',
-          uninstall: '在对应 VPS 执行，移除探针脚本、配置与定时任务。签名链接 10 分钟内有效。',
-          echo: '在中转落地机执行即可在指定端口启动双栈 1B Echo 应答服务。链接 10 分钟内有效。',
-        };
-        const commands = { [kind]: res.command };
-        if (kind === 'probe' && res.uninstall_command) commands.uninstall = res.uninstall_command;
-        state.activeCmd = { kind, commands, titles: titleMap, notes: noteMap };
-        renderAdminBody();
+        const res = await apiPost('/api/admin/install-cmd', { node: nodeId, kind });
+        showInstallCommand(res, nodeId, kind);
       } catch (e) { showToast(e.message, 'err'); }
     }
 
@@ -3220,15 +3300,25 @@
           document.getElementById('closeActiveCmdBtn').onclick = () => { state.activeCmd = null; renderAdminBody(); };
         }
         document.getElementById('adminAddNodeBtn').onclick = openAddNodeDrawer;
-        document.getElementById('adminEchoCmdBtn').onclick = () => {
-          const portStr = prompt('请输入 Echo 服务端监听端口（默认 18707）：', '18707');
-          if (portStr === null) return;
-          requestInstallCmd('echo-server', 'echo', Number(portStr) || 18707);
-        };
+        document.getElementById('adminEchoCmdBtn').onclick = e => openActionDialog({
+          title: '生成 Echo 服务端命令', label: '生成命令', opener: e.currentTarget,
+          message: '留空时使用默认端口 18707。',
+          field: {
+            label: '监听端口', value: '18707', inputMode: 'numeric',
+            parse: value => {
+              if (!value) return 18707;
+              const port = Number(value);
+              if (!/^\d+$/.test(value) || port < 1 || port > 65535) throw new Error('请输入 1–65535 的整数端口');
+              return port;
+            },
+          },
+          run: port => apiPost('/api/admin/install-cmd', { node: 'echo-server', kind: 'echo', echo_port: port }),
+          after: (result, port) => showInstallCommand(result, 'echo-server', 'echo', port),
+        });
         body.querySelectorAll('[data-deploy]').forEach(b => b.onclick = () => requestInstallCmd(b.getAttribute('data-deploy'), 'probe'));
         body.querySelectorAll('[data-uninst]').forEach(b => b.onclick = () => requestInstallCmd(b.getAttribute('data-uninst'), 'uninstall'));
         body.querySelectorAll('[data-edit-node]').forEach(b => b.onclick = () => openNodeEditDrawer(b.getAttribute('data-edit-node')));
-        body.querySelectorAll('[data-del-node]').forEach(b => b.onclick = () => openNodeDeleteDialog(b.dataset.delNode));
+        body.querySelectorAll('[data-del-node]').forEach(b => b.onclick = () => openNodeDeleteDialog(b.dataset.delNode, b));
         return;
       }
 
@@ -3275,11 +3365,9 @@
           const lk = filteredLinks.find(x => x.id === b.getAttribute('data-edit-link'));
           if (lk) openLinkEditDrawer(lk);
         });
-        body.querySelectorAll('[data-del-link]').forEach(b => b.onclick = async () => {
-          const lid = b.getAttribute('data-del-link');
-          if (!confirm(`确定删除链路 '${lid}' 吗？探针将在 30 秒内停止探测该目标。`)) return;
-          try { await apiPost('/api/topology/link/delete', { id: lid }); showToast('链路已删除'); await fetchData(); }
-          catch (e) { showToast(e.message, 'err'); }
+        body.querySelectorAll('[data-del-link]').forEach(b => b.onclick = () => {
+          const link = filteredLinks.find(item => item.id === b.dataset.delLink);
+          if (link) openLinkDeleteDialog(link, b);
         });
         return;
       }
@@ -3321,18 +3409,33 @@
           try { await apiPost('/api/topology/chain/add', { id: fd.get('id'), name: fd.get('name') }); showToast('分组已添加'); await fetchData(); }
           catch (err) { showToast(err.message, 'err'); }
         };
-        body.querySelectorAll('[data-ren-chain]').forEach(b => b.onclick = async () => {
-          const cid = b.getAttribute('data-ren-chain'), cur = b.getAttribute('data-cname');
-          const next = prompt('请输入新的分组显示名称：', cur);
-          if (!next || next.trim() === cur) return;
-          try { await apiPost('/api/topology/chain/update', { id: cid, name: next.trim() }); showToast('已重命名分组'); await fetchData(); }
-          catch (err) { showToast(err.message, 'err'); }
+        body.querySelectorAll('[data-ren-chain]').forEach(b => b.onclick = () => {
+          const { renChain: id, cname: current } = b.dataset;
+          openActionDialog({
+            title: '重命名分组', label: '保存名称', opener: b,
+            field: {
+              label: '分组显示名称', value: current, maxLength: 24,
+              parse: value => {
+                if (!value) throw new Error('请输入分组显示名称');
+                return value;
+              },
+            },
+            run: name => name === current ? null : apiPost('/api/topology/chain/update', { id, name }),
+            after: async result => {
+              if (!result) return;
+              showToast('已重命名分组');
+              await fetchData();
+            },
+          });
         });
-        body.querySelectorAll('[data-del-chain]').forEach(b => b.onclick = async () => {
-          const cid = b.getAttribute('data-del-chain');
-          if (!confirm(`确定删除分组 '${cid}' 吗？原分组内的链路将自动移入第一个分组。`)) return;
-          try { await apiPost('/api/topology/chain/delete', { id: cid }); showToast('分组已删除'); await fetchData(); }
-          catch (err) { showToast(err.message, 'err'); }
+        body.querySelectorAll('[data-del-chain]').forEach(b => b.onclick = () => {
+          const id = b.dataset.delChain;
+          openActionDialog({
+            title: '删除分组', label: '删除分组', danger: true, opener: b,
+            message: `删除「${chainName(id)}」后，该分组的链路会移入剩余分组中的第一个。`,
+            run: () => apiPost('/api/topology/chain/delete', { id }),
+            after: async () => { showToast('分组已删除'); await fetchData(); },
+          });
         });
         return;
       }
@@ -3456,17 +3559,19 @@
         document.getElementById('testTgBtn').onclick = e => runTest('telegram', e.currentTarget);
         document.getElementById('testWecomBtn').onclick = e => runTest('wecom', e.currentTarget);
         const clrTg = document.getElementById('clearTgTokenBtn');
-        if (clrTg) clrTg.onclick = async () => {
-          if (!confirm('确定清空当前 Telegram Bot Token 吗？')) return;
-          try { await apiPost('/api/admin/notifications', { clear_telegram_token: true }); showToast('已清空 Telegram Token'); await fetchData(); renderAdminBody(false); }
-          catch (err) { showToast(err.message, 'err'); }
-        };
+        if (clrTg) clrTg.onclick = () => openActionDialog({
+          title: '清空 Telegram Bot Token', label: '清空 Token', danger: true, opener: clrTg,
+          message: '清空后，需要重新配置 Token 才能发送 Telegram 通知。',
+          run: () => apiPost('/api/admin/notifications', { clear_telegram_token: true }),
+          after: async () => { showToast('已清空 Telegram Token'); await fetchData(); renderAdminBody(false); },
+        });
         const clrWc = document.getElementById('clearWcSecBtn');
-        if (clrWc) clrWc.onclick = async () => {
-          if (!confirm('确定清空当前企业微信 Secret 吗？')) return;
-          try { await apiPost('/api/admin/notifications', { clear_wecom_secret: true }); showToast('已清空企业微信 Secret'); await fetchData(); renderAdminBody(false); }
-          catch (err) { showToast(err.message, 'err'); }
-        };
+        if (clrWc) clrWc.onclick = () => openActionDialog({
+          title: '清空企业微信 Secret', label: '清空 Secret', danger: true, opener: clrWc,
+          message: '清空后，需要重新配置 Secret 才能发送企业微信通知。',
+          run: () => apiPost('/api/admin/notifications', { clear_wecom_secret: true }),
+          after: async () => { showToast('已清空企业微信 Secret'); await fetchData(); renderAdminBody(false); },
+        });
         document.getElementById('tgNotifyForm').onsubmit = async e => {
           e.preventDefault();
           const fd = new FormData(e.target);
@@ -3550,11 +3655,12 @@
             ${evs.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>时间</th><th>级别</th><th>事件标题</th><th>持续时长</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-box">暂无告警或系统事件记录</div>`}
           `;
           document.getElementById('refreshEventsBtn').onclick = () => { state.eventsCache = null; renderAdminBody(false); };
-          document.getElementById('clearEventsBtn').onclick = async () => {
-            if (!confirm('确定清空全部历史事件日志吗？')) return;
-            try { await apiPost('/api/admin/events/clear', {}); state.eventsCache = null; showToast('事件日志已清空'); renderAdminBody(false); }
-            catch (e) { showToast(e.message, 'err'); }
-          };
+          document.getElementById('clearEventsBtn').onclick = e => openActionDialog({
+            title: '清空事件日志', label: '清空日志', danger: true, opener: e.currentTarget,
+            message: '将删除全部历史事件记录，包括告警、恢复和备份事件。',
+            run: () => apiPost('/api/admin/events/clear', {}),
+            after: () => { state.eventsCache = null; showToast('事件日志已清空'); renderAdminBody(false); },
+          });
         };
         if (state.eventsCache) paintEvents(state.eventsCache);
         else body.innerHTML = `<div class="note-box">正在加载事件日志…</div>`;
@@ -3653,32 +3759,44 @@
             const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'link-topology-config.json'; a.click();
           };
           const fileIn = document.getElementById('importFileInput');
-          document.getElementById('importTopoCfgBtn').onclick = () => fileIn.click();
-          fileIn.onchange = async () => {
-            const f = fileIn.files[0];
-            if (!f) return;
-            if (!confirm(`确定导入「${f.name}」覆盖当前拓扑配置吗？`)) { fileIn.value = ''; return; }
-            try { await apiPost('/api/admin/import', JSON.parse(await f.text())); showToast('配置已导入并生效'); await fetchData(); }
-            catch (err) { showToast('导入失败: ' + err.message, 'err'); }
+          const importBtn = document.getElementById('importTopoCfgBtn');
+          importBtn.onclick = () => fileIn.click();
+          fileIn.onchange = () => {
+            const file = fileIn.files[0];
             fileIn.value = '';
+            if (!file) return;
+            openActionDialog({
+              title: '导入拓扑配置', label: '确认导入', danger: true, opener: importBtn,
+              message: `导入「${file.name}」会覆盖当前的拓扑配置。`,
+              run: async () => {
+                const text = await file.text();
+                let config;
+                try { config = JSON.parse(text); }
+                catch { throw new Error('请选择有效的 JSON 配置文件'); }
+                return apiPost('/api/admin/import', config);
+              },
+              after: async () => { showToast('配置已导入并生效'); await fetchData(); },
+            });
           };
-          body.querySelectorAll('[data-rst-topo]').forEach(b => b.onclick = async () => {
-            const nm = b.getAttribute('data-rst-topo');
-            if (!confirm(`确定从「${nm}」恢复拓扑配置吗？（保留当前监控历史库）`)) return;
-            try { await apiPost('/api/admin/backups/restore', { name: nm, restore_db: false }); showToast('已恢复拓扑配置'); await fetchData(); }
-            catch (e) { showToast(e.message, 'err'); }
+          body.querySelectorAll('[data-rst-topo], [data-rst-all]').forEach(b => b.onclick = () => {
+            const full = b.hasAttribute('data-rst-all');
+            const name = full ? b.dataset.rstAll : b.dataset.rstTopo;
+            openActionDialog({
+              title: full ? '全量恢复备份' : '恢复拓扑配置', label: '确认恢复', danger: true, opener: b,
+              message: full ? `从「${name}」恢复会覆盖当前拓扑配置和历史监控数据库。`
+                : `从「${name}」恢复会覆盖当前拓扑配置。`,
+              run: () => apiPost('/api/admin/backups/restore', { name, restore_db: full }),
+              after: async () => { showToast(full ? '已完成全量恢复' : '已恢复拓扑配置'); await fetchData(); },
+            });
           });
-          body.querySelectorAll('[data-rst-all]').forEach(b => b.onclick = async () => {
-            const nm = b.getAttribute('data-rst-all');
-            if (!confirm(`确定从「${nm}」全量恢复（含拓扑配置与历史监控数据库）吗？`)) return;
-            try { await apiPost('/api/admin/backups/restore', { name: nm, restore_db: true }); showToast('已完成全量恢复'); await fetchData(); }
-            catch (e) { showToast(e.message, 'err'); }
-          });
-          body.querySelectorAll('[data-del-bak]').forEach(b => b.onclick = async () => {
-            const nm = b.getAttribute('data-del-bak');
-            if (!confirm(`确定删除备份「${nm}」吗？`)) return;
-            try { await apiPost('/api/admin/backups/delete', { name: nm }); state.backupsCache = null; showToast('备份已删除'); renderAdminBody(false); }
-            catch (e) { showToast(e.message, 'err'); }
+          body.querySelectorAll('[data-del-bak]').forEach(b => b.onclick = () => {
+            const name = b.dataset.delBak;
+            openActionDialog({
+              title: '删除备份', label: '删除备份', danger: true, opener: b,
+              message: `确定删除备份「${name}」吗？`,
+              run: () => apiPost('/api/admin/backups/delete', { name }),
+              after: () => { state.backupsCache = null; showToast('备份已删除'); renderAdminBody(false); },
+            });
           });
         };
         if (state.backupsCache) paintBackups(state.backupsCache);
@@ -3834,6 +3952,15 @@
     }
 
     // Event bindings
+    document.addEventListener('invalid', e => {
+      const field = e.target;
+      if (!field.form) return;
+      e.preventDefault();
+      if (field !== field.form.querySelector('input:invalid, select:invalid, textarea:invalid')) return;
+      field.focus();
+      showToast(field.validationMessage, 'err');
+    }, true);
+
     document.getElementById('loginForm').onsubmit = async e => {
       e.preventDefault();
       const err = document.getElementById('loginErr');
@@ -4082,7 +4209,7 @@
     });
     window.addEventListener('keydown', e => {
       if (e.key === 'Escape' || e.key === 'Esc' || e.keyCode === 27) {
-        if (nodeDeleteDialog.open) return;
+        if (actionDialog.open) return;
         const hadOpenSel = document.querySelectorAll('.cselect.open').length > 0;
         if (hadOpenSel || state.themePopOpen) {
           e.preventDefault();
