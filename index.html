@@ -467,6 +467,7 @@
       draftLayout: {},
       selectedNode: null,
       selectedLink: null,
+      focusLinks: new Set(),
       data: null,
       pollTimer: null,
       drag: null,
@@ -646,17 +647,39 @@
 
       const hasFocus = !state.editMode && Boolean(state.selectedNode || state.selectedLink);
       const focusNodes = new Set(), focusLinks = new Set();
+      const traceDir = (startIds, dir, allowedChains) => {
+        const queue = [...startIds];
+        const visited = new Set(startIds);
+        while (queue.length) {
+          const cur = queue.shift();
+          links.forEach(l => {
+            if (allowedChains && !allowedChains.has(l.chain)) return;
+            if (dir === 'down' && l.src === cur) {
+              focusLinks.add(l.id); focusNodes.add(l.src); focusNodes.add(l.dst);
+              if (!visited.has(l.dst)) { visited.add(l.dst); queue.push(l.dst); }
+            } else if (dir === 'up' && l.dst === cur) {
+              focusLinks.add(l.id); focusNodes.add(l.src); focusNodes.add(l.dst);
+              if (!visited.has(l.src)) { visited.add(l.src); queue.push(l.src); }
+            }
+          });
+        }
+      };
       if (state.selectedNode) {
         focusNodes.add(state.selectedNode);
-        links.forEach(l => {
-          if (l.src === state.selectedNode || l.dst === state.selectedNode) {
-            focusLinks.add(l.id); focusNodes.add(l.src); focusNodes.add(l.dst);
-          }
-        });
+        const seedChains = new Set(links.filter(l => l.src === state.selectedNode || l.dst === state.selectedNode).map(l => l.chain));
+        traceDir([state.selectedNode], 'up', seedChains);
+        traceDir([state.selectedNode], 'down', seedChains);
       } else if (state.selectedLink) {
         const lk = links.find(l => l.id === state.selectedLink);
-        if (lk) { focusLinks.add(lk.id); focusNodes.add(lk.src); focusNodes.add(lk.dst); }
+        if (lk) {
+          focusLinks.add(lk.id); focusNodes.add(lk.src); focusNodes.add(lk.dst);
+          const seedChains = new Set([lk.chain]);
+          traceDir([lk.src], 'up', seedChains);
+          traceDir([lk.dst], 'down', seedChains);
+        }
       }
+
+      state.focusLinks = focusLinks;
 
       const parts = [`
         <defs>
@@ -845,7 +868,7 @@
       grid.innerHTML = realLinks.map(l => {
         const s = nodes[l.src], d = nodes[l.dst], col = stCol(l.status);
         if (!s || !d) return '';
-        const sel = state.selectedLink === l.id || state.selectedNode === l.src || state.selectedNode === l.dst;
+        const sel = state.focusLinks.has(l.id);
         const rtt = l.status === 'unknown' ? '--' : (l.current === null ? '超时' : `${l.current} ms`);
         return `
           <div data-card-link="${esc(l.id)}" class="probe-card ${sel ? 'selected' : ''}">
