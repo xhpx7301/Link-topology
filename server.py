@@ -746,12 +746,25 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
     }
 
     if not is_admin:
-        # Strip sensitive target hosts and admin metadata for public read-only view
+        # Fully sanitize IPs, ports, technical notes, and probe targets for public read-only view
+        sanitized_nodes = {}
+        for nid, n in nodes.items():
+            cn = dict(n)
+            cn["ip"] = ""
+            raw_sub = str(cn.get("sub", "")).split("·")[0].strip()
+            raw_sub = re.sub(r"\b\d{1,3}(?:\.[*\d]{1,3}){3}\b", "", raw_sub)
+            raw_sub = re.sub(r":\d{2,5}\b", "", raw_sub).strip()
+            cn["sub"] = raw_sub
+            sanitized_nodes[nid] = cn
         sanitized_links = []
         for l in out_links:
             c = dict(l)
+            c["isEcho"] = (l.get("probeMode") == "echo")
+            c["isReverseSub"] = bool(l.get("probeNode") and l.get("probeNode") == l.get("dst"))
             for secret_k in ("probeNode", "probeHost", "probePort", "probeMode", "probeIpv6", "probeIcmp"):
                 c.pop(secret_k, None)
+            c["port"] = ""
+            c["note"] = ""
             sanitized_links.append(c)
         res_ro = {
             "now": now,
@@ -760,7 +773,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
             "readonly": True,
             "ui": ui_settings,
             "chains": chains,
-            "nodes": nodes,
+            "nodes": sanitized_nodes,
             "links": sanitized_links,
             "layout": layout,
             "alerts": active_alerts,
