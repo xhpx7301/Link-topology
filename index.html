@@ -2606,12 +2606,27 @@
       drawer.classList.remove('hidden');
     }
 
+    function defaultProbeNodeLabel(source, destination) {
+      if (source.kind !== 'target') return `默认源节点（${source.name}）`;
+      if (destination.kind === 'target') return '请选择执行探测的 VPS';
+      return `默认目标节点（${destination.name}）`;
+    }
+
+    function renderProbeNodeOptions(nodes, defaultLabel, current = '') {
+      const runners = nodes.filter(n => n.kind !== 'target' || n.id === current);
+      return `<option value="">${esc(defaultLabel)}</option>` + runners.map(n => {
+        const name = n.kind === 'target' ? `${n.name}（旧配置）` : `${n.name} (${n.id})`;
+        return `<option value="${esc(n.id)}" ${current === n.id ? 'selected' : ''}>${esc(name)}</option>`;
+      }).join('');
+    }
+
     function openLinkEditDrawer(l) {
       const nodes = state.data.nodes, s = nodes[l.src], d = nodes[l.dst];
       if (!s || !d) return;
       state.editingForm = true; state.drawerOpen = true;
       const chainOpts = getChains().map(c => `<option value="${esc(c.id)}" ${l.chain===c.id?'selected':''}>${esc(c.name)}</option>`).join('');
-      const probeNodeOpts = `<option value="">默认源节点（${esc(s.name)}）</option>` + Object.values(nodes).map(n => `<option value="${esc(n.id)}" ${l.probeNode===n.id?'selected':''}>${esc(n.name)} (${esc(n.id)})</option>`).join('');
+      const currentRunner = l.probeNode || (s.kind === 'target' ? s.id : '');
+      const probeNodeOpts = renderProbeNodeOptions(Object.values(nodes), defaultProbeNodeLabel(s, d), currentRunner);
       const drawer = document.getElementById('detailDrawer');
       drawer.innerHTML = `
         <div class="drawer-head">
@@ -2641,7 +2656,7 @@
             <div class="field"><label>界面探测方式标签</label><input name="method" class="input" value="${esc(l.method)}" maxlength="20" /></div>
           </div>
           <div class="field">
-            <label>执行探针节点（默认由源节点探测；反向测速可指定为目标节点）</label>
+            <label>执行探针节点</label>
             <select name="probeNode" class="select">${probeNodeOpts}</select>
           </div>
           <div class="form-row2">
@@ -2715,12 +2730,13 @@
     }
 
     function openAddLinkDrawer() {
-      const nodesArr = Object.values(state.data.nodes);
+      const nodes = state.data.nodes;
+      const nodesArr = Object.values(nodes);
       if (nodesArr.length < 2) { showToast('至少需要 2 个节点才能创建链路', 'err'); return; }
       state.editingForm = true; state.drawerOpen = true;
       const defaultChain = state.chain === 'all' ? (getChains()[0]?.id || '') : state.chain;
       const opts = nodesArr.map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.id)})</option>`).join('');
-      const probeNodeOpts = `<option value="">默认源节点</option>${opts}`;
+      const probeNodeOpts = renderProbeNodeOptions(nodesArr, defaultProbeNodeLabel(nodesArr[0], nodesArr[1]));
       const chainOpts = getChains().map(c => `<option value="${esc(c.id)}" ${defaultChain===c.id?'selected':''}>${esc(c.name)}</option>`).join('');
       const drawer = document.getElementById('detailDrawer');
       drawer.innerHTML = `
@@ -2729,7 +2745,7 @@
           <button id="closeDrawerBtn" class="btn">关闭</button>
         </div>
         <form id="addLinkForm" class="form-grid">
-          <div class="field"><label>链路 ID（英文唯一标识）</label><input name="id" class="input mono" placeholder="如：ah-us" required pattern="[a-z0-9][a-z0-9_-]{1,31}" /></div>
+          <div class="field"><label>链路 ID（英文唯一标识）</label><input name="id" class="input mono" placeholder="如：ah-us" required pattern="[a-z0-9][a-z0-9_\\-]{1,31}" /></div>
           <div class="form-row2">
             <div class="field"><label>源节点（连线起点）</label><select name="src" class="select">${opts}</select></div>
             <div class="field"><label>目标节点（连线终点）</label><select name="dst" class="select">${opts}</select></div>
@@ -2750,7 +2766,7 @@
             </div>
           </div>
           <div class="field">
-            <label>执行探针节点（留空则由源节点发起，反向探测可指定目标节点）</label>
+            <label>执行探针节点</label>
             <select name="probeNode" class="select">${probeNodeOpts}</select>
           </div>
           <div class="form-row2">
@@ -2778,8 +2794,13 @@
           </div>
         </form>
       `;
-      const dstSel = drawer.querySelector('select[name="dst"]');
-      if (dstSel && nodesArr.length > 1) dstSel.selectedIndex = 1;
+      const form = document.getElementById('addLinkForm');
+      const { src, dst, probeNode } = form.elements;
+      dst.selectedIndex = 1;
+      src.onchange = dst.onchange = () => {
+        probeNode.options[0].textContent = defaultProbeNodeLabel(nodes[src.value], nodes[dst.value]);
+        probeNode._syncCSelect?.();
+      };
       document.getElementById('addProbeMode').onchange = e => {
         const m = e.target.value;
         document.getElementById('addMethodLbl').value = m === 'echo' ? '穿透测速' : m === 'icmp' ? '反向ICMP' : 'TCPing';
@@ -2787,7 +2808,7 @@
       };
       document.getElementById('closeDrawerBtn').onclick = closeDrawer;
       document.getElementById('cancelAddLinkBtn').onclick = closeDrawer;
-      document.getElementById('addLinkForm').onsubmit = async e => {
+      form.onsubmit = async e => {
         e.preventDefault();
         const fd = new FormData(e.target);
         const mode = fd.get('probeMode');
