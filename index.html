@@ -837,6 +837,7 @@
       bgBlur: Number(localStorage.getItem('lm_bg_blur') ?? 2),
       themePopOpen: false,
       rangeCache: {},
+      topologyRequests: {},
       lastChainSig: '',
       searchTimer: null,
       isAdmin: false,
@@ -852,6 +853,7 @@
       e2eSummary: '',
       upstreamSummary: '',
       layoutDirty: false,
+      layoutSaving: false,
       draftLayout: {},
       selectedNode: null,
       selectedLink: null,
@@ -1071,6 +1073,7 @@
 
     function resetAuthCaches() {
       state.rangeCache = {};
+      state.topologyRequests = {};
       state.eventsCache = null;
       state.backupsCache = null;
       state.activeCmd = null;
@@ -1149,10 +1152,14 @@
     async function fetchData(targetRange = null) {
       if (state.drag) return;
       const reqRange = targetRange || state.range;
+      const request = Symbol();
+      state.topologyRequests[reqRange] = request;
       try {
         const r = await fetch(`/api/topology?range=${encodeURIComponent(reqRange)}`);
+        if (state.topologyRequests[reqRange] !== request) return;
         if (r.status === 401) { checkAuth(); return; }
         const fresh = await r.json();
+        if (state.topologyRequests[reqRange] !== request) return;
         state.rangeCache[reqRange] = fresh;
         if (reqRange !== state.range) return;
         state.data = fresh;
@@ -1182,6 +1189,7 @@
           }
         }
       } catch (e) {
+        if (state.topologyRequests[reqRange] !== request || reqRange !== state.range) return;
         document.getElementById('connDot').style.background = 'var(--err)';
         document.getElementById('connText').textContent = '拉取失败';
       }
@@ -1240,6 +1248,9 @@
       const colIdx = new Map(rawCols.map((c, i) => [c, i]));
       const byCol = rawCols.map(() => []);
       activeNodes.forEach(n => byCol[colIdx.get(effCol[n.id])].push(n));
+      if (rawCols[0] === 0) {
+        byCol[0] = Object.values(nodesMap).filter(n => n.col === 0 && ids.has(n.id));
+      }
 
       const numCols = rawCols.length || 1;
       const nodeW = 196, nodeH = 66, padL = 86, padR = 46, padY = 44, rowGap = 30;
@@ -1255,6 +1266,7 @@
       const positions = {};
       const occupied = [];
       const automatic = [];
+      const savedEntrances = [];
       const horizontalGap = 12, rowStep = nodeH + rowGap;
       const sameHorizontalSpace = (x, p) => Math.abs(x - p.x) < nodeW + horizontalGap;
       const place = (id, x, y) => {
@@ -1271,28 +1283,45 @@
         const autoX = padL + cIdx * (nodeW + colGap);
         colNodes.forEach((n, rIdx) => {
           const custom = draftChainLayout[n.id] || savedChainLayout[n.id];
-          if (custom) place(n.id, Number(custom.x), Number(custom.y));
-          else automatic.push({ id: n.id, x: autoX, y: startY + rIdx * rowStep });
+          if (custom) {
+            place(n.id, Number(custom.x), Number(custom.y));
+            if (n.col === 0 && sameHorizontalSpace(autoX, positions[n.id])) savedEntrances.push(positions[n.id]);
+          } else {
+            automatic.push({ id: n.id, entryColumn: n.col === 0, x: autoX, y: startY + rIdx * rowStep });
+          }
         });
       });
 
       // Reserve saved positions and unobstructed slots before moving any automatic nodes.
       const blocked = [];
+      const newEntrances = [];
       for (const node of automatic) {
-        if (occupied.some(p => sameHorizontalSpace(node.x, p) && Math.abs(node.y - p.y) < rowStep)) {
+        if (node.entryColumn && savedEntrances.length) {
+          newEntrances.push(node);
+        } else if (occupied.some(p => sameHorizontalSpace(node.x, p) && Math.abs(node.y - p.y) < rowStep)) {
           blocked.push(node);
         } else {
           place(node.id, node.x, node.y);
         }
       }
-      for (const { id, x, y: preferredY } of blocked) {
-        let y = preferredY;
+      const nextFreeY = (x, startY) => {
+        let y = startY;
         const obstacles = occupied.filter(p => sameHorizontalSpace(x, p)).sort((a, b) => a.y - b.y);
         for (const pos of obstacles) {
           if (y + rowStep <= pos.y) break;
           y = Math.max(y, pos.y + rowStep);
         }
-        place(id, x, y);
+        return y;
+      };
+      for (const { id, x, y } of blocked) place(id, x, nextFreeY(x, y));
+      if (newEntrances.length) {
+        const lastEntrance = savedEntrances.reduce((last, pos) => pos.y > last.y ? pos : last);
+        const x = lastEntrance.x;
+        let y = lastEntrance.y;
+        for (const { id } of newEntrances) {
+          y = nextFreeY(x, y + rowStep);
+          place(id, x, y);
+        }
       }
       return { activeNodes, positions, width, height };
     }
@@ -1647,7 +1676,12 @@
           e.stopPropagation(); e.preventDefault();
           const pos = state.lastPositions[nid];
           if (!pos) return;
-          state.drag = { nodeId: nid, startClientX: e.clientX, startClientY: e.clientY, origX: pos.x, origY: pos.y, moved: false };
+          const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+          state.drag = {
+            nodeId: nid, chain: state.chain, pointerId: e.pointerId,
+            startClientX: e.clientX, startClientY: e.clientY,
+            offsetX: point.x - pos.x, offsetY: point.y - pos.y, moved: false,
+          };
         };
         el.onclick = e => {
           e.stopPropagation();
@@ -1683,25 +1717,28 @@
     }
 
     window.addEventListener('pointermove', e => {
-      if (!state.drag) return;
-      const dx = (e.clientX - state.drag.startClientX) / state.zoom;
-      const dy = (e.clientY - state.drag.startClientY) / state.zoom;
-      if (Math.hypot(dx, dy) > 4) state.drag.moved = true;
-      if (!state.drag.moved) return;
-      const nx = Math.max(64, Math.round((state.drag.origX + dx) / 4) * 4);
-      const ny = Math.max(16, Math.round((state.drag.origY + dy) / 4) * 4);
-      if (!state.draftLayout[state.chain]) state.draftLayout[state.chain] = {};
-      state.draftLayout[state.chain][state.drag.nodeId] = { x: nx, y: ny };
+      const drag = state.drag;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      if (!drag.moved && Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) <= 4) return;
+      const svg = document.getElementById('topoSvg');
+      const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+      drag.moved = true;
+      state.autoZoom = false;
+      const x = Math.max(64, Math.round((point.x - drag.offsetX) / 4) * 4);
+      const y = Math.max(16, Math.round((point.y - drag.offsetY) / 4) * 4);
+      state.draftLayout[drag.chain] = { ...state.draftLayout[drag.chain], [drag.nodeId]: { x, y } };
       state.layoutDirty = true;
       updateEditBarUi();
       renderTopology(getVisibleLinks());
     });
-    window.addEventListener('pointerup', () => {
-      if (!state.drag) return;
+    function finishNodeDrag(e) {
+      if (!state.drag || e.pointerId !== state.drag.pointerId) return;
       const wasMoved = state.drag.moved;
       state.drag = null;
       if (wasMoved) { state.suppressClickUntil = Date.now() + 250; renderTopology(getVisibleLinks()); }
-    });
+    }
+    window.addEventListener('pointerup', finishNodeDrag);
+    window.addEventListener('pointercancel', finishNodeDrag);
 
     function miniSparkline(series, col) {
       const pts = (series || []).filter(p => p.rtt !== null);
@@ -3448,6 +3485,8 @@
       btn.classList.toggle('active', state.editMode);
       btn.textContent = state.editMode ? '完成编辑' : '编辑拓扑';
       saveBtn.textContent = state.layoutDirty ? '保存布局 *' : '保存布局';
+      saveBtn.disabled = state.layoutSaving;
+      document.getElementById('resetLayoutBtn').disabled = state.layoutSaving;
     }
 
     function renderAll() {
@@ -3878,27 +3917,34 @@
     document.getElementById('exitEditBtn').onclick = toggleEditMode;
     document.getElementById('addNodeBtn').onclick = openAddNodeDrawer;
     document.getElementById('addLinkBtn').onclick = openAddLinkDrawer;
-    document.getElementById('saveLayoutBtn').onclick = async () => {
-      const positions = {};
-      Object.entries(state.lastPositions).forEach(([nid, p]) => { positions[nid] = { x: p.x, y: p.y }; });
+    async function persistLayout(reset) {
+      if (state.layoutSaving || state.drag) return;
+      if (reset && !confirm('确定将当前视图的节点坐标恢复为自动排版吗？')) return;
+      const chain = state.chain;
+      const draft = state.draftLayout[chain];
+      const positions = Object.fromEntries(Object.entries(state.lastPositions).map(([id, { x, y }]) => [id, { x, y }]));
+      state.layoutSaving = true;
+      updateEditBarUi();
       try {
-        await apiPost('/api/topology/layout/save', { chain: state.chain, positions });
-        delete state.draftLayout[state.chain];
+        const result = reset ? await apiPost('/api/topology/layout/reset', { chain })
+          : await apiPost('/api/topology/layout/save', { chain, positions });
+        // An older poll must not replace the layout just committed by the server.
+        state.topologyRequests = {};
+        for (const payload of new Set([state.data, ...Object.values(state.rangeCache)])) {
+          if (!payload) continue;
+          if (reset) delete payload.layout?.[chain];
+          else (payload.layout ||= {})[chain] = result.positions;
+        }
+        if (state.draftLayout[chain] === draft) delete state.draftLayout[chain];
         state.layoutDirty = Object.keys(state.draftLayout).length > 0;
-        showToast('已保存当前分组的拓扑布局');
+        renderAll();
+        showToast(reset ? '已恢复默认自动布局' : '已保存当前分组的拓扑布局');
         await fetchData();
       } catch (err) { showToast(err.message, 'err'); }
-    };
-    document.getElementById('resetLayoutBtn').onclick = async () => {
-      if (!confirm('确定将当前视图的节点坐标恢复为自动排版吗？')) return;
-      try {
-        await apiPost('/api/topology/layout/reset', { chain: state.chain });
-        delete state.draftLayout[state.chain];
-        state.layoutDirty = Object.keys(state.draftLayout).length > 0;
-        showToast('已恢复默认自动布局');
-        await fetchData();
-      } catch (err) { showToast(err.message, 'err'); }
-    };
+      finally { state.layoutSaving = false; updateEditBarUi(); }
+    }
+    document.getElementById('saveLayoutBtn').onclick = () => persistLayout(false);
+    document.getElementById('resetLayoutBtn').onclick = () => persistLayout(true);
 
     checkAuth();
   </script>
