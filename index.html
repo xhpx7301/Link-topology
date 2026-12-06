@@ -2372,7 +2372,10 @@
     function renderNodeTargetFields(node) {
       const isTarget = node?.kind === 'target';
       const isIcmp = node?.targetMode === 'icmp';
-      const vps = node ? [] : Object.values(state.data.nodes).filter(n => n.kind !== 'target');
+      const vps = Object.values(state.data.nodes).filter(n => n.kind !== 'target' && n.id !== node?.id);
+      const reverseOwners = links => new Set(links.filter(l => l.src === node?.id && !l.isMirror).map(l => l.probeNode));
+      const active = reverseOwners(state.data.links);
+      const paused = reverseOwners(state.data.pausedReverseLinks || []);
       return `
         <div class="field">
           <label for="nodeKind">节点类型</label>
@@ -2408,14 +2411,17 @@
             <div><div>附带 ICMP</div><div class="field-hint">TCPing 时同时统计 ICMP 丢包。</div></div>
             <input type="checkbox" name="targetIcmp" ${node?.targetIcmp === false ? '' : 'checked'} />
           </label>
-          ${node ? '<div class="field-hint">保存后会同步更新现有关联的反向探测链路。</div>' : `
-            <div class="field">
-              <div>选择执行反向探测的 VPS（可选）</div>
-              <div class="field-hint" id="nodeTargetChainHint"></div>
-              ${vps.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${vps.map(n => `
-                <label class="chain-chip probe-node-chip"><input type="checkbox" name="bindNodes" value="${esc(n.id)}" />${flagHtml(n.flag)}<span>${esc(n.name)}</span></label>
-              `).join('')}</div>` : '<div class="field-hint">当前没有可选的 VPS 节点。</div>'}
-            </div>`}
+          <div class="field">
+            <div id="nodeProbeVpsLabel">选择执行反向探测的 VPS（可选）</div>
+            <div class="field-hint" id="nodeTargetChainHint"></div>
+            ${node ? '<div class="field-hint">取消勾选会暂停该 VPS 对当前测速点的链路。重新勾选可恢复原链路的配置和历史。</div>' : ''}
+            ${vps.length ? `<div role="group" aria-labelledby="nodeProbeVpsLabel" style="display:flex;gap:8px;flex-wrap:wrap">${vps.map(n => `
+              <label class="chain-chip probe-node-chip" title="${esc(n.id)}">
+                <input type="checkbox" name="bindNodes" value="${esc(n.id)}" ${active.has(n.id) ? 'checked' : ''} />${flagHtml(n.flag)}<span>${esc(n.name)}</span>
+                ${paused.has(n.id) && !active.has(n.id) ? '<span class="field-hint">已暂停</span>' : ''}
+              </label>
+            `).join('')}</div>` : '<div class="field-hint">当前没有可选的 VPS 节点。</div>'}
+          </div>
         </div>`;
     }
 
@@ -2447,11 +2453,10 @@
         targetPort.disabled = targetIcmp.disabled = !isTarget || !tcp;
         targetIpv6.disabled = !isTarget || isIpv6 || isIpv4;
         targetIpv6.checked = isIpv6 || (!isIpv4 && domainIpv6);
-        if (isNew) {
-          const chains = getChains();
-          const first = chains.find(c => form.elements.namedItem(`chain_${c.id}`)?.checked) || chains[0];
-          form.querySelector('#nodeTargetChainHint').textContent = first ? `所选 VPS 会在「${first.name}」分组下各创建一条反向链路。` : '';
-        }
+        const chains = getChains();
+        const first = chains.find(c => form.elements.namedItem(`chain_${c.id}`)?.checked) || chains[0];
+        form.querySelector('#nodeTargetChainHint').textContent = first
+          ? `${isNew ? '所选 VPS' : '首次关联的 VPS'}会在「${first.name}」分组下各创建一条反向链路。` : '';
       };
       form.addEventListener('change', e => {
         if (e.target === targetIpv6) domainIpv6 = targetIpv6.checked;
@@ -2470,8 +2475,16 @@
         kind, targetHost: fd.get('targetHost').trim(), targetMode: mode,
         targetPort: mode === 'icmp' ? 0 : Number(fd.get('targetPort')),
         targetIpv6: form.elements.targetIpv6.checked,
-        targetIcmp: form.elements.targetIcmp.checked, bindNodes: fd.getAll('bindNodes'),
+        targetIcmp: form.elements.targetIcmp.checked,
       };
+    }
+
+    function readReverseProbeChanges(form) {
+      const changes = { enable: [], pause: [] };
+      for (const input of form.querySelectorAll('[name="bindNodes"]')) {
+        if (input.checked !== input.defaultChecked) changes[input.checked ? 'enable' : 'pause'].push(input.value);
+      }
+      return changes;
     }
 
     function renderNodeColumnOptions(selectedColumn) {
@@ -2561,6 +2574,7 @@
             sub: fd.get('sub'), col: Number(fd.get('col')),
             entry: Boolean(fd.get('entry')), chains,
             ...readNodeTargetFields(e.target, fd),
+            ...(fd.get('kind') === 'target' ? { reverseProbeChanges: readReverseProbeChanges(e.target) } : {}),
           });
           const finalId = res.id || newId;
           if (state.selectedNode === nodeId) state.selectedNode = finalId;
@@ -2572,8 +2586,12 @@
             openAdmin('nodes');
             requestInstallCmd(finalId, 'probe');
           } else {
-            const message = res.renamed ? `节点 ID 已更新为 ${finalId}` : '已保存节点设置';
-            showToast(res.syncedLinks ? `${message}，已同步 ${res.syncedLinks} 条反向链路` : message);
+            const messages = [res.renamed ? `节点 ID 已更新为 ${finalId}` : '已保存节点设置'];
+            if (res.createdLinks) messages.push(`新增 ${res.createdLinks} 条反向链路`);
+            if (res.pausedLinks) messages.push(`暂停 ${res.pausedLinks} 条`);
+            if (res.resumedLinks) messages.push(`恢复 ${res.resumedLinks} 条`);
+            if (res.syncedLinks) messages.push(`同步 ${res.syncedLinks} 条反向链路`);
+            showToast(messages.join('，'));
             if (state.adminOpen) closeDrawer(); else openNodeDrawer(finalId, getVisibleLinks());
           }
         } catch (err) { showToast(err.message, 'err'); }
@@ -2649,6 +2667,7 @@
             role: fd.get('role'), sub: fd.get('sub'),
             col: Number(fd.get('col')), entry: Boolean(fd.get('entry')), chains,
             ...readNodeTargetFields(e.target, fd),
+            bindNodes: fd.getAll('bindNodes'),
           });
           showToast(res.createdLinks ? `测速点已创建，已生成 ${res.createdLinks} 条反向链路` : '节点已创建');
           closeDrawer();
@@ -2799,7 +2818,7 @@
         </div>
         <form id="linkEditForm" class="form-grid">
           <div class="note-box" style="border-color:var(--primary)">
-            执行节点的探针将在下次同步时应用链路设置。
+            ${l.probePaused ? '此链路已暂停。重新启用后，探针会在下次同步时应用链路设置。' : '执行节点的探针将在下次同步时应用链路设置。'}
           </div>
           <div class="form-row2">
             <div class="field">
@@ -2847,7 +2866,7 @@
             <button type="button" id="delLinkBtn" class="btn danger">删除链路</button>
             <div class="right">
               <button type="button" id="cancelLinkEditBtn" class="btn">取消</button>
-              <button type="submit" class="btn solid">保存并云端下发</button>
+              <button type="submit" class="btn solid">${l.probePaused ? '保存修改' : '保存并云端下发'}</button>
             </div>
           </div>
         </form>
@@ -2886,7 +2905,7 @@
             method: fd.get('method'),
             note: fd.get('note'),
           });
-          showToast('已保存，探针将在 30 秒内自动同步');
+          showToast(l.probePaused ? '已保存暂停链路的设置' : '已保存，探针将在 30 秒内自动同步');
           state.editingForm = false;
           await fetchData();
           if (state.adminOpen) closeDrawer();
@@ -3109,6 +3128,7 @@
       }
       const nodes = Object.values(state.data.nodes);
       const realLinks = state.data.links.filter(l => !l.isMirror);
+      const configuredLinks = [...realLinks, ...(state.data.pausedReverseLinks || [])];
       const hbs = state.data.heartbeats || {};
       const nowSec = state.data.now || Math.floor(Date.now() / 1000);
 
@@ -3204,11 +3224,12 @@
       }
 
       if (state.adminTab === 'links') {
-        const filteredLinks = realLinks.filter(l => (group === 'all' || l.chain === group)
+        const filteredLinks = configuredLinks.filter(l => (group === 'all' || l.chain === group)
           && (matchesNode(l.src) || matchesNode(l.dst) || matchesNode(l.probeNode)));
         const rows = filteredLinks.map(l => {
           const s = state.data.nodes[l.src], d = state.data.nodes[l.dst];
-          const col = stCol(l.status);
+          const status = l.probePaused ? '已暂停' : `● ${stLbl(l.status)}`;
+          const col = l.probePaused ? 'var(--muted)' : stCol(l.status);
           const runner = l.probeNode && l.probeNode !== l.src ? `<span class="admin-probe-runner">(由 ${esc(state.data.nodes[l.probeNode]?.name || l.probeNode)} 执行)</span>` : '';
           const host = l.probeHost || '';
           const address = l.probeMode !== 'icmp' && host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
@@ -3219,7 +3240,7 @@
             <td role="cell" data-label="被探测地址" class="mono">${targetDisp}</td>
             <td role="cell" data-label="方式">${esc(l.method)} ${l.probeIpv6?'· v6':''} ${l.probeIcmp===false?'· 无ICMP':''}</td>
             <td role="cell" data-label="阈值 (警/异)" class="mono admin-link-threshold">${l.warnMs} / ${l.errMs} ms</td>
-            <td role="cell" data-label="状态"><span style="color:${col}">● ${stLbl(l.status)}</span> ${l.alertEnabled===false?'<span class="mute-tag">静音</span>':''}</td>
+            <td role="cell" data-label="状态"><span style="color:${col}">${status}</span> ${!l.probePaused && l.alertEnabled === false ? '<span class="mute-tag">静音</span>' : ''}</td>
             <td role="cell">
               <div class="admin-row-actions admin-link-actions">
                 <button class="btn sm" data-edit-link="${esc(l.id)}">编辑</button>
@@ -3242,7 +3263,7 @@
         `;
         document.getElementById('adminAddLinkBtn').onclick = openAddLinkDrawer;
         body.querySelectorAll('[data-edit-link]').forEach(b => b.onclick = () => {
-          const lk = realLinks.find(x => x.id === b.getAttribute('data-edit-link'));
+          const lk = filteredLinks.find(x => x.id === b.getAttribute('data-edit-link'));
           if (lk) openLinkEditDrawer(lk);
         });
         body.querySelectorAll('[data-del-link]').forEach(b => b.onclick = async () => {
@@ -3256,7 +3277,7 @@
 
       if (state.adminTab === 'chains') {
         const rows = getChains().map(c => {
-          const cnt = realLinks.filter(l => l.chain === c.id).length;
+          const cnt = configuredLinks.filter(l => l.chain === c.id).length;
           return `<tr>
             <td class="mono">${esc(c.id)}</td>
             <td><strong>${esc(c.name)}</strong></td>
