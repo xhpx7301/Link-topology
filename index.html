@@ -457,6 +457,7 @@
       smooth: true,
       showPorts: false,
       zoom: 1,
+      autoZoom: true,
       editMode: false,
       editingForm: false,
       drawerOpen: false,
@@ -563,6 +564,7 @@
       box.querySelectorAll('button').forEach(b => {
         b.onclick = () => {
           state.chain = b.getAttribute('data-chain');
+          state.autoZoom = true;
           state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll();
         };
       });
@@ -637,6 +639,12 @@
       const { activeNodes, positions, width, height } = computeLayout(links, nodesMap);
       state.lastPositions = positions;
       const nodeSt = computeNodeStatuses(activeNodes, links);
+
+      if (state.autoZoom && svg.parentElement) {
+        const availW = Math.max(320, svg.parentElement.clientWidth - 16);
+        state.zoom = Math.min(1, Math.max(0.5, Math.floor((availW / width) * 100) / 100));
+      }
+      document.getElementById('zoomLabel').textContent = `${Math.round(state.zoom * 100)}%`;
 
       svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
       svg.setAttribute('width', Math.round(width * state.zoom));
@@ -1846,9 +1854,15 @@
     document.getElementById('refreshBtn').onclick = fetchData;
     document.getElementById('curveToggleBtn').onclick = () => { state.smooth = !state.smooth; renderAll(); };
     document.getElementById('targetToggleBtn').onclick = () => { state.showPorts = !state.showPorts; renderAll(); };
-    document.getElementById('zoomInBtn').onclick = () => { state.zoom = Math.min(1.4, +(state.zoom+0.1).toFixed(2)); renderAll(); };
-    document.getElementById('zoomOutBtn').onclick = () => { state.zoom = Math.max(0.7, +(state.zoom-0.1).toFixed(2)); renderAll(); };
-    document.getElementById('zoomResetBtn').onclick = () => { state.zoom = 1; renderAll(); };
+    document.getElementById('zoomInBtn').onclick = () => { state.autoZoom = false; state.zoom = Math.min(1.4, +(state.zoom+0.1).toFixed(2)); renderAll(); };
+    document.getElementById('zoomOutBtn').onclick = () => { state.autoZoom = false; state.zoom = Math.max(0.5, +(state.zoom-0.1).toFixed(2)); renderAll(); };
+    document.getElementById('zoomResetBtn').onclick = () => { state.autoZoom = true; renderAll(); };
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      if (!state.autoZoom || !state.data) return;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => renderTopology(getVisibleLinks()), 120);
+    });
     document.getElementById('clearSelectionBtn').onclick = () => { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); };
     document.getElementById('drawerBackdrop').onclick = closeDrawer;
     document.getElementById('topoSvg').onclick = () => { if (!state.editMode && (state.selectedNode || state.selectedLink)) { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); } };
