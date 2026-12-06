@@ -432,6 +432,28 @@
       width: 68px; height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; margin-top: 4px;
     }
     .rtt-bar-fill { height: 100%; border-radius: 999px; }
+    .sort-reset-btn {
+      display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+      font-size: 12px; font-weight: 500; cursor: pointer; transition: all 0.14s ease; white-space: nowrap;
+    }
+    .sort-reset-btn:hover { border-color: var(--primary); color: var(--fg); }
+    .sort-reset-btn.active {
+      border-color: var(--primary); color: var(--primary); font-weight: 600;
+      background: color-mix(in srgb, var(--primary) 13%, var(--surface));
+    }
+    .group-stack { display: flex; flex-direction: column; gap: 16px; }
+    .group-block { display: flex; flex-direction: column; gap: 8px; }
+    .group-block-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 12px; border-radius: 9px; border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--surface) 85%, var(--card)); font-size: 12.5px; font-weight: 600;
+    }
+    tr.group-sep-row { cursor: default !important; background: color-mix(in srgb, var(--surface) 92%, var(--card)) !important; }
+    tr.group-sep-row td {
+      padding: 8px 14px; font-size: 12px; font-weight: 600; color: var(--fg);
+      border-bottom: 1px solid var(--border);
+    }
     .empty-box {
       padding: 32px 16px; text-align: center; color: var(--muted); font-size: 13px;
       border-radius: 12px; border: 1px dashed var(--border); background: var(--card);
@@ -674,6 +696,11 @@
           <div id="detailFilters" class="filter-pills"></div>
           <div class="detail-controls">
             <input id="detailSearch" type="search" class="search-mini" placeholder="搜索节点 / 分组 / 方式…" />
+            <select id="detailChainSelect" class="sort-mini" aria-label="按分组筛选">
+              <option value="all">全部分组</option>
+            </select>
+            <button id="groupViewBtn" type="button" class="btn" style="padding:5px 10px;border-radius:8px">分组查看</button>
+            <button id="sortResetBtn" type="button" class="sort-reset-btn hidden" title="点击表头切换升降序，点击此按钮恢复默认顺序">默认顺序</button>
             <select id="detailSort" class="sort-mini" aria-label="排序方式">
               <option value="default">默认顺序</option>
               <option value="status">异常状态优先</option>
@@ -804,7 +831,9 @@
       selectedLink: null,
       focusLinks: new Set(),
       detailFilter: 'all', // all | abnormal | loss | muted
-      detailSort: 'default', // default | rtt_desc | rtt_asc | loss_desc | status
+      detailChain: 'all',
+      detailGroupBy: localStorage.getItem('lm_detail_group') === '1',
+      detailSort: 'default', // default | rtt_desc | rtt_asc | p95_* | jitter_* | sla_* | tcp_* | icmp_* | status
       detailQuery: '',
       viewMode: localStorage.getItem('lm_view_mode') === 'list' ? 'list' : 'cards',
       data: null,
@@ -1106,6 +1135,7 @@
           const next = b.getAttribute('data-chain');
           if (next === state.chain) return;
           state.chain = next;
+          state.detailChain = 'all';
           state.autoZoom = true;
           state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll();
         };
@@ -1582,9 +1612,27 @@
       return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block"><polyline fill="none" stroke="${col}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${coords.join(' ')}"/></svg>`;
     }
 
+    const SORT_LABELS = {
+      default: '默认顺序',
+      status: '异常状态优先',
+      rtt_desc: '当前延迟 ↓',
+      rtt_asc: '当前延迟 ↑',
+      p95_desc: '均值 / P95 ↓',
+      p95_asc: '均值 / P95 ↑',
+      jitter_desc: '抖动 ↓',
+      jitter_asc: '抖动 ↑',
+      sla_asc: '可用率 ↑',
+      sla_desc: '可用率 ↓',
+      tcp_desc: 'TCP 失败率 ↓',
+      tcp_asc: 'TCP 失败率 ↑',
+      icmp_desc: 'ICMP 丢包 ↓',
+      icmp_asc: 'ICMP 丢包 ↑',
+    };
+
     function filterAndSortLinks(realLinks, nodes) {
       const q = (state.detailQuery || '').trim().toLowerCase();
       let list = realLinks.filter(l => {
+        if (state.chain === 'all' && state.detailChain !== 'all' && l.chain !== state.detailChain) return false;
         if (state.detailFilter === 'abnormal' && l.status === 'ok') return false;
         if (state.detailFilter === 'loss' && !(l.tcpFail > 0 || l.icmpLoss > 0)) return false;
         if (state.detailFilter === 'muted' && l.alertEnabled !== false) return false;
@@ -1633,11 +1681,14 @@
       const nodes = state.data.nodes;
       const realLinks = links.filter(l => !l.isMirror);
 
-      // Render filter pills with live counts
-      const cntAll = realLinks.length;
-      const cntAbn = realLinks.filter(l => l.status !== 'ok').length;
-      const cntLoss = realLinks.filter(l => l.tcpFail > 0 || l.icmpLoss > 0).length;
-      const cntMute = realLinks.filter(l => l.alertEnabled === false).length;
+      // Render filter pills with live counts (scoped to selected detailChain when in 'all')
+      const scopedReal = (state.chain === 'all' && state.detailChain !== 'all')
+        ? realLinks.filter(l => l.chain === state.detailChain)
+        : realLinks;
+      const cntAll = scopedReal.length;
+      const cntAbn = scopedReal.filter(l => l.status !== 'ok').length;
+      const cntLoss = scopedReal.filter(l => l.tcpFail > 0 || l.icmpLoss > 0).length;
+      const cntMute = scopedReal.filter(l => l.alertEnabled === false).length;
       const fDefs = [
         { id: 'all', label: '全部', cnt: cntAll },
         { id: 'abnormal', label: '异常 / 告警', cnt: cntAbn },
@@ -1653,12 +1704,68 @@
         b.onclick = () => { state.detailFilter = b.getAttribute('data-df'); renderCards(getVisibleLinks()); };
       });
 
+      // Detail group dropdown & grouped-view toggle (visible when top view is 全网全景 and ≥2 chains exist)
+      const chainsList = getChains();
+      const chSel = document.getElementById('detailChainSelect');
+      const chWrap = chSel.closest('.cselect') || chSel;
+      const canGroup = state.chain === 'all' && chainsList.length > 1;
+      chWrap.classList.toggle('hidden', !canGroup);
+      if (canGroup) {
+        if (state.detailChain !== 'all' && !chainsList.some(c => c.id === state.detailChain)) state.detailChain = 'all';
+        const optHtml = `<option value="all">全部分组 (${realLinks.length})</option>` + chainsList.map(c => {
+          const n = realLinks.filter(l => l.chain === c.id).length;
+          return `<option value="${esc(c.id)}">${esc(c.name)} (${n})</option>`;
+        }).join('');
+        if (chSel.dataset.optSig !== optHtml) {
+          chSel.innerHTML = optHtml;
+          chSel.dataset.optSig = optHtml;
+        }
+        chSel.value = state.detailChain;
+        if (typeof chSel._syncCSelect === 'function') chSel._syncCSelect();
+      }
+      const grpBtn = document.getElementById('groupViewBtn');
+      grpBtn.classList.toggle('hidden', !(canGroup && state.detailChain === 'all'));
+      grpBtn.classList.toggle('active', state.detailGroupBy);
+
+      // Sort control: List mode uses single-click 默认顺序 / active-sort reset button; Card mode keeps dropdown
       const sortSel = document.getElementById('detailSort');
-      sortSel.value = state.detailSort;
-      if (typeof sortSel._syncCSelect === 'function') sortSel._syncCSelect();
+      const sortWrap = sortSel.closest('.cselect') || sortSel;
+      const sortBtn = document.getElementById('sortResetBtn');
+      const isList = state.viewMode === 'list';
+      sortWrap.classList.toggle('hidden', isList);
+      sortBtn.classList.toggle('hidden', !isList);
+      if (isList) {
+        const isDef = state.detailSort === 'default';
+        sortBtn.classList.toggle('active', !isDef);
+        sortBtn.innerHTML = isDef
+          ? `<span>默认顺序</span>`
+          : `<span>${esc(SORT_LABELS[state.detailSort] || state.detailSort)}</span><span style="opacity:0.75;font-size:11px">✕</span>`;
+        sortBtn.title = isDef ? '点击下方表头列可按该指标升降序排列' : '点击恢复默认顺序';
+      } else {
+        sortSel.value = state.detailSort;
+        if (typeof sortSel._syncCSelect === 'function') sortSel._syncCSelect();
+      }
       document.querySelectorAll('#viewModeSeg button').forEach(b => b.classList.toggle('active', b.getAttribute('data-vmode') === state.viewMode));
 
       const filtered = filterAndSortLinks(realLinks, nodes);
+      const useGroupSections = canGroup && state.detailChain === 'all' && state.detailGroupBy;
+      const buildGroups = arr => {
+        const out = [];
+        chainsList.forEach(c => {
+          const items = arr.filter(l => l.chain === c.id);
+          if (items.length) out.push({ id: c.id, name: c.name, items });
+        });
+        const known = new Set(chainsList.map(c => c.id));
+        const other = arr.filter(l => !known.has(l.chain));
+        if (other.length) out.push({ id: '_other', name: '其他分组', items: other });
+        return out;
+      };
+      const groupSummaryHtml = items => {
+        const ok = items.filter(x => x.status === 'ok').length;
+        const bad = items.length - ok;
+        return `<span class="mono" style="font-size:11.5px;color:var(--muted)">${items.length} 条 · <span style="color:var(--ok)">正常 ${ok}</span>${bad ? ` · <span style="color:var(--warn)">异常/告警 ${bad}</span>` : ''}</span>`;
+      };
+
       const grid = document.getElementById('cardsGrid');
       const listWrap = document.getElementById('listViewWrap');
 
@@ -1668,6 +1775,45 @@
         if (lk) openLinkDrawer(lk);
       };
 
+      const renderRow = l => {
+        const s = nodes[l.src], d = nodes[l.dst], col = stCol(l.status);
+        if (!s || !d) return '';
+        const sel = state.focusLinks.has(l.id);
+        const rttTxt = l.status === 'unknown' ? '--' : (l.current === null ? '超时' : `${l.current} ms`);
+        const pct = (l.current !== null && l.errMs > 0) ? Math.min(100, Math.max(4, Math.round((l.current / l.errMs) * 100))) : (l.current === null ? 100 : 0);
+        const avgP95 = (l.avg !== null && l.p95 !== null) ? `${l.avg} / ${l.p95} ms` : '--';
+        const jitterTxt = (l.jitter !== null && l.jitter !== undefined) ? `${l.jitter} ms` : '--';
+        const slaTxt = (l.sla !== null && l.sla !== undefined) ? `${l.sla.toFixed(2)}%` : '--';
+        const slaCol = (l.sla !== null && l.sla < 95) ? 'var(--err)' : (l.sla !== null && l.sla < 99.5) ? 'var(--warn)' : 'var(--ok)';
+        const tcpCol = l.tcpFail >= 10 ? 'var(--err)' : l.tcpFail > 0 ? 'var(--warn)' : 'var(--fg)';
+        const icmpCol = l.icmpLoss >= 15 ? 'var(--err)' : l.icmpLoss > 0 ? 'var(--warn)' : 'var(--fg)';
+        return `<tr data-row-link="${esc(l.id)}" class="${sel ? 'selected' : ''}">
+          <td>
+            <div style="display:flex;align-items:center;gap:6px">
+              <span class="pill" style="color:${col};padding:2px 8px"><span class="dot" style="width:6px;height:6px;background:${col}"></span>${stLbl(l.status)}</span>
+              ${l.alertEnabled === false ? '<span class="mute-tag">🔕</span>' : ''}
+            </div>
+          </td>
+          <td>
+            <div style="display:flex;align-items:center;gap:6px;font-weight:600">
+              ${flagHtml(s.flag)}<span>${esc(s.name)}</span><span style="color:var(--muted)">→</span>${flagHtml(d.flag)}<span>${esc(d.name)}</span>
+            </div>
+            <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">${[esc(l.method), l.port ? (l.port === 'ICMP' ? 'ICMP' : ':' + esc(l.port)) : '', d.ip ? esc(d.ip) : ''].filter(Boolean).join(' · ')}</div>
+          </td>
+          <td><span class="pill" style="padding:2px 8px;color:var(--muted)">${esc(chainName(l.chain))}</span></td>
+          <td>${miniSparkline(l.series, col)}</td>
+          <td>
+            <div class="mono" style="font-weight:700;color:${col}">${rttTxt}</div>
+            <div class="rtt-bar-track"><div class="rtt-bar-fill" style="width:${pct}%;background:${col}"></div></div>
+          </td>
+          <td class="mono" style="color:var(--muted)">${avgP95}</td>
+          <td class="mono" style="color:var(--muted)">${jitterTxt}</td>
+          <td class="mono" style="font-weight:600;color:${slaCol}">${slaTxt}</td>
+          <td class="mono" style="font-weight:600;color:${tcpCol}">${l.tcpFail.toFixed(2)}%</td>
+          <td class="mono" style="font-weight:600;color:${icmpCol}">${l.icmpLoss.toFixed(2)}%</td>
+        </tr>`;
+      };
+
       if (state.viewMode === 'list') {
         grid.classList.add('hidden');
         listWrap.classList.remove('hidden');
@@ -1675,44 +1821,12 @@
           listWrap.innerHTML = `<div class="empty-box" style="border:none">当前筛选条件下暂无匹配链路</div>`;
           return;
         }
-        const rowsHtml = filtered.map(l => {
-          const s = nodes[l.src], d = nodes[l.dst], col = stCol(l.status);
-          if (!s || !d) return '';
-          const sel = state.focusLinks.has(l.id);
-          const rttTxt = l.status === 'unknown' ? '--' : (l.current === null ? '超时' : `${l.current} ms`);
-          const pct = (l.current !== null && l.errMs > 0) ? Math.min(100, Math.max(4, Math.round((l.current / l.errMs) * 100))) : (l.current === null ? 100 : 0);
-          const avgP95 = (l.avg !== null && l.p95 !== null) ? `${l.avg} / ${l.p95} ms` : '--';
-          const jitterTxt = (l.jitter !== null && l.jitter !== undefined) ? `${l.jitter} ms` : '--';
-          const slaTxt = (l.sla !== null && l.sla !== undefined) ? `${l.sla.toFixed(2)}%` : '--';
-          const slaCol = (l.sla !== null && l.sla < 95) ? 'var(--err)' : (l.sla !== null && l.sla < 99.5) ? 'var(--warn)' : 'var(--ok)';
-          const tcpCol = l.tcpFail >= 10 ? 'var(--err)' : l.tcpFail > 0 ? 'var(--warn)' : 'var(--fg)';
-          const icmpCol = l.icmpLoss >= 15 ? 'var(--err)' : l.icmpLoss > 0 ? 'var(--warn)' : 'var(--fg)';
-          return `<tr data-row-link="${esc(l.id)}" class="${sel ? 'selected' : ''}">
-            <td>
-              <div style="display:flex;align-items:center;gap:6px">
-                <span class="pill" style="color:${col};padding:2px 8px"><span class="dot" style="width:6px;height:6px;background:${col}"></span>${stLbl(l.status)}</span>
-                ${l.alertEnabled === false ? '<span class="mute-tag">🔕</span>' : ''}
-              </div>
-            </td>
-            <td>
-              <div style="display:flex;align-items:center;gap:6px;font-weight:600">
-                ${flagHtml(s.flag)}<span>${esc(s.name)}</span><span style="color:var(--muted)">→</span>${flagHtml(d.flag)}<span>${esc(d.name)}</span>
-              </div>
-              <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">${[esc(l.method), l.port ? (l.port === 'ICMP' ? 'ICMP' : ':' + esc(l.port)) : '', d.ip ? esc(d.ip) : ''].filter(Boolean).join(' · ')}</div>
-            </td>
-            <td><span class="pill" style="padding:2px 8px;color:var(--muted)">${esc(chainName(l.chain))}</span></td>
-            <td>${miniSparkline(l.series, col)}</td>
-            <td>
-              <div class="mono" style="font-weight:700;color:${col}">${rttTxt}</div>
-              <div class="rtt-bar-track"><div class="rtt-bar-fill" style="width:${pct}%;background:${col}"></div></div>
-            </td>
-            <td class="mono" style="color:var(--muted)">${avgP95}</td>
-            <td class="mono" style="color:var(--muted)">${jitterTxt}</td>
-            <td class="mono" style="font-weight:600;color:${slaCol}">${slaTxt}</td>
-            <td class="mono" style="font-weight:600;color:${tcpCol}">${l.tcpFail.toFixed(2)}%</td>
-            <td class="mono" style="font-weight:600;color:${icmpCol}">${l.icmpLoss.toFixed(2)}%</td>
-          </tr>`;
-        }).join('');
+        const rowsHtml = useGroupSections
+          ? buildGroups(filtered).map(g => `
+              <tr class="group-sep-row"><td colspan="10"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>${esc(g.name)}</span>${groupSummaryHtml(g.items)}</div></td></tr>
+              ${g.items.map(renderRow).join('')}
+            `).join('')
+          : filtered.map(renderRow).join('');
         const arrowFor = key => {
           if (key === 'status') return state.detailSort === 'status' ? ' ↓' : '';
           if (state.detailSort === `${key}_desc`) return ' ↓';
@@ -1760,10 +1874,11 @@
       listWrap.classList.add('hidden');
       grid.classList.remove('hidden');
       if (!filtered.length) {
+        grid.className = 'cards-grid';
         grid.innerHTML = `<div class="empty-box" style="grid-column:1/-1">当前筛选条件下暂无匹配链路</div>`;
         return;
       }
-      grid.innerHTML = filtered.map(l => {
+      const renderCard = l => {
         const s = nodes[l.src], d = nodes[l.dst], col = stCol(l.status);
         if (!s || !d) return '';
         const sel = state.focusLinks.has(l.id);
@@ -1786,7 +1901,18 @@
             </div>
           </div>
         `;
-      }).join('');
+      };
+      if (useGroupSections) {
+        grid.className = 'group-stack';
+        grid.innerHTML = buildGroups(filtered).map(g => `
+          <div class="group-block">
+            <div class="group-block-head"><span>${esc(g.name)}</span>${groupSummaryHtml(g.items)}</div>
+            <div class="cards-grid">${g.items.map(renderCard).join('')}</div>
+          </div>`).join('');
+      } else {
+        grid.className = 'cards-grid';
+        grid.innerHTML = filtered.map(renderCard).join('');
+      }
       grid.querySelectorAll('[data-card-link]').forEach(el => {
         el.onclick = () => openCardLink(el.getAttribute('data-card-link'));
       });
@@ -3391,6 +3517,17 @@
       state.searchTimer = setTimeout(() => renderCards(getVisibleLinks()), 100);
     };
     document.getElementById('detailSort').onchange = e => { state.detailSort = e.target.value; renderCards(getVisibleLinks()); };
+    document.getElementById('detailChainSelect').onchange = e => { state.detailChain = e.target.value; renderCards(getVisibleLinks()); };
+    document.getElementById('groupViewBtn').onclick = () => {
+      state.detailGroupBy = !state.detailGroupBy;
+      localStorage.setItem('lm_detail_group', state.detailGroupBy ? '1' : '0');
+      renderCards(getVisibleLinks());
+    };
+    document.getElementById('sortResetBtn').onclick = () => {
+      if (state.detailSort === 'default') return;
+      state.detailSort = 'default';
+      renderCards(getVisibleLinks());
+    };
     document.querySelectorAll('#viewModeSeg button').forEach(b => {
       b.onclick = () => {
         state.viewMode = b.getAttribute('data-vmode');
