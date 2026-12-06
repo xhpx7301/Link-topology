@@ -254,6 +254,10 @@
     .edge-path, .node-group, .pill-group { transition: opacity 0.16s ease; cursor: pointer; }
     .editing .node-group { cursor: grab; }
     .editing .node-group.dragging { cursor: grabbing; }
+    .alignment-guide {
+      stroke: var(--primary); stroke-width: 1.5; stroke-dasharray: 5 4;
+      vector-effect: non-scaling-stroke; pointer-events: none;
+    }
     .dash-flow { animation: dashFlow var(--dash-dur, 3.6s) linear infinite; }
     .dash-flow-slow { animation: dashFlow var(--dash-slow-dur, 5.5s) linear infinite; }
     @keyframes dashFlow { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 0; } }
@@ -692,6 +696,7 @@
           <div class="edit-bar-actions">
             <button id="addNodeBtn" class="btn">+ 新增节点</button>
             <button id="addLinkBtn" class="btn">+ 新增链路</button>
+            <button id="alignmentGuidesBtn" class="btn active" aria-pressed="true" title="拖动节点时显示对齐线并吸附到同排或同列">对齐辅助线</button>
             <button id="saveLayoutBtn" class="btn solid">保存布局</button>
             <button id="restoreLayoutBtn" class="btn" title="恢复当前视图上一次保存的布局">返回上次布局</button>
             <button id="resetLayoutBtn" class="btn" title="按默认拓扑列重新排布当前视图">一键整理布局</button>
@@ -833,7 +838,9 @@
 
   <script>
     const nodeDeleteDialog = document.getElementById('nodeDeleteDialog');
+    const topoSvg = document.getElementById('topoSvg');
     const TEST_POINT_COLUMN = -1;
+    const ALIGNMENT_SNAP_PX = 8;
     const FLAG_LIST = [
       { code: 'CN', label: 'CN' }, { code: 'HK', label: 'HK' }, { code: 'TW', label: 'TW' },
       { code: 'MO', label: 'MO' }, { code: 'JP', label: 'JP' }, { code: 'SG', label: 'SG' },
@@ -887,6 +894,7 @@
       isAdmin: false,
       publicReadonly: false,
       editMode: false,
+      alignmentGuides: true,
       editingForm: false,
       drawerOpen: false,
       adminOpen: false,
@@ -1129,6 +1137,7 @@
       state.selectedNode = null;
       state.selectedLink = null;
       state.editMode = false;
+      state.drag = null;
       state.draftLayout = {};
       state.layoutDirty = false;
     }
@@ -1194,6 +1203,7 @@
       document.getElementById('targetToggleBtn').classList.toggle('hidden', ro);
       if (ro) {
         if (state.editMode) state.editMode = false;
+        state.drag = null;
         state.showPorts = false;
       }
     }
@@ -1269,6 +1279,7 @@
         b.onclick = () => {
           const next = b.getAttribute('data-chain');
           if (next === state.chain) return;
+          state.drag = null;
           state.chain = next;
           state.detailChain = 'all';
           state.autoZoom = true;
@@ -1397,7 +1408,7 @@
     }
 
     function renderTopology(links) {
-      const svg = document.getElementById('topoSvg');
+      const svg = topoSvg;
       const nodesMap = state.data.nodes;
       const { activeNodes, positions, width, height } = computeLayout(links, nodesMap);
       state.lastPositions = positions;
@@ -1690,10 +1701,28 @@
         if (!moved) break;
       }
 
+      const drag = state.editMode && state.drag?.chain === state.chain ? state.drag : null;
+      if (drag?.guides && positions[drag.nodeId]) {
+        const dragged = positions[drag.nodeId];
+        const columnGuide = drag.guides.x && positions[drag.guides.x.nodeId];
+        const rowGuide = drag.guides.y && positions[drag.guides.y.nodeId];
+        const padding = 12 / state.zoom;
+        if (columnGuide) {
+          const top = Math.max(0, Math.min(dragged.y, columnGuide.y) - padding);
+          const bottom = Math.min(height, Math.max(dragged.y + dragged.h, columnGuide.y + columnGuide.h) + padding);
+          parts.push(`<line class="alignment-guide" aria-hidden="true" x1="${dragged.cx}" x2="${dragged.cx}" y1="${top}" y2="${bottom}"/>`);
+        }
+        if (rowGuide) {
+          const left = Math.max(0, Math.min(dragged.x, rowGuide.x) - padding);
+          const right = Math.min(width, Math.max(dragged.x + dragged.w, rowGuide.x + rowGuide.w) + padding);
+          parts.push(`<line class="alignment-guide" aria-hidden="true" x1="${left}" x2="${right}" y1="${dragged.cy}" y2="${dragged.cy}"/>`);
+        }
+      }
+
       activeNodes.forEach(n => {
         const p = positions[n.id], st = nodeSt[n.id];
         const isSel = state.selectedNode === n.id, isFoc = focusNodes.has(n.id), isDim = hasFocus && !isFoc;
-        const isDragging = state.drag && state.drag.nodeId === n.id;
+        const isDragging = drag?.nodeId === n.id;
         const bc = (isSel || isDragging) ? 'var(--primary)' : st === 'error' ? 'var(--err)' : st === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--border)');
         const dc = stCol(st);
         const subRaw = state.showPorts ? (n.ip || n.role) : `${n.role}${n.sub ? ' · ' + n.sub.split('·')[0].trim() : ''}`;
@@ -1728,15 +1757,18 @@
       svg.querySelectorAll('[data-node]').forEach(el => {
         el.onpointerdown = e => {
           const nid = el.getAttribute('data-node');
-          if (!state.editMode) return;
+          if (!state.editMode || state.drag || e.button !== 0) return;
           e.stopPropagation(); e.preventDefault();
           const pos = state.lastPositions[nid];
           if (!pos) return;
           const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+          // The SVG stays mounted while its node elements are redrawn during drag.
+          svg.setPointerCapture(e.pointerId);
           state.drag = {
             nodeId: nid, chain: state.chain, pointerId: e.pointerId,
             startClientX: e.clientX, startClientY: e.clientY,
-            offsetX: point.x - pos.x + pos.columnOffset, offsetY: point.y - pos.y, moved: false,
+            offsetX: point.x - pos.x, offsetY: point.y - pos.y,
+            positions: state.lastPositions, moved: false,
           };
         };
         el.onclick = e => {
@@ -1744,7 +1776,7 @@
           if (Date.now() < state.suppressClickUntil) return;
           const nid = el.getAttribute('data-node');
           if (state.editMode) {
-            state.selectedLink = null; state.selectedNode = nid; renderAll(); openNodeEditDrawer(nid); return;
+            editTopologyNode(nid); return;
           }
           const alreadySelected = state.selectedNode === nid && !state.selectedLink;
           state.selectedLink = null; state.selectedNode = nid; renderAll();
@@ -1772,29 +1804,86 @@
       });
     }
 
+    function editTopologyNode(nodeId) {
+      state.selectedLink = null;
+      state.selectedNode = nodeId;
+      renderAll();
+      openNodeEditDrawer(nodeId);
+    }
+
+    function toLayoutPositions(positions) {
+      return Object.fromEntries(Object.entries(positions).map(([id, { x, y, columnOffset }]) => [id, { x: x - columnOffset, y }]));
+    }
+
+    function nearestAlignment(drag, axis, point, minimum, tolerance) {
+      const otherAxis = axis === 'x' ? 'y' : 'x';
+      const size = axis === 'x' ? 'w' : 'h';
+      const otherSize = axis === 'x' ? 'h' : 'w';
+      const moving = drag.positions[drag.nodeId];
+      let nearest = null;
+      for (const [nodeId, pos] of Object.entries(drag.positions)) {
+        if (nodeId === drag.nodeId) continue;
+        const value = pos[axis] + (pos[size] - moving[size]) / 2;
+        const distance = Math.abs(point[axis] - value);
+        const crossDistance = Math.abs(point[otherAxis] - pos[otherAxis] + (moving[otherSize] - pos[otherSize]) / 2);
+        if (value < minimum || distance > tolerance || crossDistance < (moving[otherSize] + pos[otherSize]) / 2) continue;
+        if (!nearest || distance < nearest.distance || (distance === nearest.distance && crossDistance < nearest.crossDistance)) {
+          nearest = { nodeId, value, distance, crossDistance };
+        }
+      }
+      return nearest;
+    }
+
     window.addEventListener('pointermove', e => {
       const drag = state.drag;
       if (!drag || e.pointerId !== drag.pointerId) return;
       if (!drag.moved && Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) <= 4) return;
-      const svg = document.getElementById('topoSvg');
-      const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
-      drag.moved = true;
-      state.autoZoom = false;
-      const x = Math.max(64, Math.round((point.x - drag.offsetX) / 4) * 4);
-      const y = Math.max(16, Math.round((point.y - drag.offsetY) / 4) * 4);
-      state.draftLayout[drag.chain] = { ...state.draftLayout[drag.chain], [drag.nodeId]: { x, y } };
+      const matrix = topoSvg.getScreenCTM();
+      const pointer = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
+      const point = { x: pointer.x - drag.offsetX, y: pointer.y - drag.offsetY };
+      const moving = drag.positions[drag.nodeId];
+      const minX = 64 + moving.columnOffset, minY = 16;
+      if (!drag.moved) {
+        drag.moved = true;
+        state.autoZoom = false;
+        // Keep the other cards at their rendered positions while editing this view.
+        state.draftLayout[drag.chain] = { ...state.draftLayout[drag.chain], ...toLayoutPositions(drag.positions) };
+      }
+      const freeX = Math.max(minX, Math.round((point.x - moving.columnOffset) / 4) * 4 + moving.columnOffset);
+      const freeY = Math.max(minY, Math.round(point.y / 4) * 4);
+      const tolerance = ALIGNMENT_SNAP_PX / Math.hypot(matrix.a, matrix.b);
+      const xGuide = state.alignmentGuides ? nearestAlignment(drag, 'x', point, minX, tolerance) : null;
+      const yGuide = state.alignmentGuides ? nearestAlignment(drag, 'y', point, minY, tolerance) : null;
+      let x = xGuide?.value ?? freeX, y = yGuide?.value ?? freeY;
+      drag.guides = { x: xGuide, y: yGuide };
+      const overlaps = (xGuide || yGuide) && Object.entries(drag.positions).some(([id, pos]) =>
+        id !== drag.nodeId && x < pos.x + pos.w && x + moving.w > pos.x && y < pos.y + pos.h && y + moving.h > pos.y);
+      if (overlaps) { x = freeX; y = freeY; drag.guides = null; }
+      state.draftLayout[drag.chain][drag.nodeId] = { x: x - moving.columnOffset, y };
       state.layoutDirty = true;
       updateEditBarUi();
       renderTopology(getVisibleLinks());
     });
     function finishNodeDrag(e) {
-      if (!state.drag || e.pointerId !== state.drag.pointerId) return;
-      const wasMoved = state.drag.moved;
+      const drag = state.drag;
+      if (!drag || e.pointerId !== drag.pointerId) return;
       state.drag = null;
-      if (wasMoved) { state.suppressClickUntil = Date.now() + 250; renderTopology(getVisibleLinks()); }
+      if (drag.moved) {
+        state.suppressClickUntil = Date.now() + 250;
+        renderTopology(getVisibleLinks());
+      } else if (e.type === 'pointerup' && state.editMode && drag.chain === state.chain) {
+        editTopologyNode(drag.nodeId);
+      }
     }
     window.addEventListener('pointerup', finishNodeDrag);
     window.addEventListener('pointercancel', finishNodeDrag);
+    topoSvg.addEventListener('lostpointercapture', e => {
+      if (e.target === e.currentTarget) finishNodeDrag(e);
+    });
+    topoSvg.addEventListener('touchstart', e => {
+      // Reserve touches starting on editable nodes for dragging, while the background can still scroll.
+      if (state.editMode && e.target.closest('.node-group') && e.cancelable) e.preventDefault();
+    }, { passive: false });
 
     function miniSparkline(series, col) {
       const pts = (series || []).filter(p => p.rtt !== null);
@@ -4067,7 +4156,7 @@
       };
     });
     document.getElementById('drawerBackdrop').onclick = () => { if (!state.editingForm) closeDrawer(); };
-    document.getElementById('topoSvg').onclick = () => { if (!state.editMode && (state.selectedNode || state.selectedLink)) { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); } };
+    topoSvg.onclick = () => { if (!state.editMode && (state.selectedNode || state.selectedLink)) { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); } };
 
     // Admin modal bindings (close via top-right button or Esc only — ignore backdrop click)
     document.getElementById('adminBtn').onclick = () => openAdmin('nodes');
@@ -4090,7 +4179,7 @@
     // Topology edit mode actions
     const toggleEditMode = () => {
       state.editMode = !state.editMode;
-      if (!state.editMode) { state.draftLayout = {}; state.layoutDirty = false; closeDrawer(); }
+      if (!state.editMode) { state.drag = null; state.draftLayout = {}; state.layoutDirty = false; closeDrawer(); }
       else { state.selectedNode = null; state.selectedLink = null; closeDrawer(); }
       renderAll();
     };
@@ -4098,6 +4187,15 @@
     document.getElementById('exitEditBtn').onclick = toggleEditMode;
     document.getElementById('addNodeBtn').onclick = openAddNodeDrawer;
     document.getElementById('addLinkBtn').onclick = openAddLinkDrawer;
+    document.getElementById('alignmentGuidesBtn').onclick = e => {
+      state.alignmentGuides = !state.alignmentGuides;
+      e.currentTarget.classList.toggle('active', state.alignmentGuides);
+      e.currentTarget.setAttribute('aria-pressed', String(state.alignmentGuides));
+      if (state.drag?.guides) {
+        state.drag.guides = null;
+        renderTopology(getVisibleLinks());
+      }
+    };
     async function persistLayout(action) {
       if (state.layoutSaving || state.drag) return;
       const chain = state.chain;
@@ -4111,8 +4209,7 @@
       }
       const body = { chain };
       if (action === 'save') {
-        body.positions = Object.fromEntries(Object.entries(state.lastPositions)
-          .map(([id, { x, y, columnOffset }]) => [id, { x: x - columnOffset, y }]));
+        body.positions = toLayoutPositions(state.lastPositions);
       }
       state.layoutSaving = true;
       updateEditBarUi();
