@@ -1245,27 +1245,55 @@
       const nodeW = 196, nodeH = 66, padL = 86, padR = 46, padY = 44, rowGap = 30;
       const colGap = numCols <= 2 ? 380 : numCols === 3 ? 230 : numCols === 4 ? 156 : 122;
       const maxRows = Math.max(1, ...byCol.map(c => c.length));
-      let height = Math.max(340, padY * 2 + maxRows * nodeH + (maxRows - 1) * rowGap);
+      const autoHeight = Math.max(340, padY * 2 + maxRows * nodeH + (maxRows - 1) * rowGap);
+      let height = autoHeight;
       let width = padL + padR + numCols * nodeW + Math.max(0, numCols - 1) * colGap;
 
       const savedChainLayout = (state.data && state.data.layout && state.data.layout[state.chain]) || {};
       const draftChainLayout = state.draftLayout[state.chain] || {};
 
       const positions = {};
+      const occupied = [];
+      const automatic = [];
+      const horizontalGap = 12, rowStep = nodeH + rowGap;
+      const sameHorizontalSpace = (x, p) => Math.abs(x - p.x) < nodeW + horizontalGap;
+      const place = (id, x, y) => {
+        const pos = { x, y, w: nodeW, h: nodeH, cx: x + nodeW / 2, cy: y + nodeH / 2 };
+        positions[id] = pos;
+        occupied.push(pos);
+        width = Math.max(width, Math.ceil(x + nodeW + 56));
+        height = Math.max(height, Math.ceil(y + nodeH + padY));
+      };
+
       byCol.forEach((colNodes, cIdx) => {
         const totalH = colNodes.length * nodeH + (colNodes.length - 1) * rowGap;
-        const startY = (height - totalH) / 2;
+        const startY = (autoHeight - totalH) / 2;
         const autoX = padL + cIdx * (nodeW + colGap);
         colNodes.forEach((n, rIdx) => {
-          const autoY = startY + rIdx * (nodeH + rowGap);
           const custom = draftChainLayout[n.id] || savedChainLayout[n.id];
-          const x = custom ? Number(custom.x) : autoX;
-          const y = custom ? Number(custom.y) : autoY;
-          positions[n.id] = { x, y, w: nodeW, h: nodeH, cx: x + nodeW/2, cy: y + nodeH/2 };
-          if (x + nodeW + 56 > width) width = Math.ceil(x + nodeW + 56);
-          if (y + nodeH + 44 > height) height = Math.ceil(y + nodeH + 44);
+          if (custom) place(n.id, Number(custom.x), Number(custom.y));
+          else automatic.push({ id: n.id, x: autoX, y: startY + rIdx * rowStep });
         });
       });
+
+      // Reserve saved positions and unobstructed slots before moving any automatic nodes.
+      const blocked = [];
+      for (const node of automatic) {
+        if (occupied.some(p => sameHorizontalSpace(node.x, p) && Math.abs(node.y - p.y) < rowStep)) {
+          blocked.push(node);
+        } else {
+          place(node.id, node.x, node.y);
+        }
+      }
+      for (const { id, x, y: preferredY } of blocked) {
+        let y = preferredY;
+        const obstacles = occupied.filter(p => sameHorizontalSpace(x, p)).sort((a, b) => a.y - b.y);
+        for (const pos of obstacles) {
+          if (y + rowStep <= pos.y) break;
+          y = Math.max(y, pos.y + rowStep);
+        }
+        place(id, x, y);
+      }
       return { activeNodes, positions, width, height };
     }
 
