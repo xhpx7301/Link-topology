@@ -36,6 +36,89 @@
       --entry: #e11d48;
       --dot: rgba(15, 23, 42, 0.10);
       --shadow: 0 18px 42px rgba(15, 23, 42, 0.14);
+      --canvas-bg: none;
+    }
+    [data-theme="aurora"] {
+      --bg: #eef2ff;
+      --surface: rgba(255, 255, 255, 0.72);
+      --card: rgba(255, 255, 255, 0.86);
+      --border: rgba(148, 163, 184, 0.35);
+      --fg: #0f172a;
+      --muted: #475569;
+      --primary: #6366f1;
+      --primary-fg: #ffffff;
+      --ok: #10b981;
+      --warn: #d97706;
+      --err: #e11d48;
+      --entry: #ec4899;
+      --dot: rgba(99, 102, 241, 0.15);
+      --shadow: 0 18px 45px rgba(79, 70, 229, 0.14);
+      --canvas-bg: radial-gradient(circle at 15% 20%, rgba(56, 189, 248, 0.28), transparent 45%),
+                   radial-gradient(circle at 85% 25%, rgba(192, 132, 252, 0.28), transparent 48%),
+                   radial-gradient(circle at 50% 90%, rgba(244, 114, 182, 0.20), transparent 50%),
+                   linear-gradient(135deg, #f0f9ff 0%, #f5f3ff 50%, #fdf2f8 100%);
+    }
+    [data-theme="cyber"] {
+      --bg: #050814;
+      --surface: #0b1124;
+      --card: #0e1630;
+      --border: #233362;
+      --fg: #e2e8f0;
+      --muted: #8da2c9;
+      --primary: #22d3ee;
+      --primary-fg: #04131c;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #fb7185;
+      --entry: #f472b6;
+      --dot: rgba(34, 211, 238, 0.18);
+      --shadow: 0 22px 54px rgba(0, 0, 0, 0.65);
+      --canvas-bg: radial-gradient(circle at 20% 15%, rgba(34, 211, 238, 0.14), transparent 40%),
+                   radial-gradient(circle at 82% 80%, rgba(168, 85, 247, 0.16), transparent 45%),
+                   linear-gradient(180deg, #070c1f 0%, #0a1026 100%);
+    }
+    [data-theme="sunset"] {
+      --bg: #120b18;
+      --surface: #1b1224;
+      --card: #22172e;
+      --border: #3b284f;
+      --fg: #f5edf9;
+      --muted: #b09bc2;
+      --primary: #fb923c;
+      --primary-fg: #1d0f05;
+      --ok: #4ade80;
+      --warn: #facc15;
+      --err: #fb7185;
+      --entry: #f43f5e;
+      --dot: rgba(251, 146, 60, 0.16);
+      --shadow: 0 22px 54px rgba(0, 0, 0, 0.6);
+      --canvas-bg: radial-gradient(circle at 18% 20%, rgba(251, 146, 60, 0.18), transparent 44%),
+                   radial-gradient(circle at 85% 75%, rgba(192, 132, 252, 0.18), transparent 48%),
+                   linear-gradient(135deg, #170e20 0%, #23132c 100%);
+    }
+    [data-theme="mint"] {
+      --bg: #eef7f4;
+      --surface: #e4f2ed;
+      --card: #ffffff;
+      --border: #c5dfd6;
+      --fg: #0d2b24;
+      --muted: #4b6e64;
+      --primary: #0d9488;
+      --primary-fg: #ffffff;
+      --ok: #16a34a;
+      --warn: #ca8a04;
+      --err: #dc2626;
+      --entry: #e11d48;
+      --dot: rgba(13, 148, 136, 0.15);
+      --shadow: 0 18px 42px rgba(13, 75, 62, 0.12);
+      --canvas-bg: radial-gradient(circle at 15% 25%, rgba(45, 212, 191, 0.18), transparent 45%),
+                   radial-gradient(circle at 85% 80%, rgba(52, 211, 153, 0.16), transparent 45%),
+                   linear-gradient(135deg, #f2fbf8 0%, #ecfdf5 100%);
+    }
+    [data-theme="aurora"] body {
+      background: radial-gradient(circle at 12% 10%, rgba(56, 189, 248, 0.22), transparent 40%),
+                  radial-gradient(circle at 88% 12%, rgba(192, 132, 252, 0.22), transparent 42%),
+                  var(--bg);
     }
     * { box-sizing: border-box; }
     body {
@@ -149,9 +232,22 @@
     }
     .canvas-head { border-bottom: 1px solid var(--border); }
     .canvas-foot { border-top: 1px solid var(--border); color: var(--muted); }
+    .dot-grid-wrap { position: relative; overflow: hidden; background: var(--canvas-bg, transparent); }
+    .canvas-bg-img {
+      position: absolute; inset: 0; background-size: cover; background-position: center;
+      pointer-events: none; z-index: 0; transform: scale(1.04);
+    }
+    .canvas-bg-mask {
+      position: absolute; inset: 0; background: var(--card); pointer-events: none; z-index: 1;
+    }
     .dot-grid {
+      position: relative; z-index: 2;
       background-image: radial-gradient(var(--dot) 1px, transparent 1px);
       background-size: 22px 22px; overflow-x: auto; user-select: none; touch-action: pan-x pan-y;
+    }
+    [data-theme="cyber"] .dot-grid {
+      background-image: linear-gradient(var(--dot) 1px, transparent 1px), linear-gradient(90deg, var(--dot) 1px, transparent 1px);
+      background-size: 28px 28px;
     }
     .dot-grid svg { display: block; margin: 0 auto; }
     .edge-path, .node-group, .pill-group { transition: opacity 0.18s ease; cursor: pointer; }
@@ -164,13 +260,87 @@
     .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
     .legend span { display: inline-flex; align-items: center; gap: 6px; }
     .zoom-box {
-      display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
-      border-radius: 8px; border: 1px solid var(--border); background: var(--card);
+      display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px;
+      border-radius: 9px; border: 1px solid var(--border); background: var(--card);
     }
     .zoom-box button {
-      border: none; background: transparent; color: var(--fg); cursor: pointer; padding: 2px 5px; font-size: 13px;
+      border: none; background: transparent; color: var(--fg); cursor: pointer; padding: 2px 6px; font-size: 13px; border-radius: 6px;
     }
-    .zoom-box button:hover { color: var(--primary); }
+    .zoom-box button:hover { color: var(--primary); background: var(--surface); }
+    .zoom-input {
+      width: 44px; border: 1px solid transparent; background: transparent; color: var(--fg);
+      font-size: 12px; text-align: right; outline: none; padding: 2px 3px; border-radius: 5px;
+      -moz-appearance: textfield;
+    }
+    .zoom-input::-webkit-inner-spin-button, .zoom-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+    .zoom-input:hover, .zoom-input:focus { border-color: var(--primary); background: var(--surface); }
+
+    /* Custom Styled Dropdown (.cselect) replacing native <select> */
+    .cselect { position: relative; display: inline-block; width: 100%; }
+    .cselect.inline { width: auto; min-width: 148px; }
+    .cselect-btn {
+      width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 11px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--fg); font-size: 13px; font-family: inherit;
+      cursor: pointer; text-align: left; transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .cselect.inline .cselect-btn { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
+    .cselect-btn:hover, .cselect.open .cselect-btn { border-color: var(--primary); }
+    .cselect.open .cselect-btn { box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
+    .cselect-btn svg { flex-shrink: 0; color: var(--muted); transition: transform 0.15s ease; }
+    .cselect.open .cselect-btn svg { transform: rotate(180deg); color: var(--primary); }
+    .cselect-menu {
+      position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 80;
+      background: var(--card); border: 1px solid var(--border); border-radius: 11px;
+      box-shadow: var(--shadow); padding: 4px; max-height: 240px; overflow-y: auto;
+      display: none; flex-direction: column; gap: 2px;
+    }
+    .cselect.open .cselect-menu { display: flex; }
+    .cselect-opt {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 10px; border-radius: 8px; border: none; background: transparent;
+      color: var(--fg); font-size: 12.5px; font-family: inherit; cursor: pointer; text-align: left; width: 100%;
+    }
+    .cselect-opt:hover { background: var(--surface); }
+    .cselect-opt.active { background: color-mix(in srgb, var(--primary) 15%, var(--surface)); color: var(--primary); font-weight: 600; }
+
+    /* Modern pill toggle switch */
+    .switch-row input[type="checkbox"] {
+      appearance: none; -webkit-appearance: none; width: 34px; height: 19px; border-radius: 999px;
+      background: var(--border); position: relative; cursor: pointer; transition: background 0.18s ease; flex-shrink: 0;
+    }
+    .switch-row input[type="checkbox"]::after {
+      content: ""; position: absolute; top: 2px; left: 2px; width: 15px; height: 15px; border-radius: 50%;
+      background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.28); transition: transform 0.18s ease;
+    }
+    .switch-row input[type="checkbox"]:checked { background: var(--primary); }
+    .switch-row input[type="checkbox"]:checked::after { transform: translateX(15px); }
+
+    /* Theme & Wallpaper Popover */
+    .theme-pop-wrap { position: relative; }
+    .theme-popover {
+      position: absolute; right: 0; top: calc(100% + 8px); z-index: 60; width: 320px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      box-shadow: var(--shadow); padding: 14px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .theme-swatches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .swatch-btn {
+      display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 7px 6px;
+      border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--fg);
+      font-size: 11.5px; cursor: pointer;
+    }
+    .swatch-btn.active { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 22%, transparent); font-weight: 600; }
+    .swatch-dot { width: 100%; height: 22px; border-radius: 6px; border: 1px solid rgba(128,128,128,0.2); }
+    .range-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--muted); }
+    .range-row input[type="range"] { flex: 1; accent-color: var(--primary); cursor: pointer; }
+    .path-card {
+      border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+      padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .path-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 12px; padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--border);
+    }
 
     /* Cards grid */
     .section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -291,7 +461,16 @@
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
       padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
     }
-    .switch-row input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer; }
+    .chain-chip {
+      display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+      font-size: 12px; cursor: pointer; transition: all 0.15s ease; user-select: none;
+    }
+    .chain-chip input { display: none; }
+    .chain-chip:has(input:checked) {
+      border-color: var(--primary); color: var(--primary); font-weight: 600;
+      background: color-mix(in srgb, var(--primary) 14%, var(--surface));
+    }
     .flag-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
     .flag-opt {
       display: flex; align-items: center; justify-content: center; gap: 5px;
@@ -396,7 +575,10 @@
           </div>
           <button id="adminBtn" class="btn">后台管理</button>
           <button id="editTopoBtn" class="btn">编辑拓扑</button>
-          <button id="themeBtn" class="btn">浅色</button>
+          <div class="theme-pop-wrap">
+            <button id="themeBtn" class="btn">外观主题</button>
+            <div id="themePopover" class="theme-popover hidden" onclick="event.stopPropagation()"></div>
+          </div>
           <button id="refreshBtn" class="btn">刷新</button>
           <button id="adminLoginBtn" class="btn solid hidden">管理员登录</button>
           <button id="logoutBtn" class="btn">退出</button>
@@ -444,8 +626,12 @@
             <span id="graphCount" class="pill mono" style="color:var(--muted)">节点 0 · 实测链路 0</span>
           </div>
         </div>
-        <div class="dot-grid">
-          <svg id="topoSvg" role="img" aria-label="全网链路拓扑图"></svg>
+        <div class="dot-grid-wrap">
+          <div id="canvasBgImg" class="canvas-bg-img hidden"></div>
+          <div id="canvasBgMask" class="canvas-bg-mask hidden"></div>
+          <div class="dot-grid">
+            <svg id="topoSvg" role="img" aria-label="全网链路拓扑图"></svg>
+          </div>
         </div>
         <div class="canvas-foot">
           <div class="legend">
@@ -456,10 +642,11 @@
             <span><span class="dot" style="background:var(--muted)"></span>等待上报 / 离线</span>
           </div>
           <div class="zoom-box mono">
-            <button id="zoomOutBtn">−</button>
-            <span id="zoomLabel" style="color:var(--muted);min-width:40px;text-align:center">100%</span>
-            <button id="zoomInBtn">+</button>
-            <button id="zoomResetBtn" style="border-left:1px solid var(--border);padding-left:7px">⌖</button>
+            <button id="zoomOutBtn" title="缩小">−</button>
+            <input id="zoomInput" type="number" class="zoom-input mono" min="30" max="200" step="1" value="100" aria-label="缩放百分比" />
+            <span style="color:var(--muted);font-size:12px">%</span>
+            <button id="zoomInBtn" title="放大">+</button>
+            <button id="zoomResetBtn" title="自适应画布" style="border-left:1px solid var(--border);padding-left:7px">⌖</button>
           </div>
         </div>
       </section>
@@ -549,6 +736,15 @@
     const flagHtml = code => `<svg width="18" height="12" viewBox="0 0 18 12" style="display:inline-block;flex-shrink:0;border-radius:2px;vertical-align:-1px">${FLAG_INNER[code] || FLAG_INNER.HK}</svg>`;
     const flagSvg = (code, x, y) => `<g transform="translate(${x},${y})">${FLAG_INNER[code] || FLAG_INNER.HK}</g>`;
 
+    const THEMES = [
+      { id: 'dark', name: '深空暗夜', bg: 'linear-gradient(135deg,#0f172a,#1e293b)' },
+      { id: 'light', name: '云白极简', bg: 'linear-gradient(135deg,#f8fafc,#e2e8f0)' },
+      { id: 'aurora', name: '极光靛蓝', bg: 'linear-gradient(135deg,#08142b,#1e1b4b 55%,#0f766e)' },
+      { id: 'cyber', name: '赛博网格', bg: 'linear-gradient(135deg,#09090b,#18181b 58%,#0e7490)' },
+      { id: 'sunset', name: '暖橘暮光', bg: 'linear-gradient(135deg,#1c1210,#3b1d17 55%,#9a3412)' },
+      { id: 'mint', name: '薄荷青苔', bg: 'linear-gradient(135deg,#ecfdf5,#d1fae5 60%,#6ee7b7)' },
+    ];
+
     const state = {
       chain: 'all',
       range: '30m',
@@ -557,6 +753,11 @@
       showPorts: false,
       zoom: 1,
       autoZoom: true,
+      theme: localStorage.getItem('lm_theme') || 'dark',
+      bgImage: localStorage.getItem('lm_bg_image') || '',
+      bgOpacity: Number(localStorage.getItem('lm_bg_opacity') ?? 0.35),
+      bgBlur: Number(localStorage.getItem('lm_bg_blur') ?? 2),
+      themePopOpen: false,
       isAdmin: false,
       publicReadonly: false,
       editMode: false,
@@ -567,7 +768,8 @@
       activeCmd: null,
       eventsCache: null,
       backupsCache: null,
-      e2eSummary: '', // { title, cmd, note }
+      e2eSummary: '',
+      upstreamSummary: '',
       layoutDirty: false,
       draftLayout: {},
       selectedNode: null,
@@ -584,6 +786,168 @@
       lastPositions: {},
       toastTimer: null,
     };
+
+    function syncZoomInput() {
+      const zi = document.getElementById('zoomInput');
+      if (zi && document.activeElement !== zi) zi.value = Math.round(state.zoom * 100);
+    }
+
+    function applyThemeAndBg() {
+      const validIds = THEMES.map(t => t.id);
+      const th = validIds.includes(state.theme) ? state.theme : 'dark';
+      state.theme = th;
+      document.documentElement.setAttribute('data-theme', th);
+      const bgEl = document.getElementById('canvasBgImg');
+      const maskEl = document.getElementById('canvasBgMask');
+      if (bgEl && maskEl) {
+        const imgUrl = (state.bgImage || '').trim();
+        if (imgUrl) {
+          bgEl.classList.remove('hidden');
+          maskEl.classList.remove('hidden');
+          bgEl.style.backgroundImage = `url("${imgUrl.replace(/"/g, '\\"')}")`;
+          bgEl.style.filter = `blur(${Math.max(0, Math.min(20, Number(state.bgBlur) || 0))}px)`;
+          const vis = Math.max(0.05, Math.min(0.92, Number(state.bgOpacity) || 0.35));
+          maskEl.style.opacity = String((1 - vis).toFixed(2));
+        } else {
+          bgEl.classList.add('hidden');
+          maskEl.classList.add('hidden');
+          bgEl.style.backgroundImage = '';
+        }
+      }
+    }
+
+    function closeAllCustomSelects(except = null) {
+      document.querySelectorAll('.cselect.open').forEach(el => {
+        if (el !== except) el.classList.remove('open');
+      });
+    }
+
+    function enhanceSelects(root = document) {
+      const checkSvg = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3.5 8.5 6.8 11.8 12.8 4.8"/></svg>';
+      const chevSvg = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 6 8 10 12 6"/></svg>';
+      root.querySelectorAll('select').forEach(sel => {
+        if (sel.dataset.cselectDone) {
+          if (typeof sel._syncCSelect === 'function') sel._syncCSelect();
+          return;
+        }
+        sel.dataset.cselectDone = '1';
+        const wrap = document.createElement('div');
+        wrap.className = 'cselect' + (sel.classList.contains('sort-mini') ? ' inline' : '');
+        sel.parentNode.insertBefore(wrap, sel);
+        wrap.appendChild(sel);
+        sel.style.display = 'none';
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'cselect-btn';
+        btn.innerHTML = `<span class="cselect-lbl"></span>${chevSvg}`;
+        const menu = document.createElement('div');
+        menu.className = 'cselect-menu';
+        wrap.appendChild(btn);
+        wrap.appendChild(menu);
+
+        const sync = () => {
+          const curOpt = sel.options[sel.selectedIndex] || sel.options[0];
+          btn.querySelector('.cselect-lbl').textContent = curOpt ? curOpt.textContent : '';
+          menu.innerHTML = [...sel.options].map((o, idx) => `
+            <button type="button" class="cselect-opt ${idx === sel.selectedIndex ? 'active' : ''}" data-cidx="${idx}">
+              <span>${esc(o.textContent)}</span>${idx === sel.selectedIndex ? checkSvg : ''}
+            </button>`).join('');
+          menu.querySelectorAll('.cselect-opt').forEach(ob => {
+            ob.onclick = e => {
+              e.stopPropagation();
+              const idx = Number(ob.getAttribute('data-cidx'));
+              if (sel.selectedIndex !== idx) {
+                sel.selectedIndex = idx;
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+              }
+              sync();
+              wrap.classList.remove('open');
+            };
+          });
+        };
+        sel._syncCSelect = sync;
+        sync();
+        btn.onclick = e => {
+          e.stopPropagation();
+          const willOpen = !wrap.classList.contains('open');
+          closeAllCustomSelects(wrap);
+          wrap.classList.toggle('open', willOpen);
+        };
+      });
+    }
+
+    function isEmbeddedReverseHop(prevLink, curLink) {
+      return Boolean(prevLink && prevLink.probeMode === 'echo' && curLink && curLink.probeNode && curLink.probeNode === curLink.dst);
+    }
+
+    function computeUpstreamPaths(links, targetId) {
+      const nodes = (state.data && state.data.nodes) || {};
+      if (!targetId || !nodes[targetId]) return [];
+      const incomingAll = links.filter(l => l.dst === targetId);
+      if (!incomingAll.length) return [];
+
+      // Collect all upstream edges reachable backwards from targetId
+      const seedChains = new Set(incomingAll.map(l => l.chain));
+      const upEdges = [];
+      const seenEdge = new Set();
+      const q = [targetId];
+      const visited = new Set([targetId]);
+      while (q.length) {
+        const cur = q.shift();
+        links.forEach(l => {
+          if (!seedChains.has(l.chain)) return;
+          if (l.dst === cur) {
+            if (!seenEdge.has(l.id)) { seenEdge.add(l.id); upEdges.push(l); }
+            if (!visited.has(l.src)) { visited.add(l.src); q.push(l.src); }
+          }
+        });
+      }
+      if (!upEdges.length) return [];
+
+      const dstSet = new Set(upEdges.map(l => l.dst));
+      const roots = [...new Set(upEdges.map(l => l.src))].filter(id => !dstSet.has(id));
+      const results = [];
+      const dfs = (cur, pathNodes, pathLinks, seen) => {
+        if (cur === targetId) {
+          let total = 0;
+          let valid = true;
+          let realCount = 0;
+          const segParts = [];
+          pathLinks.forEach((lk, i) => {
+            if (lk.isMirror) return;
+            if (lk.current === null || lk.status === 'unknown') { valid = false; return; }
+            const val = Number(lk.current);
+            const prev = i > 0 ? pathLinks[i - 1] : null;
+            if (isEmbeddedReverseHop(prev, lk)) {
+              if (segParts.length) segParts[segParts.length - 1] += ` (含末段 ${val}ms)`;
+              else segParts.push(`含末段 ${val}ms`);
+            } else {
+              total += val;
+              realCount += 1;
+              segParts.push(`${val}ms`);
+            }
+          });
+          if (valid && realCount > 0) {
+            results.push({
+              nodes: pathNodes,
+              total: Math.round(total * 10) / 10,
+              hops: realCount,
+              breakdown: segParts.join(' + '),
+            });
+          }
+          return;
+        }
+        upEdges.filter(l => l.src === cur).forEach(l => {
+          if (seen.has(l.dst)) return;
+          const ns = new Set(seen); ns.add(l.dst);
+          dfs(l.dst, [...pathNodes, l.dst], [...pathLinks, l], ns);
+        });
+      };
+      roots.forEach(r => dfs(r, [r], [], new Set([r])));
+      results.sort((a, b) => a.total - b.total);
+      return results;
+    }
 
     const stCol = s => s === 'error' ? 'var(--err)' : s === 'warning' ? 'var(--warn)' : s === 'ok' ? 'var(--ok)' : 'var(--muted)';
     const stLbl = s => s === 'error' ? '异常' : s === 'warning' ? '告警' : s === 'ok' ? '正常' : '未知';
@@ -646,6 +1010,13 @@
         const r = await fetch(`/api/topology?range=${encodeURIComponent(state.range)}`);
         if (r.status === 401) { checkAuth(); return; }
         state.data = await r.json();
+        if (state.data.ui && localStorage.getItem('lm_theme_local') !== '1') {
+          state.theme = state.data.ui.theme || 'dark';
+          state.bgImage = state.data.ui.bgImage || '';
+          state.bgOpacity = Number(state.data.ui.bgOpacity ?? 0.35);
+          state.bgBlur = Number(state.data.ui.bgBlur ?? 2);
+          applyThemeAndBg();
+        }
         const validChains = ['all', ...(state.data.chains || []).map(c => c.id)];
         if (!validChains.includes(state.chain)) state.chain = 'all';
         document.getElementById('connDot').style.background = 'var(--ok)';
@@ -764,7 +1135,7 @@
         const availW = Math.max(320, svg.parentElement.clientWidth - 16);
         state.zoom = Math.min(1, Math.max(0.5, Math.floor((availW / width) * 100) / 100));
       }
-      document.getElementById('zoomLabel').textContent = `${Math.round(state.zoom * 100)}%`;
+      syncZoomInput();
 
       svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
       svg.setAttribute('width', Math.round(width * state.zoom));
@@ -809,8 +1180,18 @@
 
       state.focusLinks = focusLinks;
 
-      // Compute end-to-end total RTT across traced multi-hop path(s)
+      // Compute upstream cumulative RTT to selected node & end-to-end RTT across multi-hop path(s)
       state.e2eSummary = '';
+      state.upstreamSummary = '';
+      if (hasFocus && state.selectedNode) {
+        const upPaths = computeUpstreamPaths(links, state.selectedNode);
+        if (upPaths.length === 1) {
+          state.upstreamSummary = ` · 前置至当前 ≈ ${upPaths[0].total.toFixed(1)} ms`;
+        } else if (upPaths.length > 1) {
+          const lo = upPaths[0].total.toFixed(1), hi = upPaths[upPaths.length - 1].total.toFixed(1);
+          state.upstreamSummary = lo === hi ? ` · 前置至当前 ≈ ${lo} ms` : ` · 前置至当前 ${lo} ~ ${hi} ms`;
+        }
+      }
       if (hasFocus && focusLinks.size >= 2) {
         const subLinks = links.filter(l => focusLinks.has(l.id));
         const subReal = subLinks.filter(l => !l.isMirror);
@@ -819,27 +1200,31 @@
           const dsts = new Set(subLinks.map(l => l.dst));
           const roots = [...srcs].filter(id => !dsts.has(id));
           const leaves = new Set([...dsts].filter(id => !srcs.has(id)));
-          const totals = [];
-          const dfs = (cur, accRtt, realHops, seen) => {
-            const outs = subLinks.filter(l => l.src === cur);
-            if (!outs.length || leaves.has(cur)) {
-              if (realHops >= 2) totals.push(Math.round(accRtt * 10) / 10);
-              return;
+          const hasDownstream = !state.selectedNode || !leaves.has(state.selectedNode);
+          if (hasDownstream) {
+            const totals = [];
+            const dfs = (cur, accRtt, realHops, prevLink, seen) => {
+              const outs = subLinks.filter(l => l.src === cur);
+              if (!outs.length || leaves.has(cur)) {
+                if (realHops >= 2) totals.push(Math.round(accRtt * 10) / 10);
+                return;
+              }
+              outs.forEach(l => {
+                if (seen.has(l.dst)) return;
+                if (!l.isMirror && (l.current === null || l.status === 'unknown')) return;
+                const embedded = isEmbeddedReverseHop(prevLink, l);
+                const nextRtt = (l.isMirror || embedded) ? accRtt : (accRtt + Number(l.current || 0));
+                const nextHops = (l.isMirror || embedded) ? realHops : (realHops + 1);
+                const nextSeen = new Set(seen); nextSeen.add(l.dst);
+                dfs(l.dst, nextRtt, nextHops, l, nextSeen);
+              });
+            };
+            roots.forEach(r => dfs(r, 0, 0, null, new Set([r])));
+            if (totals.length === 1) state.e2eSummary = ` · 端到端全程 ≈ ${totals[0].toFixed(1)} ms`;
+            else if (totals.length > 1) {
+              const lo = Math.min(...totals).toFixed(1), hi = Math.max(...totals).toFixed(1);
+              state.e2eSummary = lo === hi ? ` · 端到端全程 ≈ ${lo} ms` : ` · 端到端全程 ${lo} ~ ${hi} ms`;
             }
-            outs.forEach(l => {
-              if (seen.has(l.dst)) return;
-              if (!l.isMirror && (l.current === null || l.status === 'unknown')) return;
-              const nextRtt = l.isMirror ? accRtt : (accRtt + Number(l.current || 0));
-              const nextHops = l.isMirror ? realHops : (realHops + 1);
-              const nextSeen = new Set(seen); nextSeen.add(l.dst);
-              dfs(l.dst, nextRtt, nextHops, nextSeen);
-            });
-          };
-          roots.forEach(r => dfs(r, 0, 0, new Set([r])));
-          if (totals.length === 1) state.e2eSummary = ` · 端到端全程 ≈ ${totals[0].toFixed(1)} ms`;
-          else if (totals.length > 1) {
-            const lo = Math.min(...totals).toFixed(1), hi = Math.max(...totals).toFixed(1);
-            state.e2eSummary = lo === hi ? ` · 端到端全程 ≈ ${lo} ms` : ` · 端到端全程 ${lo} ~ ${hi} ms`;
           }
         }
       }
@@ -915,7 +1300,7 @@
         parts.push(`<g class="edge-path" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.16 : 1}"><path d="${pathD}" fill="none" stroke="transparent" stroke-width="14"/><path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${sw}" ${dash ? `stroke-dasharray="${dash}"` : ''} class="${dashCls}" marker-end="${marker}"/>${flowDot}</g>`);
         if (!l.isMirror) {
           const mutePrefix = l.alertEnabled === false ? '🔕 ' : '';
-          const lbl = l.status === 'unknown' ? `${mutePrefix}等待` : (l.current === null ? `${mutePrefix}断连` : (state.showPorts ? `${mutePrefix}${l.current}ms :${l.port}` : `${mutePrefix}${l.current} ms`));
+          const lbl = l.status === 'unknown' ? `${mutePrefix}等待` : (l.current === null ? `${mutePrefix}断连` : (state.showPorts ? `${mutePrefix}${l.current}ms ${l.port === 'ICMP' ? 'ICMP' : ':' + l.port}` : `${mutePrefix}${l.current} ms`));
           const pw = Math.max(58, lbl.length * 7.6 + 16), ph = 22;
           pills.push({ l, lbl, pw, ph, mx, my, isFoc, isDim });
         }
@@ -1103,7 +1488,9 @@
         b.onclick = () => { state.detailFilter = b.getAttribute('data-df'); renderCards(getVisibleLinks()); };
       });
 
-      document.getElementById('detailSort').value = state.detailSort;
+      const sortSel = document.getElementById('detailSort');
+      sortSel.value = state.detailSort;
+      if (typeof sortSel._syncCSelect === 'function') sortSel._syncCSelect();
       document.querySelectorAll('#viewModeSeg button').forEach(b => b.classList.toggle('active', b.getAttribute('data-vmode') === state.viewMode));
 
       const filtered = filterAndSortLinks(realLinks, nodes);
@@ -1146,7 +1533,7 @@
               <div style="display:flex;align-items:center;gap:6px;font-weight:600">
                 ${flagHtml(s.flag)}<span>${esc(s.name)}</span><span style="color:var(--muted)">→</span>${flagHtml(d.flag)}<span>${esc(d.name)}</span>
               </div>
-              <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">${esc(l.method)} · :${esc(l.port)} · ${esc(d.ip || '')}</div>
+              <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">${esc(l.method)} · ${l.port === 'ICMP' ? 'ICMP' : ':' + esc(l.port)} · ${esc(d.ip || '')}</div>
             </td>
             <td><span class="pill" style="padding:2px 8px;color:var(--muted)">${esc(chainName(l.chain))}</span></td>
             <td>${miniSparkline(l.series, col)}</td>
@@ -1245,13 +1632,32 @@
             return `<button data-jump="${esc(l.id)}" class="peer-btn">
               <div style="min-width:0">
                 <div style="display:flex;align-items:center;gap:6px;font-weight:600"><span>${dir==='out'?'→':'←'}</span>${flagHtml(peer.flag)}<span>${esc(peer.name)}</span>${l.alertEnabled===false?'<span class="mute-tag">静音</span>':''}</div>
-                <div style="font-size:12px;color:var(--muted);margin-top:3px">${esc(l.method)} · :${esc(l.port)} · ${esc(peer.ip)}</div>
+                <div style="font-size:12px;color:var(--muted);margin-top:3px">${esc(l.method)} · ${l.port === 'ICMP' ? 'ICMP' : ':' + esc(l.port)} · ${esc(peer.ip)}</div>
               </div>
               <div style="text-align:right;flex-shrink:0">
                 <div class="mono" style="font-weight:600;color:${col}">${val}</div>
                 <div style="font-size:12px;color:var(--muted)">${stLbl(l.status)}</div>
               </div>
             </button>`;
+          }).join('')}
+        </div>`;
+
+      const upPaths = computeUpstreamPaths(links, nodeId);
+      const upHtml = !upPaths.length ? '' : `
+        <div class="path-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px">
+            <strong style="color:var(--fg)">前置至当前节点累计延迟 (${upPaths.length} 条路径)</strong>
+            <span style="color:var(--muted)">已自动剔除穿透重叠段</span>
+          </div>
+          ${upPaths.map(p => {
+            const chainNames = p.nodes.map(nid => esc(nodes[nid]?.name || nid)).join(' → ');
+            return `<div class="path-item">
+              <div style="min-width:0">
+                <div style="font-weight:500;color:var(--fg);word-break:break-word">${chainNames}</div>
+                <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">${esc(p.breakdown)}</div>
+              </div>
+              <div class="mono" style="font-weight:700;color:var(--primary);flex-shrink:0">${p.total.toFixed(1)} ms</div>
+            </div>`;
           }).join('')}
         </div>`;
 
@@ -1268,6 +1674,7 @@
             <button id="closeDrawerBtn" class="btn">关闭</button>
           </div>
         </div>
+        ${upHtml}
         ${mkList('出站探测链路', outL, 'out')}
         ${mkList('入站关联链路', inL, 'in')}
         <div class="note-box"><strong style="color:var(--fg)">云端同步探针：</strong>上游节点自动拉取后台最新探测目标（0 MB 空闲常驻），通过 HTTPS 推送至主控端保存 7 天历史。</div>
@@ -1302,8 +1709,8 @@
 
     function renderChainCheckboxes(selectedChains) {
       return getChains().map(c => `
-        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:var(--fg)">
-          <input type="checkbox" name="chain_${esc(c.id)}" ${(selectedChains||[]).includes(c.id)?'checked':''} />${esc(c.name)}
+        <label class="chain-chip">
+          <input type="checkbox" name="chain_${esc(c.id)}" ${(selectedChains||[]).includes(c.id)?'checked':''} /><span>${esc(c.name)}</span>
         </label>`).join('');
     }
 
@@ -1410,6 +1817,7 @@
           }
         } catch (err) { showToast(err.message, 'err'); }
       };
+      enhanceSelects(drawer);
       document.getElementById('drawerBackdrop').classList.remove('hidden');
       drawer.classList.remove('hidden');
     }
@@ -1487,6 +1895,7 @@
           await fetchData();
         } catch (err) { showToast(err.message, 'err'); }
       };
+      enhanceSelects(drawer);
       document.getElementById('drawerBackdrop').classList.remove('hidden');
       drawer.classList.remove('hidden');
     }
@@ -1527,7 +1936,7 @@
         <div class="drawer-head">
           <div style="min-width:0">
             <h3>${flagHtml(s.flag)}<span>${esc(s.name)}</span><span style="color:var(--muted)">→</span>${flagHtml(d.flag)}<span>${esc(d.name)}</span></h3>
-            <p class="mono">探针：${esc(l.method)} (:${esc(l.port)}) · IP ${esc(d.ip)}</p>
+            <p class="mono">探针：${esc(l.method)} (${l.port === 'ICMP' ? 'ICMP' : ':' + esc(l.port)}) · IP ${esc(d.ip)}</p>
           </div>
           <div class="drawer-actions">
             ${state.isAdmin ? '<button id="editLinkBtn" class="btn">编辑</button>' : ''}
@@ -1572,6 +1981,7 @@
       if (!s || !d) return;
       state.editingForm = true; state.drawerOpen = true;
       const chainOpts = getChains().map(c => `<option value="${esc(c.id)}" ${l.chain===c.id?'selected':''}>${esc(c.name)}</option>`).join('');
+      const probeNodeOpts = `<option value="">默认源节点（${esc(s.name)}）</option>` + Object.values(nodes).map(n => `<option value="${esc(n.id)}" ${l.probeNode===n.id?'selected':''}>${esc(n.name)} (${esc(n.id)})</option>`).join('');
       const drawer = document.getElementById('detailDrawer');
       drawer.innerHTML = `
         <div class="drawer-head">
@@ -1583,11 +1993,11 @@
         </div>
         <form id="linkEditForm" class="form-grid">
           <div class="note-box" style="border-color:var(--primary)">
-            <strong style="color:var(--fg)">云端自动下发：</strong>修改下方真实探测目标与端口后，源节点「${esc(s.name)}」的探针将在 30 秒内自动同步生效，无需 SSH 改配置。
+            <strong style="color:var(--fg)">云端自动下发：</strong>修改下方真实探测目标与端口后，对应执行节点的探针将在 30 秒内自动同步生效，无需 SSH 改配置。
           </div>
           <div class="form-row2">
             <div class="field"><label>真实探测目标（IP 或域名）</label><input name="probeHost" class="input mono" value="${esc(l.probeHost || '')}" placeholder="如：198.51.100.10" /></div>
-            <div class="field"><label>真实探测端口</label><input name="probePort" type="number" min="1" max="65535" class="input mono" value="${l.probePort || 443}" required /></div>
+            <div class="field"><label>真实探测端口（ICMP 模式填 0）</label><input name="probePort" type="number" min="0" max="65535" class="input mono" value="${l.probeMode==='icmp' ? 0 : (l.probePort ?? 443)}" required /></div>
           </div>
           <div class="form-row2">
             <div class="field">
@@ -1595,9 +2005,14 @@
               <select name="probeMode" class="select">
                 <option value="tcp" ${(l.probeMode||'tcp')==='tcp'?'selected':''}>TCP 握手 (TCPing)</option>
                 <option value="echo" ${l.probeMode==='echo'?'selected':''}>1B Echo 穿透测速</option>
+                <option value="icmp" ${l.probeMode==='icmp'?'selected':''}>ICMP Ping (纯延迟 / 反向探测)</option>
               </select>
             </div>
             <div class="field"><label>界面探测方式标签</label><input name="method" class="input" value="${esc(l.method)}" maxlength="20" /></div>
+          </div>
+          <div class="field">
+            <label>执行探针节点（默认由源节点探测；反向测速可指定为目标节点）</label>
+            <select name="probeNode" class="select">${probeNodeOpts}</select>
           </div>
           <div class="form-row2">
             <label class="switch-row" style="cursor:pointer"><span style="font-size:12px">IPv6 探测</span><input type="checkbox" name="probeIpv6" ${l.probeIpv6 ? 'checked' : ''} /></label>
@@ -1637,14 +2052,16 @@
       document.getElementById('linkEditForm').onsubmit = async e => {
         e.preventDefault();
         const fd = new FormData(e.target);
-        const pp = Number(fd.get('probePort'));
+        const mode = fd.get('probeMode');
+        const pp = mode === 'icmp' ? 0 : Number(fd.get('probePort'));
         try {
           await apiPost('/api/topology/link/update', {
             id: l.id,
             probeHost: String(fd.get('probeHost')).trim(),
             probePort: pp,
-            port: String(pp),
-            probeMode: fd.get('probeMode'),
+            port: mode === 'icmp' ? 'ICMP' : String(pp),
+            probeMode: mode,
+            probeNode: String(fd.get('probeNode') || '').trim(),
             probeIpv6: Boolean(fd.get('probeIpv6')),
             probeIcmp: Boolean(fd.get('probeIcmp')),
             warnMs: Number(fd.get('warnMs')),
@@ -1662,6 +2079,7 @@
           else { const updated = getVisibleLinks().find(x => x.id === l.id); if (updated) openLinkDrawer(updated); else closeDrawer(); }
         } catch (err) { showToast(err.message, 'err'); }
       };
+      enhanceSelects(drawer);
       document.getElementById('drawerBackdrop').classList.remove('hidden');
       drawer.classList.remove('hidden');
     }
@@ -1672,22 +2090,23 @@
       state.editingForm = true; state.drawerOpen = true;
       const defaultChain = state.chain === 'all' ? (getChains()[0]?.id || '') : state.chain;
       const opts = nodesArr.map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.id)})</option>`).join('');
+      const probeNodeOpts = `<option value="">默认源节点</option>${opts}`;
       const chainOpts = getChains().map(c => `<option value="${esc(c.id)}" ${defaultChain===c.id?'selected':''}>${esc(c.name)}</option>`).join('');
       const drawer = document.getElementById('detailDrawer');
       drawer.innerHTML = `
         <div class="drawer-head">
-          <div><h3>+ 新增探测链路</h3><p>填写目标 IP/端口后自动云端下发至源节点探针，无需 SSH 配置</p></div>
+          <div><h3>+ 新增探测链路</h3><p>填写目标 IP/端口后自动云端下发至对应节点探针，无需 SSH 配置</p></div>
           <button id="closeDrawerBtn" class="btn">关闭</button>
         </div>
         <form id="addLinkForm" class="form-grid">
           <div class="field"><label>链路 ID（英文唯一标识）</label><input name="id" class="input mono" placeholder="如：ah-us" required pattern="[a-z0-9][a-z0-9_-]{1,31}" /></div>
           <div class="form-row2">
-            <div class="field"><label>源节点（探测发起方）</label><select name="src" class="select">${opts}</select></div>
-            <div class="field"><label>目标节点（被探测方）</label><select name="dst" class="select">${opts}</select></div>
+            <div class="field"><label>源节点（连线起点）</label><select name="src" class="select">${opts}</select></div>
+            <div class="field"><label>目标节点（连线终点）</label><select name="dst" class="select">${opts}</select></div>
           </div>
           <div class="form-row2">
-            <div class="field"><label>真实探测目标（IP 或域名）</label><input name="probeHost" class="input mono" placeholder="如：1.2.3.4 或 ddns.example.com" required /></div>
-            <div class="field"><label>探测端口</label><input name="probePort" type="number" min="1" max="65535" class="input mono" value="443" required /></div>
+            <div class="field"><label>真实探测目标（IP 或域名）</label><input name="probeHost" class="input mono" placeholder="如：198.51.100.10 或 ddns.example.com" required /></div>
+            <div class="field"><label>探测端口（ICMP 模式填 0）</label><input name="probePort" id="addProbePort" type="number" min="0" max="65535" class="input mono" value="443" required /></div>
           </div>
           <div class="form-row2">
             <div class="field"><label>所属分组</label><select name="chain" class="select">${chainOpts}</select></div>
@@ -1696,8 +2115,13 @@
               <select name="probeMode" id="addProbeMode" class="select">
                 <option value="tcp">TCP 握手 (TCPing)</option>
                 <option value="echo">1B Echo 穿透测速</option>
+                <option value="icmp">ICMP Ping (纯延迟 / 反向探测)</option>
               </select>
             </div>
+          </div>
+          <div class="field">
+            <label>执行探针节点（留空则由源节点发起，反向探测可指定目标节点）</label>
+            <select name="probeNode" class="select">${probeNodeOpts}</select>
           </div>
           <div class="form-row2">
             <div class="field"><label>界面方式标签</label><input name="method" id="addMethodLbl" class="input" value="TCPing" maxlength="20" /></div>
@@ -1727,21 +2151,25 @@
       const dstSel = drawer.querySelector('select[name="dst"]');
       if (dstSel && nodesArr.length > 1) dstSel.selectedIndex = 1;
       document.getElementById('addProbeMode').onchange = e => {
-        document.getElementById('addMethodLbl').value = e.target.value === 'echo' ? '穿透测速' : 'TCPing';
+        const m = e.target.value;
+        document.getElementById('addMethodLbl').value = m === 'echo' ? '穿透测速' : m === 'icmp' ? '反向ICMP' : 'TCPing';
+        if (m === 'icmp') document.getElementById('addProbePort').value = 0;
       };
       document.getElementById('closeDrawerBtn').onclick = closeDrawer;
       document.getElementById('cancelAddLinkBtn').onclick = closeDrawer;
       document.getElementById('addLinkForm').onsubmit = async e => {
         e.preventDefault();
         const fd = new FormData(e.target);
-        const pp = Number(fd.get('probePort'));
+        const mode = fd.get('probeMode');
+        const pp = mode === 'icmp' ? 0 : Number(fd.get('probePort'));
         try {
           await apiPost('/api/topology/link/add', {
             id: String(fd.get('id')).trim().toLowerCase(),
             src: fd.get('src'), dst: fd.get('dst'), chain: fd.get('chain'),
             probeHost: String(fd.get('probeHost')).trim(),
-            probePort: pp, port: String(pp),
-            probeMode: fd.get('probeMode'),
+            probePort: pp, port: mode === 'icmp' ? 'ICMP' : String(pp),
+            probeMode: mode,
+            probeNode: String(fd.get('probeNode') || '').trim(),
             probeIpv6: Boolean(fd.get('probeIpv6')),
             probeIcmp: Boolean(fd.get('probeIcmp')),
             method: fd.get('method'),
@@ -1749,11 +2177,12 @@
             staleSec: Number(fd.get('staleSec')),
             alertEnabled: Boolean(fd.get('alertEnabled')), note: fd.get('note'),
           });
-          showToast('链路已创建，源节点探针将在 30 秒内自动开始探测');
+          showToast('链路已创建，探针将在 30 秒内自动开始探测');
           closeDrawer();
           await fetchData();
         } catch (err) { showToast(err.message, 'err'); }
       };
+      enhanceSelects(drawer);
       document.getElementById('drawerBackdrop').classList.remove('hidden');
       drawer.classList.remove('hidden');
     }
@@ -1833,7 +2262,7 @@
           </div>` : '';
 
         const rows = nodes.map(n => {
-          const outCnt = realLinks.filter(l => l.src === n.id).length;
+          const outCnt = realLinks.filter(l => (l.probeNode || l.src) === n.id).length;
           const hb = hbs[n.id];
           const lastAny = hb ? Math.max(hb.lastConfigTs || 0, hb.lastPushTs || 0) : 0;
           const online = lastAny > 0 && (nowSec - lastAny) <= 300;
@@ -1849,7 +2278,7 @@
             <td class="mono" style="color:var(--muted)">${esc(n.id)}</td>
             <td>${esc(n.role)}</td>
             <td class="mono">${esc(n.ip || '-')}</td>
-            <td>${outCnt} 条出站</td>
+            <td>${outCnt} 条任务</td>
             <td>${stBadge}</td>
             <td>
               <div style="display:flex;gap:5px">
@@ -1905,7 +2334,8 @@
         const rows = realLinks.map(l => {
           const s = state.data.nodes[l.src], d = state.data.nodes[l.dst];
           const col = stCol(l.status);
-          const targetDisp = l.probeHost ? `${l.probeHost}:${l.probePort}` : '<span style="color:var(--warn)">未填真实目标</span>';
+          const runner = l.probeNode && l.probeNode !== l.src ? ` <span style="color:var(--primary)">(由 ${esc(state.data.nodes[l.probeNode]?.name || l.probeNode)} 执行)</span>` : '';
+          const targetDisp = l.probeHost ? `${esc(l.probeHost)}${l.probeMode==='icmp' ? ' (ICMP)' : ':' + esc(l.probePort)}${runner}` : '<span style="color:var(--warn)">未填真实目标</span>';
           return `<tr>
             <td><div style="display:flex;align-items:center;gap:5px;font-weight:600">${s?flagHtml(s.flag):''}<span>${esc(s?.name||l.src)}</span><span style="color:var(--muted)">→</span>${d?flagHtml(d.flag):''}<span>${esc(d?.name||l.dst)}</span></div></td>
             <td>${esc(chainName(l.chain))}</td>
@@ -2320,7 +2750,7 @@
       document.getElementById('flowToggleBtn').classList.toggle('active', state.flowAnim);
       document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
       document.getElementById('targetToggleBtn').classList.toggle('active', state.showPorts);
-      document.getElementById('zoomLabel').textContent = `${Math.round(state.zoom * 100)}%`;
+      syncZoomInput();
 
       updateEditBarUi();
       renderTopology(links);
@@ -2330,7 +2760,7 @@
         hint.textContent = '编辑模式：拖动节点调位置 · 点击节点/连线直接编辑';
         clr.classList.add('hidden');
       } else if (state.selectedNode && state.data.nodes[state.selectedNode]) {
-        hint.textContent = `当前节点：${state.data.nodes[state.selectedNode].name}${state.e2eSummary}（再次点击查看详情）`;
+        hint.textContent = `当前节点：${state.data.nodes[state.selectedNode].name}${state.upstreamSummary}${state.e2eSummary}（再次点击查看详情）`;
         clr.classList.remove('hidden');
       } else if (state.selectedLink) {
         const lk = links.find(x => x.id === state.selectedLink);
@@ -2371,25 +2801,183 @@
       localStorage.setItem('lm_flow_anim', state.flowAnim ? '1' : '0');
       renderAll();
     };
-    document.getElementById('themeBtn').onclick = () => {
-      const cur = document.documentElement.getAttribute('data-theme');
-      const next = cur === 'dark' ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', next);
-      document.getElementById('themeBtn').textContent = next === 'dark' ? '浅色' : '深色';
-      localStorage.setItem('lm_theme', next);
-    };
-    if (localStorage.getItem('lm_theme') === 'light') {
-      document.documentElement.setAttribute('data-theme', 'light');
-      document.getElementById('themeBtn').textContent = '深色';
+    function renderThemePopover() {
+      const pop = document.getElementById('themePopover');
+      if (!state.themePopOpen) { pop.classList.add('hidden'); return; }
+      pop.classList.remove('hidden');
+      const swatches = THEMES.map(t => `
+        <button type="button" class="swatch-btn ${state.theme === t.id ? 'active' : ''}" data-pick-theme="${t.id}">
+          <span class="swatch-dot" style="background:${t.bg}"></span>
+          <span>${t.name}</span>
+        </button>`).join('');
+      const opPct = Math.round((Number(state.bgOpacity) || 0.35) * 100);
+      const blurPx = Math.round(Number(state.bgBlur) || 0);
+      pop.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <strong style="font-size:13px">外观主题与画布背景</strong>
+          <button type="button" id="closeThemePopBtn" class="btn sm">收起</button>
+        </div>
+        <div class="theme-swatches">${swatches}</div>
+        <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
+          <div style="font-size:12px;color:var(--muted);font-weight:500">拓扑画布自定义背景图</div>
+          <div style="display:flex;gap:6px">
+            <input id="bgUrlInput" type="text" class="input" style="font-size:12px;padding:6px 9px" placeholder="输入图片 URL (https://...)" value="${esc(state.bgImage.startsWith('data:') ? '' : state.bgImage)}" />
+            <button type="button" id="applyBgUrlBtn" class="btn sm solid" style="flex-shrink:0">应用</button>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" id="uploadBgBtn" class="btn sm">上传本地图片</button>
+            <input type="file" id="bgFileInput" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
+            <button type="button" id="clearBgBtn" class="btn sm">清除背景图</button>
+            ${state.isAdmin ? '<button type="button" id="saveUiGlobalBtn" class="btn sm solid" style="margin-left:auto">设为全站默认</button>' : ''}
+          </div>
+          <div class="range-row">
+            <span>可见度</span>
+            <input id="bgOpRange" type="range" min="10" max="90" step="5" value="${opPct}" />
+            <span id="bgOpVal" class="mono" style="width:34px;text-align:right">${opPct}%</span>
+          </div>
+          <div class="range-row">
+            <span>模糊度</span>
+            <input id="bgBlurRange" type="range" min="0" max="16" step="1" value="${blurPx}" />
+            <span id="bgBlurVal" class="mono" style="width:34px;text-align:right">${blurPx}px</span>
+          </div>
+        </div>
+      `;
+      const persistLocal = () => {
+        localStorage.setItem('lm_theme_local', '1');
+        localStorage.setItem('lm_theme', state.theme);
+        if (!state.bgImage.startsWith('data:')) localStorage.setItem('lm_bg_image', state.bgImage);
+        localStorage.setItem('lm_bg_opacity', String(state.bgOpacity));
+        localStorage.setItem('lm_bg_blur', String(state.bgBlur));
+      };
+      document.getElementById('closeThemePopBtn').onclick = () => { state.themePopOpen = false; renderThemePopover(); };
+      pop.querySelectorAll('[data-pick-theme]').forEach(b => {
+        b.onclick = () => {
+          state.theme = b.getAttribute('data-pick-theme');
+          persistLocal();
+          applyThemeAndBg();
+          renderThemePopover();
+        };
+      });
+      document.getElementById('applyBgUrlBtn').onclick = () => {
+        const u = document.getElementById('bgUrlInput').value.trim();
+        if (u && !/^https?:\/\/|^\/api\/bg-image/.test(u)) { showToast('请输入有效的 http(s) 图片地址', 'err'); return; }
+        state.bgImage = u;
+        persistLocal();
+        applyThemeAndBg();
+        showToast(u ? '已应用背景图' : '已清空背景图');
+      };
+      const bgFile = document.getElementById('bgFileInput');
+      document.getElementById('uploadBgBtn').onclick = () => bgFile.click();
+      bgFile.onchange = () => {
+        const f = bgFile.files[0];
+        if (!f) return;
+        if (f.size > 3 * 1024 * 1024) { showToast('图片大小不能超过 3 MB', 'err'); bgFile.value = ''; return; }
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const dataUrl = reader.result;
+          if (state.isAdmin) {
+            try {
+              const res = await apiPost('/api/admin/bg-upload', { data: dataUrl });
+              state.bgImage = res.url || '/api/bg-image';
+              persistLocal();
+              applyThemeAndBg();
+              renderThemePopover();
+              showToast('背景图已上传并同步至服务端');
+            } catch (err) { showToast(err.message, 'err'); }
+          } else {
+            state.bgImage = dataUrl;
+            applyThemeAndBg();
+            showToast('已应用本地背景预览');
+          }
+          bgFile.value = '';
+        };
+        reader.readAsDataURL(f);
+      };
+      document.getElementById('clearBgBtn').onclick = async () => {
+        state.bgImage = '';
+        localStorage.removeItem('lm_bg_image');
+        persistLocal();
+        applyThemeAndBg();
+        if (state.isAdmin) {
+          try { await apiPost('/api/admin/bg-clear', {}); } catch {}
+        }
+        renderThemePopover();
+        showToast('已清除自定义背景图');
+      };
+      document.getElementById('bgOpRange').oninput = e => {
+        const v = Number(e.target.value);
+        document.getElementById('bgOpVal').textContent = `${v}%`;
+        state.bgOpacity = +(v / 100).toFixed(2);
+        persistLocal();
+        applyThemeAndBg();
+      };
+      document.getElementById('bgBlurRange').oninput = e => {
+        const v = Number(e.target.value);
+        document.getElementById('bgBlurVal').textContent = `${v}px`;
+        state.bgBlur = v;
+        persistLocal();
+        applyThemeAndBg();
+      };
+      const saveGlobalBtn = document.getElementById('saveUiGlobalBtn');
+      if (saveGlobalBtn) {
+        saveGlobalBtn.onclick = async () => {
+          if (state.bgImage.startsWith('data:')) { showToast('请先重新上传图片再设为全站默认', 'err'); return; }
+          try {
+            await apiPost('/api/admin/ui', {
+              theme: state.theme,
+              bgImage: state.bgImage,
+              bgOpacity: state.bgOpacity,
+              bgBlur: state.bgBlur,
+            });
+            localStorage.removeItem('lm_theme_local');
+            showToast('已将当前主题与背景设为全站默认');
+          } catch (err) { showToast(err.message, 'err'); }
+        };
+      }
     }
+
+    document.getElementById('themeBtn').onclick = e => {
+      e.stopPropagation();
+      closeAllCustomSelects();
+      state.themePopOpen = !state.themePopOpen;
+      renderThemePopover();
+    };
+    document.addEventListener('click', () => {
+      closeAllCustomSelects();
+      if (state.themePopOpen) { state.themePopOpen = false; renderThemePopover(); }
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        closeAllCustomSelects();
+        if (state.themePopOpen) { state.themePopOpen = false; renderThemePopover(); }
+      }
+    });
+    applyThemeAndBg();
+    enhanceSelects(document);
+
     document.querySelectorAll('#rangeTabs button').forEach(b => {
       b.onclick = () => { state.range = b.getAttribute('data-range'); fetchData(); };
     });
     document.getElementById('refreshBtn').onclick = fetchData;
     document.getElementById('curveToggleBtn').onclick = () => { state.smooth = !state.smooth; renderAll(); };
     document.getElementById('targetToggleBtn').onclick = () => { state.showPorts = !state.showPorts; renderAll(); };
-    document.getElementById('zoomInBtn').onclick = () => { state.autoZoom = false; state.zoom = Math.min(1.4, +(state.zoom+0.1).toFixed(2)); renderAll(); };
-    document.getElementById('zoomOutBtn').onclick = () => { state.autoZoom = false; state.zoom = Math.max(0.5, +(state.zoom-0.1).toFixed(2)); renderAll(); };
+    const applyZoomPercent = raw => {
+      const n = parseInt(raw, 10);
+      if (Number.isNaN(n)) { syncZoomInput(); return; }
+      const clamped = Math.max(30, Math.min(200, n));
+      state.autoZoom = false;
+      state.zoom = +(clamped / 100).toFixed(2);
+      renderAll();
+      syncZoomInput();
+    };
+    const zoomInEl = document.getElementById('zoomInput');
+    zoomInEl.addEventListener('change', () => applyZoomPercent(zoomInEl.value));
+    zoomInEl.addEventListener('blur', () => applyZoomPercent(zoomInEl.value));
+    zoomInEl.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); applyZoomPercent(zoomInEl.value); zoomInEl.blur(); }
+    });
+    document.getElementById('zoomInBtn').onclick = () => { state.autoZoom = false; state.zoom = Math.min(2.0, +(state.zoom+0.1).toFixed(2)); renderAll(); };
+    document.getElementById('zoomOutBtn').onclick = () => { state.autoZoom = false; state.zoom = Math.max(0.3, +(state.zoom-0.1).toFixed(2)); renderAll(); };
     document.getElementById('zoomResetBtn').onclick = () => { state.autoZoom = true; renderAll(); };
     let resizeTimer = null;
     window.addEventListener('resize', () => {

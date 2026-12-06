@@ -30,9 +30,10 @@ for LINE in $TSV_DATA; do
   LID="$(printf '%s' "$LINE" | awk -F '\t' '{print $1}')"
   HOST="$(printf '%s' "$LINE" | awk -F '\t' '{print $2}')"
   PORT="$(printf '%s' "$LINE" | awk -F '\t' '{print $3}')"
+  MODE="$(printf '%s' "$LINE" | awk -F '\t' '{print $4}')"
   IPV6="$(printf '%s' "$LINE" | awk -F '\t' '{print $5}')"
   DO_ICMP="$(printf '%s' "$LINE" | awk -F '\t' '{print $6}')"
-  [ -n "$LID" ] && [ -n "$HOST" ] && [ -n "$PORT" ] || continue
+  [ -n "$LID" ] && [ -n "$HOST" ] || continue
 
   if [ "$IPV6" = "1" ]; then
     URL="https://[${HOST}]:${PORT}"
@@ -42,20 +43,39 @@ for LINE in $TSV_DATA; do
     PING_BIN="ping"
   fi
 
-  TC="$(curl -sk --connect-timeout 3 --max-time 4 -o /dev/null -w '%{time_connect}' "$URL" 2>/dev/null || printf '0')"
-  RTT_MS="$(awk -v t="$TC" 'BEGIN { if (t+0 > 0) printf "%.2f", (t+0)*1000; else print "null" }')"
-  if [ "$RTT_MS" != "null" ]; then OK="true"; else OK="false"; fi
-
   SENT=0
   LOST=0
-  if [ "$DO_ICMP" != "0" ]; then
-    PING_OUT="$($PING_BIN -c 3 -W 2 "$HOST" 2>/dev/null || true)"
+  if [ "$MODE" = "icmp" ]; then
+    PING_OUT="$($PING_BIN -c 4 -W 2 "$HOST" 2>/dev/null || true)"
     SENT="$(printf '%s\n' "$PING_OUT" | awk '/packets transmitted/{print $1; exit}')"
     RECV="$(printf '%s\n' "$PING_OUT" | awk '/packets transmitted/{print $4; exit}')"
     SENT="${SENT:-0}"
     RECV="${RECV:-0}"
     LOST=$((SENT - RECV))
     [ "$LOST" -ge 0 ] || LOST=0
+    AVG_MS="$(printf '%s\n' "$PING_OUT" | awk -F'[=/]' '/min\/avg\/max/{gsub(/ /,"",$5); printf "%.2f", $5+0; exit}')"
+    if [ -n "$AVG_MS" ] && [ "$RECV" -gt 0 ]; then
+      OK="true"
+      RTT_MS="$AVG_MS"
+    else
+      OK="false"
+      RTT_MS="null"
+    fi
+  else
+    [ -n "$PORT" ] || continue
+    TC="$(curl -sk --connect-timeout 3 --max-time 4 -o /dev/null -w '%{time_connect}' "$URL" 2>/dev/null || printf '0')"
+    RTT_MS="$(awk -v t="$TC" 'BEGIN { if (t+0 > 0) printf "%.2f", (t+0)*1000; else print "null" }')"
+    if [ "$RTT_MS" != "null" ]; then OK="true"; else OK="false"; fi
+
+    if [ "$DO_ICMP" != "0" ]; then
+      PING_OUT="$($PING_BIN -c 3 -W 2 "$HOST" 2>/dev/null || true)"
+      SENT="$(printf '%s\n' "$PING_OUT" | awk '/packets transmitted/{print $1; exit}')"
+      RECV="$(printf '%s\n' "$PING_OUT" | awk '/packets transmitted/{print $4; exit}')"
+      SENT="${SENT:-0}"
+      RECV="${RECV:-0}"
+      LOST=$((SENT - RECV))
+      [ "$LOST" -ge 0 ] || LOST=0
+    fi
   fi
 
   ITEM="{\"ts\":${TS},\"link_id\":\"${LID}\",\"ok\":${OK},\"rtt_ms\":${RTT_MS},\"icmp_sent\":${SENT},\"icmp_lost\":${LOST}}"

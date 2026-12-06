@@ -15,6 +15,7 @@ Features:
 
 from __future__ import annotations
 
+import base64
 import copy
 import datetime as dt
 import hashlib
@@ -202,10 +203,13 @@ def _normalize_topology(data: dict) -> dict:
             probe_port = int(l.get("probePort", int(re.sub(r"\D", "", port_str) or "443")))
         except (ValueError, TypeError):
             probe_port = 443
-        probe_port = max(1, min(65535, probe_port))
+        probe_port = max(0, min(65535, probe_port))
         probe_host = str(l.get("probeHost", "")).strip()[:128]
-        probe_mode = str(l.get("probeMode", "echo" if method in ("1B Echo", "穿透测速") else "tcp")).strip().lower()
-        if probe_mode not in ("tcp", "echo"):
+        probe_node = str(l.get("probeNode", "")).strip()[:40]
+        if probe_node and probe_node not in nodes:
+            probe_node = ""
+        probe_mode = str(l.get("probeMode", "echo" if method in ("1B Echo", "穿透测速") else ("icmp" if method in ("ICMP", "反向ICMP") else "tcp"))).strip().lower()
+        if probe_mode not in ("tcp", "echo", "icmp"):
             probe_mode = "tcp"
         probe_ipv6 = bool(l.get("probeIpv6", (":" in probe_host) or method == "TCPing6"))
         probe_icmp = bool(l.get("probeIcmp", True))
@@ -217,6 +221,7 @@ def _normalize_topology(data: dict) -> dict:
             "chain": chain,
             "method": method,
             "port": port_str,
+            "probeNode": probe_node,
             "probeHost": probe_host,
             "probePort": probe_port,
             "probeMode": probe_mode,
@@ -694,12 +699,20 @@ def compute_topology_payload(range_key: str, is_admin: bool = True) -> dict:
                 "message": f"链路 {src_name} → {dst_name} {('异常' if l['status']=='error' else '告警')}：当前 {rtt_s}，近 5 分钟失败率 {l['recentFail']:.1f}%，近 5 分钟 ICMP 丢包 {l['recentIcmpLoss']:.1f}%",
             })
 
+    uicfg = cfg.get("ui", {})
+    ui_settings = {
+        "theme": str(uicfg.get("theme", "")),
+        "bgImage": str(uicfg.get("bg_image", "")),
+        "bgOpacity": float(uicfg.get("bg_opacity", 0.35)),
+        "bgBlur": int(uicfg.get("bg_blur", 4)),
+    }
+
     if not is_admin:
         # Strip sensitive target hosts and admin metadata for public read-only view
         sanitized_links = []
         for l in out_links:
             c = dict(l)
-            for secret_k in ("probeHost", "probePort", "probeMode", "probeIpv6", "probeIcmp"):
+            for secret_k in ("probeNode", "probeHost", "probePort", "probeMode", "probeIpv6", "probeIcmp"):
                 c.pop(secret_k, None)
             sanitized_links.append(c)
         return {
@@ -707,6 +720,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True) -> dict:
             "now_cst": dt.datetime.fromtimestamp(now, CST).strftime("%m/%d %H:%M:%S"),
             "range": range_key,
             "readonly": True,
+            "ui": ui_settings,
             "chains": chains,
             "nodes": nodes,
             "links": sanitized_links,
@@ -773,6 +787,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True) -> dict:
         "alertSettings": safe_alert_settings,
         "alertChannels": alert_channels,
         "backupSettings": backup_settings,
+        "ui": ui_settings,
         "alerts": active_alerts,
     }
 
@@ -1436,7 +1451,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _read_json(self) -> dict | None:
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if length <= 0 or length > 524288:
+            if length <= 0 or length > 5242880:
                 return None
             return json.loads(self.rfile.read(length).decode("utf-8"))
         except Exception:
@@ -1563,6 +1578,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(raw)
             return
 
+        if path == "/api/bg-image":
+            cfg = get_config()
+            if not self._is_authenticated() and not cfg.get("public_readonly", False):
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            mime_map = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
+            found = None
+            for ext, mime in mime_map.items():
+                p = DATA_DIR / f"custom-bg{ext}"
+                if p.exists():
+                    found = (p, mime)
+                    break
+            if not found:
+                self._send_json(404, {"error": "not_found"})
+                return
+            raw = found[0].read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", found[1])
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
         if path == "/api/admin/export":
             if not self._require_auth():
                 return
@@ -1585,7 +1624,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             topo = get_topology_snapshot()
             targets = []
             for l in topo["links"]:
-                if l.get("mirror_of") or l["src"] != node_id:
+                owner_node = l.get("probeNode") or l["src"]
+                if l.get("mirror_of") or owner_node != node_id:
                     continue
                 host = str(l.get("probeHost", "")).strip()
                 if not host:
@@ -1705,7 +1745,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 meta = link_map.get(lid)
                 if not meta or meta.get("mirror_of"):
                     continue
-                seen_srcs.add(meta["src"])
+                seen_srcs.add(meta.get("probeNode") or meta["src"])
                 ts = int(item.get("ts", now))
                 if abs(now - ts) > 300:
                     ts = now
@@ -1861,6 +1901,81 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except (ValueError, TypeError):
                 self._send_json(400, {"ok": False, "error": "备份参数无效"})
                 return
+            save_config(cfg)
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/admin/ui":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            cfg = get_config()
+            uicfg = cfg.setdefault("ui", {})
+            if "theme" in body:
+                t = str(body["theme"]).strip().lower()
+                if t in ("", "dark", "light", "aurora", "cyber", "sunset", "mint"):
+                    uicfg["theme"] = t
+            if "bgImage" in body:
+                bg = str(body["bgImage"]).strip()[:500]
+                if not bg or bg.startswith("https://") or bg.startswith("http://") or bg.startswith("/api/bg-image"):
+                    uicfg["bg_image"] = bg
+            if "bgOpacity" in body:
+                try:
+                    uicfg["bg_opacity"] = round(max(0.0, min(0.95, float(body["bgOpacity"]))), 2)
+                except (ValueError, TypeError):
+                    pass
+            if "bgBlur" in body:
+                try:
+                    uicfg["bg_blur"] = max(0, min(24, int(body["bgBlur"])))
+                except (ValueError, TypeError):
+                    pass
+            save_config(cfg)
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/admin/bg-upload":
+            if not self._require_auth():
+                return
+            body = self._read_json() or {}
+            data_url = str(body.get("data_url", ""))
+            m = re.match(r"^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$", data_url)
+            if not m:
+                self._send_json(400, {"ok": False, "error": "仅支持 PNG / JPG / WebP / GIF 图片"})
+                return
+            ext_raw = m.group(1)
+            ext = ".jpg" if ext_raw in ("jpeg", "jpg") else f".{ext_raw}"
+            try:
+                img_bytes = base64.b64decode(m.group(2))
+            except Exception:
+                self._send_json(400, {"ok": False, "error": "图片编码无效"})
+                return
+            if len(img_bytes) > 3 * 1024 * 1024:
+                self._send_json(400, {"ok": False, "error": "图片大小不能超过 3 MB"})
+                return
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            for old_ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                old_p = DATA_DIR / f"custom-bg{old_ext}"
+                if old_p.exists():
+                    old_p.unlink()
+            out_p = DATA_DIR / f"custom-bg{ext}"
+            out_p.write_bytes(img_bytes)
+            os.chmod(out_p, 0o644)
+            url = f"/api/bg-image?v={int(time.time())}"
+            cfg = get_config()
+            cfg.setdefault("ui", {})["bg_image"] = url
+            save_config(cfg)
+            self._send_json(200, {"ok": True, "url": url})
+            return
+
+        if path == "/api/admin/bg-clear":
+            if not self._require_auth():
+                return
+            for old_ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                old_p = DATA_DIR / f"custom-bg{old_ext}"
+                if old_p.exists():
+                    old_p.unlink()
+            cfg = get_config()
+            cfg.setdefault("ui", {})["bg_image"] = ""
             save_config(cfg)
             self._send_json(200, {"ok": True})
             return
@@ -2048,6 +2163,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                 probe_redeploy = True
                         if l["dst"] == nid:
                             l["dst"] = new_id
+                        if l.get("probeNode") == nid:
+                            l["probeNode"] = new_id
+                            probe_redeploy = True
                     for cmap in TOPOLOGY_STATE["layout"].values():
                         if nid in cmap:
                             cmap[new_id] = cmap.pop(nid)
@@ -2158,16 +2276,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 target["method"] = str(body.get("method", target["method"])).strip()[:20] or target["method"]
                 target["port"] = str(body.get("port", target["port"])).strip()[:16] or target["port"]
                 target["note"] = str(body.get("note", target["note"])).strip()[:240]
+                if "probeNode" in body:
+                    pn = str(body.get("probeNode", "")).strip()
+                    target["probeNode"] = pn if pn in TOPOLOGY_STATE["nodes"] else ""
                 if "probeHost" in body:
                     target["probeHost"] = str(body.get("probeHost", "")).strip()[:128]
                 if "probePort" in body:
                     try:
-                        target["probePort"] = max(1, min(65535, int(body["probePort"])))
+                        target["probePort"] = max(0, min(65535, int(body["probePort"])))
                     except (ValueError, TypeError):
                         pass
                 if "probeMode" in body:
                     pm = str(body["probeMode"]).strip().lower()
-                    if pm in ("tcp", "echo"):
+                    if pm in ("tcp", "echo", "icmp"):
                         target["probeMode"] = pm
                 if "probeIpv6" in body:
                     target["probeIpv6"] = bool(body["probeIpv6"])
@@ -2208,14 +2329,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 err_ms = max(warn_ms, int(body.get("errMs", 120)))
                 stale_sec = max(60, int(body.get("staleSec", 180)))
                 port_str = str(body.get("port", "443")).strip()[:16] or "443"
-                probe_port = max(1, min(65535, int(body.get("probePort", int(re.sub(r"\D", "", port_str) or "443")))))
+                probe_port = max(0, min(65535, int(body.get("probePort", int(re.sub(r"\D", "", port_str) or "443")))))
             except (ValueError, TypeError):
                 self._send_json(400, {"ok": False, "error": "端口或阈值必须为整数"})
                 return
             method = str(body.get("method", "TCPing")).strip()[:20] or "TCPing"
             probe_host = str(body.get("probeHost", "")).strip()[:128]
-            probe_mode = str(body.get("probeMode", "echo" if method in ("1B Echo", "穿透测速") else "tcp")).strip().lower()
-            if probe_mode not in ("tcp", "echo"):
+            probe_node = str(body.get("probeNode", "")).strip()[:40]
+            probe_mode = str(body.get("probeMode", "echo" if method in ("1B Echo", "穿透测速") else ("icmp" if method in ("ICMP", "反向ICMP") else "tcp"))).strip().lower()
+            if probe_mode not in ("tcp", "echo", "icmp"):
                 probe_mode = "tcp"
             probe_ipv6 = bool(body.get("probeIpv6", (":" in probe_host) or method == "TCPing6"))
             probe_icmp = bool(body.get("probeIcmp", True))
@@ -2237,6 +2359,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "chain": chain,
                     "method": method,
                     "port": port_str,
+                    "probeNode": probe_node if probe_node in TOPOLOGY_STATE["nodes"] else "",
                     "probeHost": probe_host,
                     "probePort": probe_port,
                     "probeMode": probe_mode,

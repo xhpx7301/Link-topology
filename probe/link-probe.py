@@ -96,7 +96,7 @@ def probe_tcp_or_echo(host: str, port: int, mode: str, ipv6: bool, timeout: floa
             pass
 
 
-def probe_icmp(host: str, ipv6: bool, count: int = 3) -> tuple[int, int]:
+def probe_icmp(host: str, ipv6: bool, count: int = 3) -> tuple[int, int, float | None]:
     if ipv6:
         cmds = [
             ["ping", "-6", "-c", str(count), "-i", "0.2", "-W", "2", host],
@@ -114,21 +114,30 @@ def probe_icmp(host: str, ipv6: bool, count: int = 3) -> tuple[int, int]:
             if m:
                 sent = int(m.group(1))
                 recvd = int(m.group(2))
-                return sent, max(0, sent - recvd)
+                avg_rtt = None
+                mr = re.search(r"=\s*[\d.]+/([\d.]+)/[\d.]+", res.stdout)
+                if mr and recvd > 0:
+                    avg_rtt = round(float(mr.group(1)), 2)
+                return sent, max(0, sent - recvd), avg_rtt
         except Exception:
             continue
-    return 0, 0
+    return 0, 0, None
 
 
 def run_target(t: dict) -> dict:
     host = str(t["host"]).strip()
-    port = int(t["port"])
+    port = int(t.get("port") or 0)
     mode = str(t.get("mode", "tcp")).lower()
     ipv6 = bool(t.get("ipv6", ":" in host))
     do_icmp = bool(t.get("icmp", True))
 
-    ok, rtt = probe_tcp_or_echo(host, port, mode, ipv6, float(t.get("timeout", 3.0)))
-    sent, lost = probe_icmp(host, ipv6, int(t.get("icmp_count", 3))) if do_icmp else (0, 0)
+    if mode == "icmp":
+        sent, lost, avg_rtt = probe_icmp(host, ipv6, int(t.get("icmp_count", 4)))
+        ok = sent > 0 and lost < sent and avg_rtt is not None
+        rtt = avg_rtt if ok else None
+    else:
+        ok, rtt = probe_tcp_or_echo(host, port, mode, ipv6, float(t.get("timeout", 3.0)))
+        sent, lost, _ = probe_icmp(host, ipv6, int(t.get("icmp_count", 3))) if do_icmp else (0, 0, None)
     return {
         "ts": int(time.time()),
         "link_id": t["link_id"],
