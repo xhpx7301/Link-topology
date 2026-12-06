@@ -24,6 +24,7 @@ import hmac
 import html
 import http.cookies
 import http.server
+import ipaddress
 import json
 import os
 import re
@@ -53,6 +54,7 @@ CST = dt.timezone(dt.timedelta(hours=8))
 
 VALID_FLAGS = {"CN", "HK", "TW", "MO", "JP", "SG", "US", "DE", "GB", "KR"}
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
+DEFAULT_TRUSTED_PROXY_CIDRS = ("127.0.0.0/8", "::1/128")
 
 # Generic starter topology used ONLY on brand-new installations when topology.json does not exist
 DEFAULT_CHAINS: list[dict] = [
@@ -144,6 +146,83 @@ def get_config() -> dict:
         return copy.deepcopy(CONFIG_CACHE)
 
 
+def _mask_host_display(host: str) -> str:
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return ""
+    if address.version == 6 and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    if address.version == 4:
+        return ".".join(str(address).split(".")[:2]) + ".*.*"
+    return ":".join(address.exploded.split(":")[:2]) + ":*:*" if not address.scope_id else "IPv6"
+
+
+def _normalize_display_ip(value: object) -> str:
+    ip = str(value or "").strip()
+    # Preserve masked values in existing topologies and mask any stored literals.
+    if ip == "IPv6" or ("*" in ip and re.fullmatch(r"[0-9A-Fa-f.:*]{1,40}", ip)):
+        return ip
+    return _mask_host_display(ip.strip("[]"))
+
+
+TARGET_FIELDS = ("targetHost", "targetPort", "targetMode", "targetIpv6", "targetIcmp")
+ICMP_METHODS = {"ICMP", "ICMP6", "反向ICMP", "三网ICMP", "三网ICMP6"}
+TCP_METHODS = {"TCPing", "TCPing6", "三网TCPing", "三网TCPing6"}
+
+
+def _target_settings(data: dict, *, allow_empty: bool = False) -> dict:
+    host = str(data.get("targetHost") or "").strip()
+    bracketed = host.startswith("[") and host.endswith("]")
+    if bracketed:
+        host = host[1:-1]
+    ipv6 = bool(data.get("targetIpv6", False))
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address:
+        ipv6 = address.version == 6
+        valid = not bracketed or ipv6
+        if ipv6 and address.scope_id:
+            valid = bool(re.fullmatch(r"[a-zA-Z0-9_.-]+", address.scope_id))
+    elif host:
+        labels = host.removesuffix(".").split(".")
+        label_pattern = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+        valid = (not bracketed and not re.fullmatch(r"[0-9.]+", host)
+                 and all(re.fullmatch(label_pattern, label) for label in labels))
+    else:
+        valid = allow_empty and not bracketed
+    if not valid or len(host) > 128:
+        raise ValueError("请输入有效的测速点 IPv4、IPv6 或域名")
+
+    mode = data.get("targetMode", "tcp")
+    if mode not in ("tcp", "icmp"):
+        raise ValueError("测速模式须为 TCPing 或 ICMP")
+    port = 0
+    if mode == "tcp":
+        try:
+            port = int(str(data.get("targetPort", 443)))
+        except ValueError:
+            pass
+        if not 1 <= port <= 65535:
+            raise ValueError("TCPing 探测端口须为 1–65535 的整数")
+    return {"targetHost": host, "targetPort": port, "targetMode": mode,
+            "targetIpv6": ipv6, "targetIcmp": bool(data.get("targetIcmp", True))}
+
+
+def _is_reverse_probe(link: dict, node_id: str) -> bool:
+    return (link["src"] == node_id and not link.get("mirror_of")
+            and bool(link.get("probeNode")) and link["probeNode"] != node_id)
+
+
+def _target_link_settings(node: dict) -> dict:
+    host, port, mode, ipv6, icmp = (node[key] for key in TARGET_FIELDS)
+    method = ("三网ICMP" if mode == "icmp" else "三网TCPing") + ("6" if ipv6 else "")
+    return {"probeHost": host, "probePort": port, "probeMode": mode, "probeIpv6": ipv6,
+            "probeIcmp": icmp, "port": "ICMP" if mode == "icmp" else str(port), "method": method}
+
+
 def _normalize_topology(data: dict) -> dict:
     chains_raw = data.get("chains") if isinstance(data.get("chains"), list) else None
     chains: list[dict] = []
@@ -194,17 +273,28 @@ def _normalize_topology(data: dict) -> dict:
         chains_clean = [c for c in ch_list if c in valid_all_chains]
         if "all" not in chains_clean:
             chains_clean.insert(0, "all")
-        nodes[nid] = {
+        role_str = str(n.get("role", "节点")).strip()[:24] or "节点"
+        kind = str(n.get("kind", "target" if role_str == "测速点" else "server")).strip().lower()
+        if kind not in ("server", "target"):
+            kind = "server"
+        node_obj = {
             "id": nid,
             "name": str(n.get("name", nid)).strip()[:40] or nid,
+            "kind": kind,
             "flag": flag,
-            "role": str(n.get("role", "节点")).strip()[:24] or "节点",
+            "role": role_str,
             "sub": str(n.get("sub", "")).strip()[:80],
-            "ip": str(n.get("ip", "")).strip()[:40],
+            "ip": _normalize_display_ip(n.get("ip")),
             "col": col,
             "entry": bool(n.get("entry", col == 0)),
             "chains": chains_clean,
         }
+        if kind == "target":
+            try:
+                node_obj.update(_target_settings(n, allow_empty=True))
+            except ValueError:
+                node_obj.update(_target_settings({}, allow_empty=True))
+        nodes[nid] = node_obj
 
     links: list[dict] = []
     seen_lids = set()
@@ -234,10 +324,10 @@ def _normalize_topology(data: dict) -> dict:
         probe_node = str(l.get("probeNode", "")).strip()[:40]
         if probe_node and probe_node not in nodes:
             probe_node = ""
-        probe_mode = str(l.get("probeMode", "echo" if method in ("1B Echo", "穿透测速") else ("icmp" if method in ("ICMP", "反向ICMP") else "tcp"))).strip().lower()
+        probe_mode = str(l.get("probeMode", "echo" if method in ("1B Echo", "穿透测速") else ("icmp" if method in ICMP_METHODS else "tcp"))).strip().lower()
         if probe_mode not in ("tcp", "echo", "icmp"):
             probe_mode = "tcp"
-        probe_ipv6 = bool(l.get("probeIpv6", (":" in probe_host) or method == "TCPing6"))
+        probe_ipv6 = bool(l.get("probeIpv6", (":" in probe_host) or (method in ICMP_METHODS | TCP_METHODS and method.endswith("6"))))
         probe_icmp = bool(l.get("probeIcmp", True))
 
         item = {
@@ -266,6 +356,22 @@ def _normalize_topology(data: dict) -> dict:
     valid_real = {l["id"] for l in links if not l.get("mirror_of")}
     links = [l for l in links if not l.get("mirror_of") or l["mirror_of"] in valid_real]
 
+    # Older topologies stored these settings on each reverse link.
+    for nid, n in nodes.items():
+        if n["kind"] != "target":
+            continue
+        if not n["targetHost"]:
+            for link in links:
+                if not _is_reverse_probe(link, nid) or link["probeMode"] == "echo" or not link["probeHost"]:
+                    continue
+                try:
+                    n.update(_target_settings({key: link[key.replace("target", "probe", 1)] for key in TARGET_FIELDS}))
+                except ValueError:
+                    continue
+                break
+        if n["targetHost"]:
+            n["ip"] = _mask_host_display(n["targetHost"])
+
     layout: dict[str, dict[str, dict[str, float]]] = {}
     for ch, cmap in layout_raw.items():
         if ch not in valid_all_chains or not isinstance(cmap, dict):
@@ -285,13 +391,17 @@ def _normalize_topology(data: dict) -> dict:
     return {"chains": chains, "nodes": nodes, "links": links, "layout": layout}
 
 
-def _save_topology_unlocked() -> None:
+def _save_topology_unlocked(topology: dict | None = None) -> None:
+    global TOPOLOGY_STATE
+    if topology is None:
+        topology = TOPOLOGY_STATE
     TOPOLOGY_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = TOPOLOGY_PATH.with_suffix(".json.tmp")
-    raw = json.dumps(TOPOLOGY_STATE, ensure_ascii=False, indent=2) + "\n"
+    raw = json.dumps(topology, ensure_ascii=False, indent=2) + "\n"
     tmp.write_text(raw, encoding="utf-8")
     os.chmod(tmp, 0o600)
     os.replace(tmp, TOPOLOGY_PATH)
+    TOPOLOGY_STATE = topology
     invalidate_payload_cache()
 
 
@@ -321,6 +431,21 @@ def load_topology() -> dict:
 def get_topology_snapshot() -> dict:
     with TOPO_LOCK:
         return copy.deepcopy(TOPOLOGY_STATE)
+
+
+def record_probe_ip(node_id: str, masked_ip: str) -> None:
+    if not masked_ip:
+        return
+    with TOPO_LOCK:
+        node = TOPOLOGY_STATE["nodes"].get(node_id)
+        if not node or node.get("kind") == "target" or node["ip"] == masked_ip:
+            return
+        topology = copy.deepcopy(TOPOLOGY_STATE)
+        topology["nodes"][node_id]["ip"] = masked_ip
+        try:
+            _save_topology_unlocked(topology)
+        except OSError as exc:
+            print(f"[topology] failed to save detected probe IP: {exc}", flush=True)
 
 
 def record_heartbeat(node_id: str, kind: str, agent: str = "") -> None:
@@ -751,7 +876,12 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         for nid, n in nodes.items():
             cn = dict(n)
             cn["ip"] = ""
+            for tk in TARGET_FIELDS:
+                cn.pop(tk, None)
             raw_sub = str(cn.get("sub", "")).split("·")[0].strip()
+            if n.get("targetHost"):
+                endpoint = re.escape(n["targetHost"])
+                raw_sub = re.sub(rf"(?:\[{endpoint}\]|{endpoint})(?::\d{{1,5}})?", "", raw_sub, flags=re.IGNORECASE)
             raw_sub = re.sub(r"\b\d{1,3}(?:\.[*\d]{1,3}){3}\b", "", raw_sub)
             raw_sub = re.sub(r":\d{2,5}\b", "", raw_sub).strip()
             cn["sub"] = raw_sub
@@ -1606,6 +1736,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
         proto = self.headers.get("X-Forwarded-Proto") or "https"
         return f"{proto}://{host}"
 
+    def _masked_probe_ip(self) -> str:
+        cidrs = get_config().get("trusted_proxy_cidrs", DEFAULT_TRUSTED_PROXY_CIDRS)
+        proxies = []
+        if isinstance(cidrs, (list, tuple)):
+            for cidr in cidrs:
+                try:
+                    proxies.append(ipaddress.ip_network(str(cidr), strict=False))
+                except ValueError:
+                    continue
+
+        forwarded = ",".join(self.headers.get_all("X-Forwarded-For", []))
+        hops = [*forwarded.split(","), self.client_address[0]]
+        # Walk from the socket peer inward and stop at the first untrusted hop.
+        for hop in reversed(hops):
+            try:
+                address = ipaddress.ip_address(hop.strip())
+            except ValueError:
+                return ""
+            if address.version == 6 and address.ipv4_mapped:
+                address = address.ipv4_mapped
+            if any(address in proxy for proxy in proxies):
+                continue
+            if address.is_global and not address.is_multicast:
+                return _mask_host_display(str(address))
+            break
+        return ""
+
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -1749,6 +1906,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             ua = self.headers.get("User-Agent", "")
             record_heartbeat(node_id, "config", ua)
+            record_probe_ip(node_id, self._masked_probe_ip())
             topo = get_topology_snapshot()
             targets = []
             for l in topo["links"]:
@@ -1909,6 +2067,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with TOPO_LOCK:
                 if kind == "probe" and node not in TOPOLOGY_STATE["nodes"]:
                     self._send_json(404, {"ok": False, "error": "节点不存在"})
+                    return
+                if kind == "probe" and TOPOLOGY_STATE["nodes"][node].get("kind") == "target":
+                    self._send_json(400, {"ok": False, "error": "请在执行反向探测的 VPS 上部署探针"})
                     return
             cfg = get_config()
             exp = int(time.time()) + 600
@@ -2295,22 +2456,48 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except (ValueError, TypeError):
                 col = 0
             probe_redeploy = False
+            synced_links = 0
+            kind = str(body.get("kind", "")).strip().lower()
             with TOPO_LOCK:
-                valid_all = {"all"} | {c["id"] for c in TOPOLOGY_STATE["chains"]}
-                node = TOPOLOGY_STATE["nodes"].get(nid)
+                topology = copy.deepcopy(TOPOLOGY_STATE)
+                nodes, links = topology["nodes"], topology["links"]
+                valid_all = {"all"} | {c["id"] for c in topology["chains"]}
+                node = nodes.get(nid)
                 if not node:
                     self._send_json(404, {"ok": False, "error": "节点不存在"})
                     return
-                if new_id != nid and new_id in TOPOLOGY_STATE["nodes"]:
+                if new_id != nid and new_id in nodes:
                     self._send_json(409, {"ok": False, "error": f"节点 ID '{new_id}' 已存在"})
                     return
+                old_kind = node.get("kind", "server")
+                eff_kind = kind if kind in ("server", "target") else old_kind
+                settings = None
+                if eff_kind == "target":
+                    converting = old_kind != "target"
+                    if converting and any(not l.get("mirror_of") and (l.get("probeNode") or l["src"]) == nid for l in links):
+                        self._send_json(400, {"ok": False, "error": "请先迁移由此 VPS 执行的探测任务，再切换为公共测速点"})
+                        return
+                    if converting or any(key in body for key in TARGET_FIELDS):
+                        try:
+                            settings = _target_settings({**node, **body})
+                        except ValueError as exc:
+                            self._send_json(400, {"ok": False, "error": str(exc)})
+                            return
+                node["kind"] = eff_kind
                 node["name"] = name
                 node["flag"] = flag
-                node["role"] = str(body.get("role", node["role"])).strip()[:24] or "节点"
+                node["role"] = str(body.get("role", node["role"])).strip()[:24] or ("测速点" if eff_kind == "target" else "节点")
                 node["sub"] = str(body.get("sub", node["sub"])).strip()[:80]
-                node["ip"] = str(body.get("ip", node["ip"])).strip()[:40]
                 node["col"] = col
                 node["entry"] = bool(body.get("entry", node["entry"]))
+                if settings:
+                    node.update(settings)
+                    node["ip"] = _mask_host_display(node["targetHost"])
+                elif eff_kind == "server":
+                    for tk in TARGET_FIELDS:
+                        node.pop(tk, None)
+                    if old_kind == "target":
+                        node["ip"] = ""
                 if isinstance(body.get("chains"), list):
                     ch = [c for c in body["chains"] if c in valid_all]
                     if "all" not in ch:
@@ -2318,25 +2505,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     node["chains"] = ch
                 if new_id != nid:
                     node["id"] = new_id
-                    # Rebuild nodes dict preserving visual order
-                    TOPOLOGY_STATE["nodes"] = {
+                    topology["nodes"] = {
                         (new_id if k == nid else k): v
-                        for k, v in TOPOLOGY_STATE["nodes"].items()
+                        for k, v in nodes.items()
                     }
-                    for l in TOPOLOGY_STATE["links"]:
+                    for l in links:
                         if l["src"] == nid:
                             l["src"] = new_id
-                            if not l.get("mirror_of"):
+                            if not l.get("mirror_of") and not l.get("probeNode"):
                                 probe_redeploy = True
                         if l["dst"] == nid:
                             l["dst"] = new_id
                         if l.get("probeNode") == nid:
                             l["probeNode"] = new_id
-                            probe_redeploy = True
-                    for cmap in TOPOLOGY_STATE["layout"].values():
+                            if not l.get("mirror_of"):
+                                probe_redeploy = True
+                    for cmap in topology["layout"].values():
                         if nid in cmap:
                             cmap[new_id] = cmap.pop(nid)
-                _save_topology_unlocked()
+                if settings:
+                    probe_settings = _target_link_settings(node)
+                    for l in links:
+                        if _is_reverse_probe(l, new_id):
+                            method = l["method"]
+                            l.update(probe_settings)
+                            if method not in ICMP_METHODS and method not in TCP_METHODS:
+                                l["method"] = method
+                            synced_links += 1
+                _save_topology_unlocked(topology)
             if new_id != nid:
                 with HB_LOCK:
                     if nid in NODE_HEARTBEATS:
@@ -2348,7 +2544,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         conn.commit()
                     finally:
                         conn.close()
-            self._send_json(200, {"ok": True, "id": new_id, "renamed": new_id != nid, "probeRedeployNeeded": probe_redeploy})
+            self._send_json(200, {"ok": True, "id": new_id, "renamed": new_id != nid, "probeRedeployNeeded": probe_redeploy, "syncedLinks": synced_links})
             return
 
         if path == "/api/topology/node/add":
@@ -2366,32 +2562,88 @@ class Handler(http.server.BaseHTTPRequestHandler):
             flag = str(body.get("flag", "HK")).upper()
             if flag not in VALID_FLAGS:
                 flag = "HK"
+            kind = str(body.get("kind", "server")).strip().lower()
+            if kind not in ("server", "target"):
+                kind = "server"
             try:
-                col = max(0, min(4, int(body.get("col", 3))))
+                col = max(0, min(4, int(body.get("col", 0 if kind == "target" else 3))))
             except (ValueError, TypeError):
-                col = 3
+                col = 0 if kind == "target" else 3
+            settings = {}
+            bind_nodes = []
+            if kind == "target":
+                try:
+                    settings = _target_settings(body)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
+                if isinstance(body.get("bindNodes"), list):
+                    bind_nodes = list(dict.fromkeys(str(dst_id).strip() for dst_id in body["bindNodes"]))
+            created_links = 0
             with TOPO_LOCK:
-                if nid in TOPOLOGY_STATE["nodes"]:
+                topology = copy.deepcopy(TOPOLOGY_STATE)
+                nodes, links = topology["nodes"], topology["links"]
+                if nid in nodes:
                     self._send_json(409, {"ok": False, "error": f"节点 ID '{nid}' 已存在"})
                     return
-                valid_all = {"all"} | {c["id"] for c in TOPOLOGY_STATE["chains"]}
+                if any(dst_id not in nodes or nodes[dst_id].get("kind") == "target" for dst_id in bind_nodes):
+                    self._send_json(400, {"ok": False, "error": "请重新选择执行反向探测的 VPS，所选节点已删除或已变为测速点"})
+                    return
+                valid_all = {"all"} | {c["id"] for c in topology["chains"]}
                 ch_raw = body.get("chains") if isinstance(body.get("chains"), list) else ["all"]
                 chains = [c for c in ch_raw if c in valid_all]
                 if "all" not in chains:
                     chains.insert(0, "all")
-                TOPOLOGY_STATE["nodes"][nid] = {
+                nodes[nid] = {
                     "id": nid,
                     "name": name,
+                    "kind": kind,
                     "flag": flag,
-                    "role": str(body.get("role", "落地")).strip()[:24] or "落地",
+                    "role": str(body.get("role", "测速点" if kind == "target" else "落地")).strip()[:24] or ("测速点" if kind == "target" else "落地"),
                     "sub": str(body.get("sub", "")).strip()[:80],
-                    "ip": str(body.get("ip", "")).strip()[:40],
+                    "ip": _mask_host_display(settings["targetHost"]) if kind == "target" else "",
                     "col": col,
                     "entry": bool(body.get("entry", col == 0)),
                     "chains": chains,
+                    **settings,
                 }
-                _save_topology_unlocked()
-            self._send_json(200, {"ok": True, "id": nid})
+                if bind_nodes:
+                    bind_chain = next((c["id"] for c in topology["chains"] if c["id"] in chains), topology["chains"][0]["id"])
+                    if bind_chain not in chains:
+                        chains.append(bind_chain)
+                    try:
+                        warn_ms = max(1, int(body.get("warnMs", 220)))
+                        err_ms = max(warn_ms, int(body.get("errMs", 350)))
+                    except (ValueError, TypeError):
+                        warn_ms, err_ms = 220, 350
+                    probe_settings = _target_link_settings(settings)
+                    existing_lids = {l["id"] for l in links}
+                    for dst_id in bind_nodes:
+                        base_lid = re.sub(r"[^a-z0-9_-]", "", f"{nid[:14]}-{dst_id[:14]}".lower())
+                        lid = base_lid
+                        suffix = 2
+                        while lid in existing_lids:
+                            lid = f"{base_lid[:28]}-{suffix}"
+                            suffix += 1
+                        existing_lids.add(lid)
+                        links.append({
+                            "id": lid,
+                            "src": nid,
+                            "dst": dst_id,
+                            "chain": bind_chain,
+                            "probeNode": dst_id,
+                            **probe_settings,
+                            "warnMs": warn_ms,
+                            "errMs": err_ms,
+                            "staleSec": 180,
+                            "alertEnabled": True,
+                            "note": "",
+                        })
+                        if bind_chain not in nodes[dst_id]["chains"]:
+                            nodes[dst_id]["chains"].append(bind_chain)
+                        created_links += 1
+                _save_topology_unlocked(topology)
+            self._send_json(200, {"ok": True, "id": nid, "createdLinks": created_links})
             return
 
         if path == "/api/topology/node/delete":
