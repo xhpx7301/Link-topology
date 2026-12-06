@@ -3535,6 +3535,7 @@
         renderCards(getVisibleLinks());
       };
     });
+    document.getElementById('drawerBackdrop').onclick = () => { if (!state.editingForm) closeDrawer(); };
     document.getElementById('topoSvg').onclick = () => { if (!state.editMode && (state.selectedNode || state.selectedLink)) { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); } };
 
     // Admin modal bindings (close via top-right button or Esc only — ignore backdrop click)
