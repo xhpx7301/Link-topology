@@ -800,6 +800,7 @@
 
   <script>
     const nodeDeleteDialog = document.getElementById('nodeDeleteDialog');
+    const TEST_POINT_COLUMN = -1;
     const FLAG_LIST = [
       { code: 'CN', label: 'CN' }, { code: 'HK', label: 'HK' }, { code: 'TW', label: 'TW' },
       { code: 'MO', label: 'MO' }, { code: 'JP', label: 'JP' }, { code: 'SG', label: 'SG' },
@@ -1263,17 +1264,21 @@
       const colIdx = new Map(rawCols.map((c, i) => [c, i]));
       const byCol = rawCols.map(() => []);
       activeNodes.forEach(n => byCol[colIdx.get(effCol[n.id])].push(n));
-      if (rawCols[0] === 0) {
-        byCol[0] = Object.values(nodesMap).filter(n => n.col === 0 && ids.has(n.id));
+      const entranceIndex = colIdx.get(0);
+      if (entranceIndex !== undefined) {
+        byCol[entranceIndex] = Object.values(nodesMap).filter(n => n.col === 0 && ids.has(n.id));
       }
 
-      const numCols = rawCols.length || 1;
       const nodeW = 196, nodeH = 66, padL = 86, padR = 46, padY = 44, rowGap = 30;
+      const hasTestColumn = rawCols[0] === TEST_POINT_COLUMN;
+      const numCols = Math.max(1, rawCols.length - Number(hasTestColumn));
       const colGap = numCols <= 2 ? 380 : numCols === 3 ? 230 : numCols === 4 ? 156 : 122;
+      // Add space in front of the existing grid without moving its saved coordinates.
+      const testColumnOffset = hasTestColumn && rawCols.length > 1 ? nodeW + 122 : 0;
       const maxRows = Math.max(1, ...byCol.map(c => c.length));
       const autoHeight = Math.max(340, padY * 2 + maxRows * nodeH + (maxRows - 1) * rowGap);
       let height = autoHeight;
-      let width = padL + padR + numCols * nodeW + Math.max(0, numCols - 1) * colGap;
+      let width = padL + padR + numCols * nodeW + (numCols - 1) * colGap + testColumnOffset;
 
       const savedChainLayout = (state.data && state.data.layout && state.data.layout[state.chain]) || {};
       const draftChainLayout = state.draftLayout[state.chain] || {};
@@ -1284,8 +1289,8 @@
       const savedEntrances = [];
       const horizontalGap = 12, rowStep = nodeH + rowGap;
       const sameHorizontalSpace = (x, p) => Math.abs(x - p.x) < nodeW + horizontalGap;
-      const place = (id, x, y) => {
-        const pos = { x, y, w: nodeW, h: nodeH, cx: x + nodeW / 2, cy: y + nodeH / 2 };
+      const place = (id, x, y, columnOffset) => {
+        const pos = { x, y, columnOffset, w: nodeW, h: nodeH, cx: x + nodeW / 2, cy: y + nodeH / 2 };
         positions[id] = pos;
         occupied.push(pos);
         width = Math.max(width, Math.ceil(x + nodeW + 56));
@@ -1295,14 +1300,17 @@
       byCol.forEach((colNodes, cIdx) => {
         const totalH = colNodes.length * nodeH + (colNodes.length - 1) * rowGap;
         const startY = (autoHeight - totalH) / 2;
-        const autoX = padL + cIdx * (nodeW + colGap);
+        const isTestColumn = rawCols[cIdx] === TEST_POINT_COLUMN;
+        const columnOffset = isTestColumn ? 0 : testColumnOffset;
+        const gridIndex = isTestColumn ? 0 : cIdx - Number(hasTestColumn);
+        const autoX = padL + columnOffset + gridIndex * (nodeW + colGap);
         colNodes.forEach((n, rIdx) => {
           const custom = draftChainLayout[n.id] || savedChainLayout[n.id];
           if (custom) {
-            place(n.id, Number(custom.x), Number(custom.y));
+            place(n.id, Number(custom.x) + columnOffset, Number(custom.y), columnOffset);
             if (n.col === 0 && sameHorizontalSpace(autoX, positions[n.id])) savedEntrances.push(positions[n.id]);
           } else {
-            automatic.push({ id: n.id, entryColumn: n.col === 0, x: autoX, y: startY + rIdx * rowStep });
+            automatic.push({ id: n.id, entryColumn: n.col === 0, x: autoX, y: startY + rIdx * rowStep, columnOffset });
           }
         });
       });
@@ -1316,7 +1324,7 @@
         } else if (occupied.some(p => sameHorizontalSpace(node.x, p) && Math.abs(node.y - p.y) < rowStep)) {
           blocked.push(node);
         } else {
-          place(node.id, node.x, node.y);
+          place(node.id, node.x, node.y, node.columnOffset);
         }
       }
       const nextFreeY = (x, startY) => {
@@ -1328,14 +1336,14 @@
         }
         return y;
       };
-      for (const { id, x, y } of blocked) place(id, x, nextFreeY(x, y));
+      for (const { id, x, y, columnOffset } of blocked) place(id, x, nextFreeY(x, y), columnOffset);
       if (newEntrances.length) {
         const lastEntrance = savedEntrances.reduce((last, pos) => pos.y > last.y ? pos : last);
         const x = lastEntrance.x;
         let y = lastEntrance.y;
         for (const { id } of newEntrances) {
           y = nextFreeY(x, y + rowStep);
-          place(id, x, y);
+          place(id, x, y, lastEntrance.columnOffset);
         }
       }
       return { activeNodes, positions, width, height };
@@ -1695,7 +1703,7 @@
           state.drag = {
             nodeId: nid, chain: state.chain, pointerId: e.pointerId,
             startClientX: e.clientX, startClientY: e.clientY,
-            offsetX: point.x - pos.x, offsetY: point.y - pos.y, moved: false,
+            offsetX: point.x - pos.x + pos.columnOffset, offsetY: point.y - pos.y, moved: false,
           };
         };
         el.onclick = e => {
@@ -2301,8 +2309,8 @@
         const isIpv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
         if (isNew && kind.value !== lastKind) {
           if (role.value === (isTarget ? '落地' : '测速点')) role.value = isTarget ? '测速点' : '落地';
-          if (col.value === (isTarget ? '3' : '0')) {
-            col.value = isTarget ? '0' : '3';
+          if (col.value === (isTarget ? '3' : String(TEST_POINT_COLUMN))) {
+            col.value = isTarget ? String(TEST_POINT_COLUMN) : '3';
             col._syncCSelect?.();
           }
         }
@@ -2344,6 +2352,14 @@
       };
     }
 
+    function renderNodeColumnOptions(selectedColumn) {
+      const columns = [
+        [TEST_POINT_COLUMN, '测速点（入口前）'], [0, '第 1 列（入口）'], [1, '第 2 列（专线/传输）'],
+        [2, '第 3 列（中转）'], [3, '第 4 列（落地）'], [4, '第 5 列（二次落地）'],
+      ];
+      return columns.map(([col, label]) => `<option value="${col}" ${selectedColumn === col ? 'selected' : ''}>${label}</option>`).join('');
+    }
+
     function openNodeEditDrawer(nodeId) {
       const n = state.data.nodes[nodeId];
       if (!n) return;
@@ -2381,11 +2397,7 @@
             <div class="field">
               <label>默认拓扑列（层级）</label>
               <select name="col" class="select">
-                <option value="0" ${n.col===0?'selected':''}>第 1 列（入口）</option>
-                <option value="1" ${n.col===1?'selected':''}>第 2 列（专线/传输）</option>
-                <option value="2" ${n.col===2?'selected':''}>第 3 列（中转）</option>
-                <option value="3" ${n.col===3?'selected':''}>第 4 列（落地）</option>
-                <option value="4" ${n.col===4?'selected':''}>第 5 列（二次落地）</option>
+                ${renderNodeColumnOptions(n.col)}
               </select>
             </div>
             <div class="field">
@@ -2476,11 +2488,7 @@
             <div class="field">
               <label>默认拓扑列</label>
               <select name="col" class="select">
-                <option value="0">第 1 列（入口）</option>
-                <option value="1">第 2 列（专线/传输）</option>
-                <option value="2">第 3 列（中转）</option>
-                <option value="3" selected>第 4 列（落地）</option>
-                <option value="4">第 5 列（二次落地）</option>
+                ${renderNodeColumnOptions(3)}
               </select>
             </div>
             <div class="field">
@@ -4060,7 +4068,8 @@
       if (reset && !confirm('确定将当前视图的节点坐标恢复为自动排版吗？')) return;
       const chain = state.chain;
       const draft = state.draftLayout[chain];
-      const positions = Object.fromEntries(Object.entries(state.lastPositions).map(([id, { x, y }]) => [id, { x, y }]));
+      const positions = Object.fromEntries(Object.entries(state.lastPositions)
+        .map(([id, { x, y, columnOffset }]) => [id, { x: x - columnOffset, y }]));
       state.layoutSaving = true;
       updateEditBarUi();
       try {

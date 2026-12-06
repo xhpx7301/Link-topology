@@ -55,6 +55,8 @@ CST = dt.timezone(dt.timedelta(hours=8))
 
 VALID_FLAGS = {"CN", "HK", "TW", "MO", "JP", "SG", "US", "DE", "GB", "KR"}
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
+TEST_POINT_COLUMN = -1
+TOPOLOGY_LAYOUT_VERSION = 2
 DEFAULT_TRUSTED_PROXY_CIDRS = ("127.0.0.0/8", "::1/128")
 
 # Generic starter topology used ONLY on brand-new installations when topology.json does not exist
@@ -90,6 +92,7 @@ WECOM_TOKEN_LOCK = threading.Lock()
 
 CONFIG_CACHE: dict = {}
 TOPOLOGY_STATE: dict = {
+    "layoutVersion": TOPOLOGY_LAYOUT_VERSION,
     "chains": copy.deepcopy(DEFAULT_CHAINS),
     "nodes": copy.deepcopy(DEFAULT_NODES),
     "links": copy.deepcopy(DEFAULT_LINKS),
@@ -253,7 +256,15 @@ def _normalize_layout_positions(positions: dict, nodes: dict) -> dict[str, dict[
     return clean
 
 
+def _node_column(value: object, default: int) -> int:
+    try:
+        return max(TEST_POINT_COLUMN, min(4, int(value)))
+    except (ValueError, TypeError, OverflowError):
+        return default
+
+
 def _normalize_topology(data: dict) -> dict:
+    legacy_layout = data.get("layoutVersion", 1) == 1
     chains_raw = data.get("chains") if isinstance(data.get("chains"), list) else None
     chains: list[dict] = []
     seen_ch = set()
@@ -295,10 +306,6 @@ def _normalize_topology(data: dict) -> dict:
         flag = str(n.get("flag", "HK")).upper()
         if flag not in VALID_FLAGS:
             flag = "HK"
-        try:
-            col = max(0, min(4, int(n.get("col", 0))))
-        except (ValueError, TypeError):
-            col = 0
         ch_list = n.get("chains") if isinstance(n.get("chains"), list) else ["all"]
         chains_clean = [c for c in ch_list if c in valid_all_chains]
         if "all" not in chains_clean:
@@ -307,6 +314,10 @@ def _normalize_topology(data: dict) -> dict:
         kind = str(n.get("kind", "target" if role_str == "测速点" else "server")).strip().lower()
         if kind not in ("server", "target"):
             kind = "server"
+        default_col = TEST_POINT_COLUMN if kind == "target" and not legacy_layout else 0
+        stored_col = _node_column(n.get("col"), default_col)
+        # Legacy test points shared the entrance column and its left edge.
+        col = TEST_POINT_COLUMN if legacy_layout and kind == "target" and stored_col == 0 else stored_col
         node_obj = {
             "id": nid,
             "name": str(n.get("name", nid)).strip()[:40] or nid,
@@ -316,7 +327,7 @@ def _normalize_topology(data: dict) -> dict:
             "sub": str(n.get("sub", "")).strip()[:80],
             "ip": _normalize_display_ip(n.get("ip")),
             "col": col,
-            "entry": bool(n.get("entry", col == 0)),
+            "entry": bool(n.get("entry", stored_col == 0)),
             "chains": chains_clean,
         }
         if kind == "target":
@@ -410,7 +421,7 @@ def _normalize_topology(data: dict) -> dict:
         if clean_map:
             layout[ch] = clean_map
 
-    return {"chains": chains, "nodes": nodes, "links": links, "layout": layout}
+    return {"layoutVersion": TOPOLOGY_LAYOUT_VERSION, "chains": chains, "nodes": nodes, "links": links, "layout": layout}
 
 
 def _save_topology_unlocked(topology: dict | None = None) -> None:
@@ -2493,10 +2504,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if flag not in VALID_FLAGS:
                 self._send_json(400, {"ok": False, "error": "不支持的地区代码"})
                 return
-            try:
-                col = max(0, min(4, int(body.get("col", 0))))
-            except (ValueError, TypeError):
-                col = 0
             probe_redeploy = False
             synced_links = 0
             kind = str(body.get("kind", "")).strip().lower()
@@ -2530,6 +2537,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 node["flag"] = flag
                 node["role"] = str(body.get("role", node["role"])).strip()[:24] or ("测速点" if eff_kind == "target" else "节点")
                 node["sub"] = str(body.get("sub", node["sub"])).strip()[:80]
+                old_col = node["col"]
+                col = _node_column(body.get("col"), old_col)
+                if col != old_col and TEST_POINT_COLUMN in (old_col, col):
+                    for cmap in topology["layout"].values():
+                        cmap.pop(nid, None)
                 node["col"] = col
                 node["entry"] = bool(body.get("entry", node["entry"]))
                 if settings:
@@ -2607,10 +2619,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             kind = str(body.get("kind", "server")).strip().lower()
             if kind not in ("server", "target"):
                 kind = "server"
-            try:
-                col = max(0, min(4, int(body.get("col", 0 if kind == "target" else 3))))
-            except (ValueError, TypeError):
-                col = 0 if kind == "target" else 3
+            col = _node_column(body.get("col"), TEST_POINT_COLUMN if kind == "target" else 3)
             settings = {}
             bind_nodes = []
             if kind == "target":
