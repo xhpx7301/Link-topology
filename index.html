@@ -2839,10 +2839,12 @@
         };
         const noteMap = {
           probe: '自动兼容 Debian/Ubuntu (systemd timer 30s) 与 Alpine/LXC (crond 60s，无 Python 自动切纯 sh 版)，空闲 0 MB 常驻。签名链接 10 分钟内有效，不含永久明文 Token。',
-          uninstall: '干净卸载探针脚本、配置与定时任务。链接 10 分钟内有效。',
+          uninstall: '在对应 VPS 执行，移除探针脚本、配置与定时任务。签名链接 10 分钟内有效。',
           echo: '在中转落地机执行即可在指定端口启动双栈 1B Echo 应答服务。链接 10 分钟内有效。',
         };
-        state.activeCmd = { title: titleMap[kind], cmd: res.command, note: noteMap[kind] };
+        const commands = { [kind]: res.command };
+        if (kind === 'probe' && res.uninstall_command) commands.uninstall = res.uninstall_command;
+        state.activeCmd = { kind, commands, titles: titleMap, notes: noteMap };
         renderAdminBody();
       } catch (e) { showToast(e.message, 'err'); }
     }
@@ -2869,17 +2871,19 @@
       const nowSec = state.data.now || Math.floor(Date.now() / 1000);
 
       if (state.adminTab === 'nodes') {
-        const cmdBanner = state.activeCmd ? `
+        const active = state.activeCmd;
+        const copyLabels = { probe: '一键复制安装命令', uninstall: '一键复制卸载命令', echo: '一键复制 Echo 安装命令' };
+        const cmdBanner = active ? `
           <div class="cmd-box">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-              <strong>${esc(state.activeCmd.title)}</strong>
-              <div style="display:flex;gap:6px">
-                <button id="copyActiveCmdBtn" class="btn solid sm">一键复制命令</button>
+              <strong>${esc(active.titles[active.kind])}</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                ${Object.keys(active.commands).map(kind => `<button data-copy-command="${kind}" class="btn ${kind === active.kind ? 'solid ' : ''}sm">${copyLabels[kind]}</button>`).join('')}
                 <button id="closeActiveCmdBtn" class="btn sm">收起</button>
               </div>
             </div>
-            <pre class="code-box mono">${esc(state.activeCmd.cmd)}</pre>
-            <div class="field-hint">${esc(state.activeCmd.note)}</div>
+            <pre class="code-box mono">${esc(active.commands[active.kind])}</pre>
+            <div class="field-hint">${esc(active.notes[active.kind])}</div>
           </div>` : '';
 
         const rows = nodes.map(n => {
@@ -2908,7 +2912,7 @@
               <div style="display:flex;gap:5px">
                 ${isTarget ? '' : `<button class="btn sm solid" data-deploy="${esc(n.id)}">一键部署</button>`}
                 <button class="btn sm" data-edit-node="${esc(n.id)}">编辑</button>
-                ${isTarget ? '' : `<button class="btn sm" data-uninst="${esc(n.id)}">卸载</button>`}
+                ${isTarget ? '' : `<button class="btn sm" data-uninst="${esc(n.id)}">卸载命令</button>`}
                 <button class="btn sm danger" data-del-node="${esc(n.id)}">删除</button>
               </div>
             </td>
@@ -2931,8 +2935,16 @@
             </table>
           </div>
         `;
-        if (state.activeCmd) {
-          document.getElementById('copyActiveCmdBtn').onclick = () => copyText(state.activeCmd.cmd, '一键命令已复制，直接粘贴到 VPS 执行');
+        if (active) {
+          body.querySelectorAll('[data-copy-command]').forEach(button => button.onclick = () => {
+            const kind = button.dataset.copyCommand;
+            if (active.kind !== kind) {
+              active.kind = kind;
+              renderAdminBody(false);
+              body.querySelector(`[data-copy-command="${kind}"]`).focus();
+            }
+            copyText(active.commands[kind], kind === 'uninstall' ? '卸载命令已复制，请在对应 VPS 执行' : '安装命令已复制，请在对应 VPS 执行');
+          });
           document.getElementById('closeActiveCmdBtn').onclick = () => { state.activeCmd = null; renderAdminBody(); };
         }
         document.getElementById('adminAddNodeBtn').onclick = openAddNodeDrawer;
