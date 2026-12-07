@@ -2151,15 +2151,17 @@
       }
 
       const arrowGap = 6, arrowApproach = 18;
+      // Stop the stroke inside the arrowhead so its tip tapers cleanly.
+      const arrowLength = 10, arrowTipExtension = 4;
       const arrowStyles = [
         ['ok', 'muted', 0.85], ['act', 'primary', 1], ['warn', 'warn', 1],
         ['err', 'err', 1], ['ent', 'entry', 1],
       ];
       const parts = [`
         <defs>
-          <path id="ar-shape" d="M 0 0 L 10 4 L 0 8 L 2.5 4 Z"/>
+          <path id="ar-shape" d="M 0 0 L ${arrowLength} 4 L 0 8 L 2 4 Z"/>
           ${arrowStyles.map(([id, color, alpha]) => `
-            <marker id="ar-${id}" viewBox="0 0 10 8" refX="10" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+            <marker id="ar-${id}" viewBox="0 0 ${arrowLength} 8" refX="${arrowLength - arrowTipExtension}" refY="4" markerWidth="${arrowLength}" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
               <use href="#ar-shape" fill="var(--${color})" opacity="${alpha}"/>
             </marker>`).join('')}
         </defs>
@@ -2169,7 +2171,7 @@
       activeNodes.filter(n => n.entry).forEach(n => {
         const p = positions[n.id];
         const op = (hasFocus && !focusNodes.has(n.id)) ? 0.18 : 0.9;
-        parts.push(`<g style="opacity:${op}"><circle cx="${p.x-52}" cy="${p.cy}" r="4.5" fill="none" stroke="var(--entry)" stroke-width="1.6"/><line x1="${p.x-45}" y1="${p.cy}" x2="${p.x-arrowGap}" y2="${p.cy}" stroke="var(--entry)" stroke-width="1.6" stroke-dasharray="4 4" class="${animOn ? 'dash-flow-slow' : ''}" marker-end="url(#ar-ent)"/></g>`);
+        parts.push(`<g style="opacity:${op}"><circle cx="${p.x-52}" cy="${p.cy}" r="4.5" fill="none" stroke="var(--entry)" stroke-width="1.6"/><line x1="${p.x-45}" y1="${p.cy}" x2="${p.x-arrowGap-arrowTipExtension}" y2="${p.cy}" stroke="var(--entry)" stroke-width="1.6" stroke-dasharray="4 4" class="${animOn ? 'dash-flow-slow' : ''}" marker-end="url(#ar-ent)"/></g>`);
       });
 
       const inSrcsByDst = new Map();
@@ -2194,7 +2196,7 @@
         const space = vertical ? verticalSpace : horizontalSpace;
         const gap = space > 0 ? Math.min(arrowGap, space / 2) : arrowGap;
         const start = sourceCenter + direction * (vertical ? s.h : s.w) / 2;
-        const end = targetCenter - direction * ((vertical ? d.h : d.w) / 2 + gap);
+        const end = targetCenter - direction * ((vertical ? d.h : d.w) / 2 + gap + arrowTipExtension);
         const sourceCross = vertical ? s.cx : s.cy;
         const targetCross = vertical ? d.cx : d.cy;
         // Leave a straight approach so the full arrowhead follows the line into the card.
