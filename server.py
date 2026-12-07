@@ -184,27 +184,64 @@ def _normalize_display_ip(value: object) -> str:
     return _mask_host_display(ip.strip("[]"))
 
 
+def _display_ip_family(ip: str) -> str:
+    return "ipv6" if ip == "IPv6" or ":" in ip else "ipv4"
+
+
+def _display_ips(data: object, *, strict: bool = False) -> dict:
+    if not isinstance(data, dict):
+        if strict:
+            raise ValueError("展示地址格式无效")
+        return {}
+    ips = {}
+    for family in ("ipv4", "ipv6"):
+        value = data.get(family)
+        if value in (None, "") or isinstance(value, str) and not value.strip():
+            continue
+        ip = _normalize_display_ip(value) if isinstance(value, str) else ""
+        if strict and "*" in ip:
+            if family == "ipv4":
+                match = re.fullmatch(r"(\d{1,3})\.(\d{1,3})\.\*\.\*", ip)
+                if not match or any(int(octet) > 255 for octet in match.groups()):
+                    ip = ""
+            elif not re.fullmatch(r"[0-9a-fA-F]{1,4}:[0-9a-fA-F]{1,4}:\*:\*", ip):
+                ip = ""
+        if ip and _display_ip_family(ip) == family:
+            ips[family] = ip
+        elif strict:
+            raise ValueError(f"请输入有效的 {family.upper()} 地址或脱敏前缀")
+    return ips
+
+
+def _node_ip_fields(ips: dict, display_ips: dict) -> dict:
+    effective = {**ips, **display_ips}
+    return {"ips": ips, "displayIps": display_ips, "ip": effective.get("ipv4") or effective.get("ipv6", "")}
+
+
+def _single_display_ip(ip: str) -> dict:
+    return {_display_ip_family(ip): ip} if ip else {}
+
+
 TARGET_FIELDS = ("targetHost", "targetPort", "targetMode", "targetIpv6", "targetIcmp")
 ICMP_METHODS = {"ICMP", "ICMP6", "反向ICMP", "三网ICMP", "三网ICMP6"}
 TCP_METHODS = {"TCPing", "TCPing6", "三网TCPing", "三网TCPing6"}
 LINK_ALERT_MODES = ("standard", "consecutive", "observe")
 DEFAULT_LINK_OUTAGE_FAILURES = 4
+LINK_PROBE_FIELDS = ("probeHost", "probePort", "probeMode", "probeIpv6", "probeIcmp")
 
 
-def _target_settings(data: dict, *, allow_empty: bool = False) -> dict:
-    host = str(data.get("targetHost") or "").strip()
+def _parse_probe_host(value: object, *, allow_empty: bool = False) -> tuple[str, bool | None]:
+    host = str(value or "").strip()
     bracketed = host.startswith("[") and host.endswith("]")
     if bracketed:
         host = host[1:-1]
-    ipv6 = bool(data.get("targetIpv6", False))
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
         address = None
     if address:
-        ipv6 = address.version == 6
-        valid = not bracketed or ipv6
-        if ipv6 and address.scope_id:
+        valid = not bracketed or address.version == 6
+        if address.version == 6 and address.scope_id:
             valid = bool(re.fullmatch(r"[a-zA-Z0-9_.-]+", address.scope_id))
     elif host:
         labels = host.removesuffix(".").split(".")
@@ -214,8 +251,13 @@ def _target_settings(data: dict, *, allow_empty: bool = False) -> dict:
     else:
         valid = allow_empty and not bracketed
     if not valid or len(host) > 128:
-        raise ValueError("请输入有效的监测点 IPv4、IPv6 或域名")
+        raise ValueError("请输入有效的 IPv4、IPv6 或域名，端口请单独填写")
+    return host, address.version == 6 if address is not None else None
 
+
+def _target_settings(data: dict, *, allow_empty: bool = False) -> dict:
+    host, literal_ipv6 = _parse_probe_host(data.get("targetHost"), allow_empty=allow_empty)
+    ipv6 = bool(data.get("targetIpv6", False)) if literal_ipv6 is None else literal_ipv6
     mode = data.get("targetMode", "tcp")
     if mode not in ("tcp", "icmp"):
         raise ValueError("探测模式须为 TCPing 或 ICMP")
@@ -229,6 +271,24 @@ def _target_settings(data: dict, *, allow_empty: bool = False) -> dict:
             raise ValueError("TCPing 探测端口须为 1–65535 的整数")
     return {"targetHost": host, "targetPort": port, "targetMode": mode,
             "targetIpv6": ipv6, "targetIcmp": bool(data.get("targetIcmp", True))}
+
+
+def _link_probe_settings(data: dict, *, allow_empty: bool = False) -> dict:
+    host, literal_ipv6 = _parse_probe_host(data.get("probeHost"), allow_empty=allow_empty)
+    ipv6 = bool(data.get("probeIpv6", False)) if literal_ipv6 is None else literal_ipv6
+    mode = data["probeMode"]
+    if mode not in ("tcp", "echo", "icmp"):
+        raise ValueError("探测模式须为 TCPing、1B Echo 或 ICMP")
+    port = 0
+    if mode != "icmp":
+        try:
+            port = int(str(data.get("probePort", 443)))
+        except ValueError:
+            pass
+        if not 1 <= port <= 65535:
+            raise ValueError("TCPing 或 1B Echo 探测端口须为 1–65535 的整数")
+    return {"probeHost": host, "probeMode": mode, "probePort": port, "probeIpv6": ipv6,
+            "probeIcmp": bool(data.get("probeIcmp", True))}
 
 
 def _is_reverse_probe(link: dict, node_id: str) -> bool:
@@ -423,6 +483,8 @@ def _normalize_topology(data: dict) -> dict:
         stored_col = _node_column(n.get("col"), default_col)
         # Legacy test points shared the entrance column and its left edge.
         col = TEST_POINT_COLUMN if legacy_layout and kind == "target" and stored_col == 0 else stored_col
+        ips = _display_ips(n["ips"]) if "ips" in n else _single_display_ip(_normalize_display_ip(n.get("ip")))
+        display_ips = _display_ips(n.get("displayIps")) if kind == "server" else {}
         node_obj = {
             "id": nid,
             "name": str(n.get("name", nid)).strip()[:40] or nid,
@@ -430,7 +492,7 @@ def _normalize_topology(data: dict) -> dict:
             "flag": flag,
             "role": role_str,
             "sub": str(n.get("sub", "")).strip()[:80],
-            "ip": _normalize_display_ip(n.get("ip")),
+            **_node_ip_fields(ips, display_ips),
             "col": col,
             "entry": bool(n.get("entry", stored_col == 0)),
             "alertEnabled": bool(n.get("alertEnabled", True)),
@@ -475,6 +537,12 @@ def _normalize_topology(data: dict) -> dict:
         if probe_mode not in ("tcp", "echo", "icmp"):
             probe_mode = "tcp"
         probe_ipv6 = bool(l.get("probeIpv6", (":" in probe_host) or (method in ICMP_METHODS | TCP_METHODS and method.endswith("6"))))
+        try:
+            probe_host, literal_ipv6 = _parse_probe_host(probe_host, allow_empty=True)
+        except ValueError:
+            literal_ipv6 = None
+        if literal_ipv6 is not None:
+            probe_ipv6 = literal_ipv6
         probe_icmp = bool(l.get("probeIcmp", True))
 
         item = {
@@ -540,7 +608,7 @@ def _normalize_topology(data: dict) -> dict:
                     continue
                 break
         if n["targetHost"]:
-            n["ip"] = _mask_host_display(n["targetHost"])
+            n.update(_node_ip_fields(_single_display_ip(_mask_host_display(n["targetHost"])), {}))
 
     layouts: dict[str, dict] = {"layout": {}, "previousLayout": {}}
     for key, views in layouts.items():
@@ -603,10 +671,12 @@ def record_probe_ip(node_id: str, masked_ip: str) -> None:
         return
     with TOPO_LOCK:
         node = TOPOLOGY_STATE["nodes"].get(node_id)
-        if not node or node.get("kind") == "target" or node["ip"] == masked_ip:
+        family = _display_ip_family(masked_ip)
+        if not node or node.get("kind") == "target" or node["ips"].get(family) == masked_ip:
             return
         topology = copy.deepcopy(TOPOLOGY_STATE)
-        topology["nodes"][node_id]["ip"] = masked_ip
+        ips = {**node["ips"], family: masked_ip}
+        topology["nodes"][node_id].update(_node_ip_fields(ips, node["displayIps"]))
         try:
             _save_topology_unlocked(topology)
         except OSError as exc:
@@ -1374,6 +1444,8 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         for nid, n in nodes.items():
             cn = dict(n)
             cn["ip"] = ""
+            cn.pop("ips", None)
+            cn.pop("displayIps", None)
             for tk in TARGET_FIELDS:
                 cn.pop(tk, None)
             raw_sub = str(cn.get("sub", "")).split("·")[0].strip()
@@ -3299,6 +3371,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         self._send_json(400, {"ok": False, "error": "请重新选择执行反向探测的 VPS，所选节点已删除或已变为监测点"})
                         return
                 settings = None
+                display_ips = node["displayIps"]
+                if eff_kind == "server" and "displayIps" in body:
+                    try:
+                        display_ips = _display_ips(body["displayIps"], strict=True)
+                    except ValueError as exc:
+                        self._send_json(400, {"ok": False, "error": str(exc)})
+                        return
                 if eff_kind == "target":
                     converting = old_kind != "target"
                     if converting and any(not l.get("mirror_of") and (l.get("probeNode") or l["src"]) == nid for l in links):
@@ -3330,12 +3409,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     node["alertEnabled"] = bool(body["alertEnabled"])
                 if settings:
                     node.update(settings)
-                    node["ip"] = _mask_host_display(node["targetHost"])
+                    node.update(_node_ip_fields(_single_display_ip(_mask_host_display(node["targetHost"])), {}))
                 elif eff_kind == "server":
                     for tk in TARGET_FIELDS:
                         node.pop(tk, None)
-                    if old_kind == "target":
-                        node["ip"] = ""
+                    node.update(_node_ip_fields(node["ips"] if old_kind == "server" else {}, display_ips))
                 if isinstance(body.get("chains"), list):
                     ch = [c for c in body["chains"] if c in valid_all]
                     if "all" not in ch:
@@ -3411,14 +3489,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             col = _node_column(body.get("col"), TEST_POINT_COLUMN if kind == "target" else 3)
             settings = {}
             bind_nodes = []
+            ips, display_ips = {}, {}
             if kind == "target":
                 try:
                     settings = _target_settings(body)
                 except ValueError as exc:
                     self._send_json(400, {"ok": False, "error": str(exc)})
                     return
+                ips = _single_display_ip(_mask_host_display(settings["targetHost"]))
                 if isinstance(body.get("bindNodes"), list):
                     bind_nodes = list(dict.fromkeys(str(dst_id).strip() for dst_id in body["bindNodes"]))
+            elif "displayIps" in body:
+                try:
+                    display_ips = _display_ips(body["displayIps"], strict=True)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
             with TOPO_LOCK:
                 topology = copy.deepcopy(TOPOLOGY_STATE)
                 nodes = topology["nodes"]
@@ -3440,7 +3526,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "flag": flag,
                     "role": _node_role(body.get("role", ""), "监测点" if kind == "target" else "落地"),
                     "sub": str(body.get("sub", "")).strip()[:80],
-                    "ip": _mask_host_display(settings["targetHost"]) if kind == "target" else "",
+                    **_node_ip_fields(ips, display_ips),
                     "col": col,
                     "entry": bool(body.get("entry", col == 0)),
                     "alertEnabled": bool(body.get("alertEnabled", True)),
@@ -3559,47 +3645,47 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if warn_ms < 1 or err_ms < warn_ms or stale_sec < 60:
                     self._send_json(400, {"ok": False, "error": "需满足 告警阈值 ≥ 1、异常阈值 ≥ 告警阈值、离线判定 ≥ 60s"})
                     return
-                if "probeNode" in body:
-                    requested = str(body.get("probeNode") or "").strip()
+                old_src, old_dst = target["src"], target["dst"]
+                src = str(body.get("src", old_src)).strip()
+                dst = str(body.get("dst", old_dst)).strip()
+                changed_endpoints = (src, dst) != (old_src, old_dst)
+                if src not in nodes or dst not in nodes or src == dst:
+                    self._send_json(400, {"ok": False, "error": "请选择两个不同且存在的源节点与目标节点"})
+                    return
+                if "probeNode" in body or changed_endpoints:
+                    requested = str(body.get("probeNode", target.get("probeNode")) or "").strip()
                     # Older links may already name a public point as the runner.
                     # Preserve that assignment unless the editor selects another option.
-                    old_runner = target.get("probeNode") or target["src"]
-                    if requested != old_runner:
+                    old_runner = target.get("probeNode") or old_src
+                    if requested != old_runner or changed_endpoints:
                         try:
-                            target["probeNode"] = _resolve_link_probe_node(
-                                nodes, target["src"], target["dst"], requested)
+                            target["probeNode"] = _resolve_link_probe_node(nodes, src, dst, requested)
                         except ValueError as exc:
                             self._send_json(400, {"ok": False, "error": str(exc)})
                             return
+                if any(key in body for key in LINK_PROBE_FIELDS):
+                    try:
+                        target.update(_link_probe_settings({**target, **body}, allow_empty=True))
+                    except ValueError as exc:
+                        self._send_json(400, {"ok": False, "error": str(exc)})
+                        return
+                target["src"], target["dst"] = src, dst
                 target["warnMs"] = warn_ms
                 target["errMs"] = err_ms
                 target["staleSec"] = stale_sec
                 target["alertEnabled"] = bool(body.get("alertEnabled", target.get("alertEnabled", True)))
                 target["method"] = str(body.get("method", target["method"])).strip()[:20] or target["method"]
+                port = "ICMP" if target["probeMode"] == "icmp" else str(target["probePort"])
+                if "probePort" in body or "probeMode" in body:
+                    target["port"] = port
                 target["port"] = str(body.get("port", target["port"])).strip()[:16] or target["port"]
                 target["note"] = str(body.get("note", target["note"])).strip()[:240]
-                if "probeHost" in body:
-                    target["probeHost"] = str(body.get("probeHost", "")).strip()[:128]
-                if "probePort" in body:
-                    try:
-                        target["probePort"] = max(0, min(65535, int(body["probePort"])))
-                    except (ValueError, TypeError):
-                        pass
-                if "probeMode" in body:
-                    pm = str(body["probeMode"]).strip().lower()
-                    if pm in ("tcp", "echo", "icmp"):
-                        target["probeMode"] = pm
-                if "probeIpv6" in body:
-                    target["probeIpv6"] = bool(body["probeIpv6"])
-                if "probeIcmp" in body:
-                    target["probeIcmp"] = bool(body["probeIcmp"])
                 chain = str(body.get("chain", "")).strip().lower()
                 if chain in valid_c:
                     target["chain"] = chain
-                    for end_id in (target["src"], target["dst"]):
-                        nd = nodes.get(end_id)
-                        if nd and chain not in nd["chains"]:
-                            nd["chains"].append(chain)
+                for end_id in (src, dst):
+                    if target["chain"] not in nodes[end_id]["chains"]:
+                        nodes[end_id]["chains"].append(target["chain"])
                 if new_id != lid:
                     probe_key = _link_probe_key(target)
                     target["id"] = new_id
@@ -3609,6 +3695,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         target["probeKey"] = probe_key
                 for ml in links:
                     if ml.get("mirror_of") == lid:
+                        if changed_endpoints:
+                            endpoint_changes = {old_src: src, old_dst: dst}
+                            ml["src"] = endpoint_changes.get(ml["src"], ml["src"])
+                            ml["dst"] = endpoint_changes.get(ml["dst"], ml["dst"])
                         ml["mirror_of"] = new_id
                         ml["warnMs"] = warn_ms
                         ml["errMs"] = err_ms
@@ -3635,36 +3725,42 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 warn_ms = max(1, int(body.get("warnMs", 50)))
                 err_ms = max(warn_ms, int(body.get("errMs", 100)))
                 stale_sec = max(60, int(body.get("staleSec", 180)))
-                port_str = str(body.get("port", "443")).strip()[:16] or "443"
-                probe_port = max(0, min(65535, int(body.get("probePort", int(re.sub(r"\D", "", port_str) or "443")))))
             except (ValueError, TypeError):
-                self._send_json(400, {"ok": False, "error": "端口或阈值必须为整数"})
+                self._send_json(400, {"ok": False, "error": "阈值必须为整数"})
                 return
             method = str(body.get("method", "TCPing")).strip()[:20] or "TCPing"
-            probe_host = str(body.get("probeHost", "")).strip()[:128]
             probe_node = str(body.get("probeNode") or "").strip()
-            probe_mode = str(body.get("probeMode", "echo" if method in ("1B Echo", "穿透测速") else ("icmp" if method in ("ICMP", "反向ICMP") else "tcp"))).strip().lower()
-            if probe_mode not in ("tcp", "echo", "icmp"):
-                probe_mode = "tcp"
-            probe_ipv6 = bool(body.get("probeIpv6", (":" in probe_host) or method == "TCPing6"))
-            probe_icmp = bool(body.get("probeIcmp", True))
+            probe_mode = str(body.get("probeMode", "echo" if method in ("1B Echo", "穿透测速") else ("icmp" if method in ICMP_METHODS else "tcp"))).strip().lower()
+            legacy_port = re.sub(r"\D", "", str(body.get("port", ""))[:16]) or "443"
+            default_ipv6 = method in ICMP_METHODS | TCP_METHODS and method.endswith("6")
+            try:
+                probe = _link_probe_settings({
+                    "probePort": legacy_port, "probeIpv6": default_ipv6, **body, "probeMode": probe_mode,
+                }, allow_empty=True)
+            except ValueError as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+                return
+            port = "ICMP" if probe_mode == "icmp" else str(probe["probePort"])
+            port_str = str(body.get("port", port)).strip()[:16] or port
             with TOPO_LOCK:
-                valid_c = {c["id"] for c in TOPOLOGY_STATE["chains"]}
+                topology = copy.deepcopy(TOPOLOGY_STATE)
+                nodes, links = topology["nodes"], topology["links"]
+                valid_c = {c["id"] for c in topology["chains"]}
                 chain = str(body.get("chain", "")).strip().lower()
                 if chain not in valid_c:
-                    chain = TOPOLOGY_STATE["chains"][0]["id"]
-                if src not in TOPOLOGY_STATE["nodes"] or dst not in TOPOLOGY_STATE["nodes"]:
+                    chain = topology["chains"][0]["id"]
+                if src not in nodes or dst not in nodes:
                     self._send_json(400, {"ok": False, "error": "源节点或目标节点不存在"})
                     return
-                if lid in _link_ids(TOPOLOGY_STATE["links"]):
+                if lid in _link_ids(links):
                     self._send_json(409, {"ok": False, "error": f"链路 ID '{lid}' 已存在"})
                     return
                 try:
-                    probe_node = _resolve_link_probe_node(TOPOLOGY_STATE["nodes"], src, dst, probe_node)
+                    probe_node = _resolve_link_probe_node(nodes, src, dst, probe_node)
                 except ValueError as exc:
                     self._send_json(400, {"ok": False, "error": str(exc)})
                     return
-                TOPOLOGY_STATE["links"].append({
+                links.append({
                     "id": lid,
                     "src": src,
                     "dst": dst,
@@ -3672,11 +3768,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "method": method,
                     "port": port_str,
                     "probeNode": probe_node,
-                    "probeHost": probe_host,
-                    "probePort": probe_port,
-                    "probeMode": probe_mode,
-                    "probeIpv6": probe_ipv6,
-                    "probeIcmp": probe_icmp,
+                    **probe,
                     "warnMs": warn_ms,
                     "errMs": err_ms,
                     "staleSec": stale_sec,
@@ -3684,10 +3776,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "note": str(body.get("note", "")).strip()[:240],
                 })
                 for end_id in (src, dst):
-                    nd = TOPOLOGY_STATE["nodes"][end_id]
+                    nd = nodes[end_id]
                     if chain not in nd["chains"]:
                         nd["chains"].append(chain)
-                _save_topology_unlocked()
+                _save_topology_unlocked(topology)
             self._send_json(200, {"ok": True, "id": lid})
             return
 
