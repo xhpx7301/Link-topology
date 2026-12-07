@@ -228,6 +228,15 @@ def _is_active_probe(link: dict) -> bool:
     return not (link.get("mirror_of") or link.get("probePaused"))
 
 
+def _link_probe_key(link: dict) -> str:
+    # Keep the probe, sample and alert identity stable when the display ID changes.
+    return link.get("probeKey") or link["id"]
+
+
+def _link_ids(links: list[dict]) -> set[str]:
+    return {identifier for link in links for identifier in (link["id"], _link_probe_key(link))}
+
+
 def _resolve_link_probe_node(nodes: dict, src: str, dst: str, requested: str) -> str:
     if requested:
         if requested not in nodes or nodes[requested].get("kind") == "target":
@@ -256,7 +265,7 @@ def _add_reverse_probe_links(topology: dict, node: dict, vps_ids: list[str],
     if chain not in node["chains"]:
         node["chains"].append(chain)
     links = topology["links"]
-    used_ids = {link["id"] for link in links}
+    used_ids = _link_ids(links)
     settings = _target_link_settings(node)
     nid = node["id"]
     for vps_id in vps_ids:
@@ -471,12 +480,21 @@ def _normalize_topology(data: dict) -> dict:
         }
         if l.get("mirror_of"):
             item["mirror_of"] = str(l["mirror_of"])
-        elif l.get("probePaused") is True:
-            item["probePaused"] = True
+        else:
+            if l.get("probePaused") is True:
+                item["probePaused"] = True
+            if isinstance(l.get("probeKey"), str):
+                item["probeKey"] = l["probeKey"].strip()
         links.append(item)
 
     valid_real = {l["id"] for l in links if not l.get("mirror_of")}
     links = [l for l in links if not l.get("mirror_of") or l["mirror_of"] in valid_real]
+    reserved_ids = {l["id"] for l in links}
+    for link in links:
+        key = link.pop("probeKey", "")
+        if key and key not in reserved_ids:
+            link["probeKey"] = key
+            reserved_ids.add(key)
 
     # Older topologies stored these settings on each reverse link.
     for nid, n in nodes.items():
@@ -669,7 +687,8 @@ def init_db() -> None:
                     ok_streak INTEGER NOT NULL DEFAULT 0,
                     last_alert_ts INTEGER NOT NULL DEFAULT 0,
                     last_level TEXT NOT NULL DEFAULT 'ok',
-                    alert_started_ts INTEGER NOT NULL DEFAULT 0
+                    alert_started_ts INTEGER NOT NULL DEFAULT 0,
+                    last_sample_ts INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS alert_events (
@@ -686,6 +705,10 @@ def init_db() -> None:
             )
             try:
                 conn.execute("ALTER TABLE alert_state ADD COLUMN alert_started_ts INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                conn.execute("ALTER TABLE alert_state ADD COLUMN last_sample_ts INTEGER NOT NULL DEFAULT 0")
             except sqlite3.OperationalError:
                 pass
             conn.commit()
@@ -762,25 +785,119 @@ def insert_samples(rows: list[tuple]) -> None:
     invalidate_payload_cache()
 
 
+LATENCY_MODE_LABELS = {
+    "median_5m": "5分中位",
+    "p75_5m": "5分P75",
+    "ratio_5m": "5分超阈占比",
+    "avg_90s": "90s均值",
+}
+
+
+def get_alert_policy(cfg: dict) -> dict:
+    acfg = cfg.get("alert", {}) if isinstance(cfg, dict) else {}
+    latency_mode = str(acfg.get("latency_mode", "median_5m") or "median_5m")
+    if latency_mode not in LATENCY_MODE_LABELS:
+        latency_mode = "median_5m"
+    warn_fail_pct = round(max(1.0, min(100.0, float(acfg.get("warn_fail_pct", 5.0)))), 2)
+    err_fail_pct = round(max(warn_fail_pct, min(100.0, float(acfg.get("err_fail_pct", 20.0)))), 2)
+    warn_icmp_pct = round(max(1.0, min(100.0, float(acfg.get("warn_icmp_pct", 15.0)))), 2)
+    err_icmp_pct = round(max(warn_icmp_pct, min(100.0, float(acfg.get("err_icmp_pct", 30.0)))), 2)
+    return {
+        "enabled": bool(acfg.get("enabled", True)),
+        "wecom": bool(acfg.get("wecom", False)),
+        "telegram": bool(acfg.get("telegram", False)),
+        "fail_streak": max(1, min(20, int(acfg.get("fail_streak", 3)))),
+        "recover_streak": max(1, min(20, int(acfg.get("recover_streak", 3)))),
+        "cooldown_seconds": max(60, min(86400, int(acfg.get("cooldown_seconds", 1800)))),
+        "root_cause_min_links": max(2, min(20, int(acfg.get("root_cause_min_links", 2)))),
+        "latency_mode": latency_mode,
+        "latency_min_samples": max(1, min(20, int(acfg.get("latency_min_samples", 3)))),
+        "latency_ratio_pct": round(max(10.0, min(100.0, float(acfg.get("latency_ratio_pct", 60.0)))), 2),
+        "consec_fail_error": max(1, min(10, int(acfg.get("consec_fail_error", 2)))),
+        "fail_min_samples": max(1, min(30, int(acfg.get("fail_min_samples", 4)))),
+        "warn_fail_pct": warn_fail_pct,
+        "err_fail_pct": err_fail_pct,
+        "icmp_min_sent": max(3, min(100, int(acfg.get("icmp_min_sent", 12)))),
+        "warn_icmp_pct": warn_icmp_pct,
+        "err_icmp_pct": err_icmp_pct,
+    }
+
+
+def _eval_latency(
+    meta: dict,
+    current_rtt: float | None,
+    recent_5m_ok_rtts: list[float],
+    policy: dict,
+) -> tuple[str, float | None, float | None]:
+    mode = policy["latency_mode"]
+    min_samples = policy["latency_min_samples"]
+    vals = sorted(recent_5m_ok_rtts)
+    n = len(vals)
+    if n < min_samples:
+        return "ok", None, None
+
+    if mode == "avg_90s":
+        if current_rtt is None:
+            return "ok", None, None
+        eval_rtt = round(float(current_rtt), 1)
+        lvl = "error" if eval_rtt >= meta["errMs"] else ("warning" if eval_rtt >= meta["warnMs"] else "ok")
+        return lvl, eval_rtt, None
+
+    mid = vals[n // 2] if (n % 2 == 1) else ((vals[n // 2 - 1] + vals[n // 2]) / 2.0)
+    if mode == "median_5m":
+        eval_rtt = round(mid, 1)
+        lvl = "error" if eval_rtt >= meta["errMs"] else ("warning" if eval_rtt >= meta["warnMs"] else "ok")
+        return lvl, eval_rtt, None
+
+    if mode == "p75_5m":
+        eval_rtt = round(vals[min(n - 1, int(n * 0.75))], 1)
+        lvl = "error" if eval_rtt >= meta["errMs"] else ("warning" if eval_rtt >= meta["warnMs"] else "ok")
+        return lvl, eval_rtt, None
+
+    # mode == "ratio_5m"
+    ratio_req = policy["latency_ratio_pct"]
+    err_pct = round(sum(1 for v in vals if v >= meta["errMs"]) * 100.0 / n, 1)
+    warn_pct = round(sum(1 for v in vals if v >= meta["warnMs"]) * 100.0 / n, 1)
+    eval_rtt = round(mid, 1)
+    if err_pct >= ratio_req:
+        return "error", eval_rtt, err_pct
+    if warn_pct >= ratio_req:
+        return "warning", eval_rtt, warn_pct
+    return "ok", eval_rtt, warn_pct
+
+
 def classify_link(
     meta: dict,
     current_rtt: float | None,
+    recent_5m_ok_rtts: list[float],
+    consec_fail: int,
     recent_fail_pct: float,
     recent_total: int,
     recent_icmp_loss_pct: float,
     recent_icmp_sent: int,
     is_stale: bool,
     has_data: bool,
-) -> str:
+    policy: dict,
+) -> tuple[str, float | None, float | None]:
     if not has_data or is_stale:
-        return "unknown"
-    eff_tcp_fail = recent_fail_pct if recent_total >= 4 else (recent_fail_pct if recent_fail_pct >= 50.0 else 0.0)
-    eff_icmp_loss = recent_icmp_loss_pct if recent_icmp_sent >= 12 else 0.0
-    if current_rtt is None or recent_fail_pct >= 50.0 or eff_tcp_fail >= 20.0 or eff_icmp_loss >= 30.0 or current_rtt >= meta["errMs"]:
-        return "error"
-    if eff_tcp_fail >= 5.0 or eff_icmp_loss >= 15.0 or current_rtt >= meta["warnMs"]:
-        return "warning"
-    return "ok"
+        return "unknown", None, None
+    lat_lvl, eval_rtt, exceed_pct = _eval_latency(meta, current_rtt, recent_5m_ok_rtts, policy)
+    eff_tcp_fail = recent_fail_pct if recent_total >= policy["fail_min_samples"] else 0.0
+    eff_icmp_loss = recent_icmp_loss_pct if recent_icmp_sent >= policy["icmp_min_sent"] else 0.0
+    if (
+        consec_fail >= policy["consec_fail_error"]
+        or eff_tcp_fail >= policy["err_fail_pct"]
+        or eff_icmp_loss >= policy["err_icmp_pct"]
+        or lat_lvl == "error"
+    ):
+        return "error", eval_rtt, exceed_pct
+    if (
+        eff_tcp_fail >= policy["warn_fail_pct"]
+        or eff_icmp_loss >= policy["warn_icmp_pct"]
+        or lat_lvl == "warning"
+    ):
+        return "warning", eval_rtt, exceed_pct
+    return "ok", eval_rtt, exceed_pct
 
 
 def node_label(nodes: dict[str, dict], nid: str) -> str:
@@ -807,6 +924,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
 
     topo = get_topology_snapshot()
     cfg = get_config()
+    policy = get_alert_policy(cfg)
     chains = topo["chains"]
     nodes = topo["nodes"]
     links = topo["links"]
@@ -837,7 +955,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         finally:
             conn.close()
 
-    by_link: dict[str, list[tuple]] = {l["id"]: [] for l in real_links}
+    by_link: dict[str, list[tuple]] = {_link_probe_key(l): [] for l in real_links}
     for r in rows:
         if r[1] in by_link:
             by_link[r[1]].append(r)
@@ -847,8 +965,9 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
     computed: dict[str, dict] = {}
     for meta in real_links:
         lid = meta["id"]
-        pts = by_link[lid]
-        last = latest_map.get(lid)
+        probe_key = _link_probe_key(meta)
+        pts = by_link[probe_key]
+        last = latest_map.get(probe_key)
         has_data = last is not None
         is_stale = (not has_data) or ((now - last["ts"]) > meta.get("staleSec", 180))
 
@@ -872,6 +991,13 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
 
         ok_rtts = [float(p[3]) for p in pts if p[2] == 1 and p[3] is not None]
         recent_90_rtts = [float(p[3]) for p in pts if p[0] >= recent_90s and p[2] == 1 and p[3] is not None]
+        recent_5m_ok_rtts = [float(p[3]) for p in recent_pts if p[2] == 1 and p[3] is not None]
+        consec_fail = 0
+        for p in reversed(pts):
+            if p[2] == 0:
+                consec_fail += 1
+            else:
+                break
 
         if is_stale or not has_data:
             current_rtt = None
@@ -915,16 +1041,20 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
                 })
                 idx += step
 
-        status = classify_link(
-            meta, current_rtt, recent_fail_pct, recent_total,
+        status, eval_rtt, exceed_pct = classify_link(
+            meta, current_rtt, recent_5m_ok_rtts, consec_fail,
+            recent_fail_pct, recent_total,
             recent_icmp_loss_pct, recent_icmp_sent,
-            is_stale, has_data,
+            is_stale, has_data, policy,
         )
 
         computed[lid] = {
             **meta,
             "status": status,
             "current": current_rtt,
+            "evalRtt": eval_rtt,
+            "exceedPct": exceed_pct,
+            "consecFail": consec_fail,
             "avg": avg_rtt,
             "min": min_rtt,
             "max": max_rtt,
@@ -961,8 +1091,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         if l["status"] == "error" and l.get("alertEnabled", True):
             err_by_dst.setdefault(l["dst"], []).append(l)
 
-    acfg = cfg.get("alert", {})
-    min_rc = int(acfg.get("root_cause_min_links", 2))
+    min_rc = policy["root_cause_min_links"]
     active_alerts = []
     converged_dsts = set()
     for dst, items in err_by_dst.items():
@@ -1019,7 +1148,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
             c = dict(l)
             c["isEcho"] = (l.get("probeMode") == "echo")
             c["isReverseSub"] = bool(l.get("probeNode") and l.get("probeNode") == l.get("dst"))
-            for secret_k in ("probeNode", "probeHost", "probePort", "probeMode", "probeIpv6", "probeIcmp"):
+            for secret_k in ("probeNode", "probeHost", "probePort", "probeMode", "probeIpv6", "probeIcmp", "probeKey"):
                 c.pop(secret_k, None)
             c["port"] = ""
             c["note"] = ""
@@ -1051,15 +1180,8 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
             if l["lastTs"] > ent.get("lastPushTs", 0):
                 ent["lastPushTs"] = l["lastTs"]
 
-    safe_alert_settings = {
-        "enabled": bool(acfg.get("enabled", True)),
-        "wecom": bool(acfg.get("wecom", False)),
-        "telegram": bool(acfg.get("telegram", False)),
-        "fail_streak": int(acfg.get("fail_streak", 3)),
-        "recover_streak": int(acfg.get("recover_streak", 3)),
-        "cooldown_seconds": int(acfg.get("cooldown_seconds", 1800)),
-        "root_cause_min_links": min_rc,
-    }
+    acfg = cfg.get("alert", {})
+    safe_alert_settings = dict(policy)
 
     alert_channels = {
         "tgConfigured": bool(str(acfg.get("telegram_bot_token", "")).strip() and (acfg.get("telegram_chat_ids") or [])),
@@ -1312,13 +1434,13 @@ def _evaluate_alerts() -> None:
         return
     try:
         cfg = get_config()
-        acfg = cfg.get("alert", {})
-        if not acfg.get("enabled", True):
+        policy = get_alert_policy(cfg)
+        if not policy["enabled"]:
             return
-        fail_streak_req = int(acfg.get("fail_streak", 3))
-        recover_streak_req = int(acfg.get("recover_streak", 3))
-        cooldown = int(acfg.get("cooldown_seconds", 1800))
-        min_rc = int(acfg.get("root_cause_min_links", 2))
+        fail_streak_req = policy["fail_streak"]
+        recover_streak_req = policy["recover_streak"]
+        cooldown = policy["cooldown_seconds"]
+        min_rc = policy["root_cause_min_links"]
         domain = str(cfg.get("domain", "")).strip()
         dash_url = (domain if domain.startswith(("http://", "https://")) else f"https://{domain}") if domain else ""
 
@@ -1331,7 +1453,9 @@ def _evaluate_alerts() -> None:
         ts_str = dt.datetime.fromtimestamp(now, CST).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
 
         err_by_dst: dict[str, list[dict]] = {}
+        links_by_dst: dict[str, list[dict]] = {}
         for l in real_links:
+            links_by_dst.setdefault(l["dst"], []).append(l)
             if l["status"] == "error":
                 err_by_dst.setdefault(l["dst"], []).append(l)
 
@@ -1341,6 +1465,7 @@ def _evaluate_alerts() -> None:
         all_dsts = {l["dst"] for l in all_real}
         for dst in all_dsts:
             dst_name = node_label(nodes, dst)
+            dst_sample_ts = max((int(x.get("lastTs") or 0) for x in links_by_dst.get(dst, [])), default=0)
             if dst in converged_dsts:
                 items = err_by_dst[dst]
                 srcs = " / ".join(sorted({node_label(nodes, x["src"]) for x in items}))
@@ -1357,6 +1482,7 @@ def _evaluate_alerts() -> None:
                 ]
                 candidates[f"dst:{dst}"] = {
                     "level": "error",
+                    "sample_ts": dst_sample_ts,
                     "title": f"🔥 节点故障收敛告警",
                     "fields": fields,
                     "recover_title": f"✅ 节点已恢复连通",
@@ -1370,17 +1496,26 @@ def _evaluate_alerts() -> None:
                 ]
                 candidates[f"dst:{dst}"] = {
                     "level": "ok",
+                    "sample_ts": dst_sample_ts,
                     "recover_title": f"✅ 节点已恢复连通",
                     "recover_fields": rec_fields,
                 }
 
+        lat_lbl = LATENCY_MODE_LABELS.get(policy["latency_mode"], "延迟判定")
         for l in real_links:
-            key = f"link:{l['id']}"
+            key = f"link:{_link_probe_key(l)}"
             src_name = node_label(nodes, l["src"])
             dst_name = node_label(nodes, l["dst"])
             ch_label = chain_names.get(l.get("chain", ""), l.get("chain", ""))
             eff_level = "suppressed" if (l["status"] == "error" and l["dst"] in converged_dsts) else l["status"]
             rtt_s = "超时" if l["current"] is None else f"{l['current']} ms"
+            if l.get("evalRtt") is not None and policy["latency_mode"] != "avg_90s":
+                if policy["latency_mode"] == "ratio_5m" and l.get("exceedPct") is not None:
+                    lat_detail = f"{rtt_s} · {lat_lbl} {l['exceedPct']:.0f}% (中位 {l['evalRtt']} ms)"
+                else:
+                    lat_detail = f"{rtt_s} · {lat_lbl} {l['evalRtt']} ms"
+            else:
+                lat_detail = rtt_s
             port_disp = "ICMP" if l.get("port") == "ICMP" else f":{l['port']}"
             probe_disp = f"{l['method']} ({port_disp})"
             is_err = l["status"] == "error"
@@ -1389,7 +1524,7 @@ def _evaluate_alerts() -> None:
                 ("🔗", "异常链路" if is_err else "告警链路", f"{src_name} → {dst_name}", False),
                 ("📂", "所属分组", ch_label, False),
                 ("📡", "探测方式", probe_disp, True),
-                ("⏱️", "当前延迟", f"{rtt_s}（告警 ≥{l['warnMs']}ms · 异常 ≥{l['errMs']}ms）", False),
+                ("⏱️", "当前延迟", f"{lat_detail}（告警 ≥{l['warnMs']}ms · 异常 ≥{l['errMs']}ms）", False),
                 ("📉", "近 5 分钟", loss_summary, True),
                 ("🕒", "触发时间", ts_str, True),
             ]
@@ -1402,6 +1537,7 @@ def _evaluate_alerts() -> None:
             ]
             candidates[key] = {
                 "level": eff_level,
+                "sample_ts": int(l.get("lastTs") or 0),
                 "title": "🚨 链路异常告警" if is_err else "⚠️ 链路延迟告警",
                 "fields": fields,
                 "recover_title": "✅ 链路已恢复正常",
@@ -1416,11 +1552,16 @@ def _evaluate_alerts() -> None:
                     lvl = info["level"]
                     if lvl == "suppressed":
                         continue
+                    sample_ts = int(info.get("sample_ts") or 0)
                     row = conn.execute(
-                        "SELECT status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts FROM alert_state WHERE key = ?",
+                        "SELECT status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts, last_sample_ts FROM alert_state WHERE key = ?",
                         (key,),
                     ).fetchone()
-                    status, bad_s, ok_s, last_ts, last_lvl, started_ts = row if row else ("ok", 0, 0, 0, "ok", 0)
+                    status, bad_s, ok_s, last_ts, last_lvl, started_ts, prev_sample_ts = (
+                        row if row else ("ok", 0, 0, 0, "ok", 0, 0)
+                    )
+                    if sample_ts <= prev_sample_ts:
+                        continue
 
                     if lvl in ("warning", "error"):
                         bad_s += 1
@@ -1458,17 +1599,18 @@ def _evaluate_alerts() -> None:
 
                     conn.execute(
                         """
-                        INSERT INTO alert_state(key, status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO alert_state(key, status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts, last_sample_ts)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(key) DO UPDATE SET
                             status=excluded.status,
                             bad_streak=excluded.bad_streak,
                             ok_streak=excluded.ok_streak,
                             last_alert_ts=excluded.last_alert_ts,
                             last_level=excluded.last_level,
-                            alert_started_ts=excluded.alert_started_ts
+                            alert_started_ts=excluded.alert_started_ts,
+                            last_sample_ts=excluded.last_sample_ts
                         """,
-                        (key, status, bad_s, ok_s, last_ts, last_lvl, started_ts),
+                        (key, status, bad_s, ok_s, last_ts, last_lvl, started_ts, sample_ts),
                     )
                 conn.commit()
             finally:
@@ -2062,7 +2204,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not host:
                     continue
                 targets.append({
-                    "link_id": l["id"],
+                    "link_id": _link_probe_key(l),
                     "host": host,
                     "port": int(l.get("probePort", 443)),
                     "mode": l.get("probeMode", "tcp"),
@@ -2165,7 +2307,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "invalid_payload"})
                 return
             with TOPO_LOCK:
-                link_map = {l["id"]: l for l in TOPOLOGY_STATE["links"]}
+                link_map = {identifier: l for l in TOPOLOGY_STATE["links"]
+                            for identifier in (l["id"], _link_probe_key(l))}
             now = int(time.time())
             rows = []
             seen_srcs = set()
@@ -2185,7 +2328,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 rtt_val = float(rtt) if (ok == 1 and rtt is not None) else None
                 icmp_sent = max(0, int(item.get("icmp_sent", 0)))
                 icmp_lost = max(0, min(icmp_sent, int(item.get("icmp_lost", 0))))
-                rows.append((ts, lid, ok, rtt_val, icmp_sent, icmp_lost))
+                rows.append((ts, _link_probe_key(meta), ok, rtt_val, icmp_sent, icmp_lost))
             ua = self.headers.get("User-Agent", "")
             for s_id in seen_srcs:
                 record_heartbeat(s_id, "push", ua)
@@ -2250,6 +2393,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for legacy_k in ("telegram_config_file", "telegram_token_file", "wecom_config_file"):
                 acfg.pop(legacy_k, None)
             try:
+                cur_policy = get_alert_policy(cfg)
                 if "enabled" in body:
                     acfg["enabled"] = bool(body["enabled"])
                 if "wecom" in body:
@@ -2264,6 +2408,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     acfg["cooldown_seconds"] = max(60, min(86400, int(body["cooldown_seconds"])))
                 if "root_cause_min_links" in body:
                     acfg["root_cause_min_links"] = max(2, min(20, int(body["root_cause_min_links"])))
+                if "latency_mode" in body:
+                    lm = str(body["latency_mode"]).strip()
+                    if lm not in LATENCY_MODE_LABELS:
+                        raise ValueError("invalid latency_mode")
+                    acfg["latency_mode"] = lm
+                if "latency_min_samples" in body:
+                    acfg["latency_min_samples"] = max(1, min(20, int(body["latency_min_samples"])))
+                if "latency_ratio_pct" in body:
+                    acfg["latency_ratio_pct"] = round(max(10.0, min(100.0, float(body["latency_ratio_pct"]))), 2)
+                if "consec_fail_error" in body:
+                    acfg["consec_fail_error"] = max(1, min(10, int(body["consec_fail_error"])))
+                if "fail_min_samples" in body:
+                    acfg["fail_min_samples"] = max(1, min(30, int(body["fail_min_samples"])))
+                if "icmp_min_sent" in body:
+                    acfg["icmp_min_sent"] = max(3, min(100, int(body["icmp_min_sent"])))
+
+                w_fail = round(max(1.0, min(100.0, float(body.get("warn_fail_pct", cur_policy["warn_fail_pct"])))), 2)
+                e_fail = round(max(1.0, min(100.0, float(body.get("err_fail_pct", cur_policy["err_fail_pct"])))), 2)
+                w_icmp = round(max(1.0, min(100.0, float(body.get("warn_icmp_pct", cur_policy["warn_icmp_pct"])))), 2)
+                e_icmp = round(max(1.0, min(100.0, float(body.get("err_icmp_pct", cur_policy["err_icmp_pct"])))), 2)
+                if e_fail < w_fail or e_icmp < w_icmp:
+                    self._send_json(400, {"ok": False, "error": "异常比例阈值不能低于告警比例阈值"})
+                    return
+                if "warn_fail_pct" in body:
+                    acfg["warn_fail_pct"] = w_fail
+                if "err_fail_pct" in body:
+                    acfg["err_fail_pct"] = e_fail
+                if "warn_icmp_pct" in body:
+                    acfg["warn_icmp_pct"] = w_icmp
+                if "err_icmp_pct" in body:
+                    acfg["err_icmp_pct"] = e_icmp
             except (ValueError, TypeError):
                 self._send_json(400, {"ok": False, "error": "告警参数无效"})
                 return
@@ -2296,6 +2471,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if "wecom_to_user" in body:
                 acfg["wecom_to_user"] = str(body["wecom_to_user"]).strip() or "@all"
             save_config(cfg)
+            invalidate_payload_cache()
             self._send_json(200, {"ok": True})
             return
 
@@ -2365,6 +2541,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "备份参数无效"})
                 return
             save_config(cfg)
+            invalidate_payload_cache()
             self._send_json(200, {"ok": True})
             return
 
@@ -2400,6 +2577,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except (ValueError, TypeError):
                     pass
             save_config(cfg)
+            invalidate_payload_cache()
             self._send_json(200, {"ok": True})
             return
 
@@ -2447,6 +2625,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             cfg = get_config()
             cfg.setdefault("ui", {})["bg_image"] = ""
             save_config(cfg)
+            invalidate_payload_cache()
             self._send_json(200, {"ok": True})
             return
 
@@ -2458,16 +2637,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if ch not in ("all", "telegram", "wecom"):
                 ch = "all"
             cfg = get_config()
-            acfg = cfg.get("alert", {})
+            policy = get_alert_policy(cfg)
             topo = get_topology_snapshot()
             n_nodes = len(topo["nodes"])
             n_links = sum(_is_active_probe(l) for l in topo["links"])
             ch_label = {"telegram": "Telegram 机器人", "wecom": "企业微信应用", "all": "全部已启用通道"}[ch]
             ts = dt.datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
+            lat_lbl = LATENCY_MODE_LABELS.get(policy["latency_mode"], policy["latency_mode"])
             fields = [
                 ("📮", "测试通道", ch_label, False),
                 ("📊", "监控概况", f"{n_nodes} 个节点 · {n_links} 条实测链路", True),
-                ("⚙️", "防抖策略", f"连错 {acfg.get('fail_streak', 3)} 次告警 · 恢复 {acfg.get('recover_streak', 3)} 次消除 · 冷却 {acfg.get('cooldown_seconds', 1800)}s", False),
+                ("⚙️", "防抖策略", f"连错 {policy['fail_streak']} 次告警 · 恢复 {policy['recover_streak']} 次消除 · 冷却 {policy['cooldown_seconds']}s", False),
+                ("🎯", "判定口径", f"{lat_lbl} · 连败 {policy['consec_fail_error']} 次异常 · 丢包 {policy['warn_icmp_pct']:g}%/{policy['err_icmp_pct']:g}%", False),
                 ("🕒", "发送时间", ts, True),
             ]
             res = dispatch_alert("🔔 通知通道测试成功", fields, force=True, channel=ch, dash_url=self._public_base_url())
@@ -2840,21 +3021,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             body = self._read_json() or {}
             lid = str(body.get("id", "")).strip()
-            try:
-                warn_ms = int(body.get("warnMs", 45))
-                err_ms = int(body.get("errMs", 100))
-                stale_sec = int(body.get("staleSec", 180))
-            except (ValueError, TypeError):
-                self._send_json(400, {"ok": False, "error": "阈值必须为整数"})
-                return
-            if warn_ms < 1 or err_ms < warn_ms or stale_sec < 60:
-                self._send_json(400, {"ok": False, "error": "需满足 告警阈值 ≥ 1、异常阈值 ≥ 告警阈值、离线判定 ≥ 60s"})
+            new_id = str(body.get("new_id", lid)).strip().lower()
+            if new_id != lid and not SLUG_RE.fullmatch(new_id):
+                self._send_json(400, {"ok": False, "error": "新链路 ID 须以小写字母或数字开头，共 2–32 位，可用小写字母、数字、- 和 _"})
                 return
             with TOPO_LOCK:
-                valid_c = {c["id"] for c in TOPOLOGY_STATE["chains"]}
-                target = next((l for l in TOPOLOGY_STATE["links"] if l["id"] == lid), None)
+                topology = copy.deepcopy(TOPOLOGY_STATE)
+                links = topology["links"]
+                nodes = topology["nodes"]
+                valid_c = {c["id"] for c in topology["chains"]}
+                target = next((l for l in links if l["id"] == lid), None)
                 if not target:
                     self._send_json(404, {"ok": False, "error": "链路不存在"})
+                    return
+                if new_id != lid and new_id in _link_ids([l for l in links if l is not target]):
+                    self._send_json(409, {"ok": False, "error": f"链路 ID '{new_id}' 已存在"})
+                    return
+                try:
+                    warn_ms = int(body.get("warnMs", target["warnMs"]))
+                    err_ms = int(body.get("errMs", target["errMs"]))
+                    stale_sec = int(body.get("staleSec", target["staleSec"]))
+                except (ValueError, TypeError):
+                    self._send_json(400, {"ok": False, "error": "阈值必须为整数"})
+                    return
+                if warn_ms < 1 or err_ms < warn_ms or stale_sec < 60:
+                    self._send_json(400, {"ok": False, "error": "需满足 告警阈值 ≥ 1、异常阈值 ≥ 告警阈值、离线判定 ≥ 60s"})
                     return
                 if "probeNode" in body:
                     requested = str(body.get("probeNode") or "").strip()
@@ -2864,14 +3055,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if requested != old_runner:
                         try:
                             target["probeNode"] = _resolve_link_probe_node(
-                                TOPOLOGY_STATE["nodes"], target["src"], target["dst"], requested)
+                                nodes, target["src"], target["dst"], requested)
                         except ValueError as exc:
                             self._send_json(400, {"ok": False, "error": str(exc)})
                             return
                 target["warnMs"] = warn_ms
                 target["errMs"] = err_ms
                 target["staleSec"] = stale_sec
-                target["alertEnabled"] = bool(body.get("alertEnabled", True))
+                target["alertEnabled"] = bool(body.get("alertEnabled", target.get("alertEnabled", True)))
                 target["method"] = str(body.get("method", target["method"])).strip()[:20] or target["method"]
                 target["port"] = str(body.get("port", target["port"])).strip()[:16] or target["port"]
                 target["note"] = str(body.get("note", target["note"])).strip()[:240]
@@ -2894,17 +3085,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if chain in valid_c:
                     target["chain"] = chain
                     for end_id in (target["src"], target["dst"]):
-                        nd = TOPOLOGY_STATE["nodes"].get(end_id)
+                        nd = nodes.get(end_id)
                         if nd and chain not in nd["chains"]:
                             nd["chains"].append(chain)
-                for ml in TOPOLOGY_STATE["links"]:
+                if new_id != lid:
+                    probe_key = _link_probe_key(target)
+                    target["id"] = new_id
+                    if new_id == probe_key:
+                        target.pop("probeKey", None)
+                    elif not target.get("mirror_of"):
+                        target["probeKey"] = probe_key
+                for ml in links:
                     if ml.get("mirror_of") == lid:
+                        ml["mirror_of"] = new_id
                         ml["warnMs"] = warn_ms
                         ml["errMs"] = err_ms
                         ml["staleSec"] = stale_sec
                         ml["alertEnabled"] = target["alertEnabled"]
-                _save_topology_unlocked()
-            self._send_json(200, {"ok": True})
+                _save_topology_unlocked(topology)
+            self._send_json(200, {"ok": True, "id": new_id})
             return
 
         if path == "/api/topology/link/add":
@@ -2922,7 +3121,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             try:
                 warn_ms = max(1, int(body.get("warnMs", 50)))
-                err_ms = max(warn_ms, int(body.get("errMs", 120)))
+                err_ms = max(warn_ms, int(body.get("errMs", 100)))
                 stale_sec = max(60, int(body.get("staleSec", 180)))
                 port_str = str(body.get("port", "443")).strip()[:16] or "443"
                 probe_port = max(0, min(65535, int(body.get("probePort", int(re.sub(r"\D", "", port_str) or "443")))))
@@ -2945,7 +3144,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if src not in TOPOLOGY_STATE["nodes"] or dst not in TOPOLOGY_STATE["nodes"]:
                     self._send_json(400, {"ok": False, "error": "源节点或目标节点不存在"})
                     return
-                if any(l["id"] == lid for l in TOPOLOGY_STATE["links"]):
+                if lid in _link_ids(TOPOLOGY_STATE["links"]):
                     self._send_json(409, {"ok": False, "error": f"链路 ID '{lid}' 已存在"})
                     return
                 try:

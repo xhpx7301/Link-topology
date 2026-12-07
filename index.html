@@ -464,18 +464,32 @@
       border-radius: 12px; border: 1px dashed var(--border); background: var(--card);
     }
 
-    /* Drawer & Forms */
-    .backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(2,6,23,0.52); }
+    /* Side detail drawer (node / link inspection) & centered edit dialog */
+    .backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(2,6,23,0.32); }
     .drawer {
       position: fixed; top: 0; right: 0; z-index: 50; height: 100%; width: 100%; max-width: 470px;
       background: var(--card); border-left: 1px solid var(--border); box-shadow: var(--shadow);
       overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px;
       animation: drawerIn 0.16s cubic-bezier(0.22, 1, 0.36, 1); will-change: transform, opacity;
     }
+    .detail-modal {
+      position: fixed; inset: 0; margin: auto; padding: 0;
+      width: min(720px, calc(100% - 24px)); max-height: calc(100dvh - 24px);
+      border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow);
+      background: var(--card); color: var(--fg); overflow: hidden;
+    }
+    .detail-modal[open] { display: flex; flex-direction: column; }
+    .detail-modal::backdrop { background: rgba(2,6,23,0.52); }
+    .detail-content {
+      padding: clamp(12px, 3vw, 20px); display: flex; flex-direction: column; gap: 14px;
+      overflow-y: auto; overscroll-behavior: contain; min-height: 0;
+    }
+    .detail-content > * { flex-shrink: 0; }
+    .detail-modal .toast { position: absolute; right: 12px; bottom: 12px; max-width: calc(100% - 24px); }
     .drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
     .drawer-head h3 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .drawer-head p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
-    .drawer-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .drawer-actions { display: flex; justify-content: flex-end; align-items: center; gap: 6px; flex-wrap: wrap; }
     .kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
     .kpi-box { border-radius: 12px; border: 1px solid var(--border); background: var(--surface); padding: 12px; }
     .kpi-box .k-lbl { font-size: 12px; color: var(--muted); }
@@ -560,7 +574,6 @@
     .admin-data-table .mute-tag { white-space: nowrap; }
     @media (min-width: 761px) {
       .tbl.admin-data-table th, .tbl.admin-data-table .admin-link-threshold { white-space: nowrap; }
-      .admin-link-actions { flex-wrap: nowrap; }
     }
     .tbl.chain-order-table :is(th, td) { white-space: normal; overflow-wrap: anywhere; }
     .chain-order-cell { display: flex; align-items: center; gap: 8px; }
@@ -635,23 +648,24 @@
 </head>
 <body>
   <!-- Login View -->
-  <div id="loginView" class="login-wrap hidden">
+  <div id="loginView" class="login-wrap hidden"></div>
+  <template id="loginFormTemplate">
     <form id="loginForm" class="login-card">
       <h1>全网链路拓扑监控</h1>
       <p>请输入管理员用户名与密码以管理节点、链路与告警设置</p>
       <div class="field" style="margin-bottom:10px">
-        <label>用户名</label>
+        <label for="userInput">用户名</label>
         <input id="userInput" type="text" class="input" value="" placeholder="请输入管理员用户名" autocomplete="username" required />
       </div>
       <div class="field">
-        <label>密码</label>
+        <label for="pwInput">密码</label>
         <input id="pwInput" type="password" class="input" placeholder="输入访问密码" autocomplete="current-password" required />
       </div>
       <button type="submit" class="btn-primary">登录看板</button>
       <button type="button" id="backPublicBtn" class="btn hidden" style="width:100%;margin-top:10px;padding:9px">← 返回公开状态页</button>
       <div id="loginErr" class="login-err"></div>
     </form>
-  </div>
+  </template>
 
   <!-- App View -->
   <div id="appView" class="hidden">
@@ -836,9 +850,14 @@
     </div>
   </div>
 
-  <!-- Detail / Edit Drawer -->
+  <!-- Right-side Detail Drawer (Node & Link Inspection) -->
   <div id="drawerBackdrop" class="backdrop hidden"></div>
-  <aside id="detailDrawer" class="drawer hidden"></aside>
+  <aside id="sideDetailDrawer" class="drawer hidden" aria-label="详情面板"></aside>
+
+  <!-- Centered Secondary Edit / Add Dialog -->
+  <dialog id="detailDialog" class="detail-modal" aria-labelledby="detailDialogTitle">
+    <div id="detailDrawer" class="detail-content"></div>
+  </dialog>
   <dialog id="actionDialog" class="action-dialog" aria-labelledby="actionDialogTitle">
     <form class="form-grid" novalidate>
       <h2 id="actionDialogTitle"></h2>
@@ -860,6 +879,11 @@
 
   <script>
     const actionDialog = document.getElementById('actionDialog');
+    const detailDialog = document.getElementById('detailDialog');
+    const sideDrawer = document.getElementById('sideDetailDrawer');
+    const drawerBackdrop = document.getElementById('drawerBackdrop');
+    const loginView = document.getElementById('loginView');
+    const loginForm = document.getElementById('loginFormTemplate').content.querySelector('form');
     const topoSvg = document.getElementById('topoSvg');
     const TEST_POINT_COLUMN = -1;
     const ALIGNMENT_SNAP_PX = 8;
@@ -1250,7 +1274,8 @@
       closeAdmin();
       if (state.themePopOpen) { state.themePopOpen = false; renderThemePopover(); }
       document.getElementById('appView').classList.add('hidden');
-      document.getElementById('loginView').classList.remove('hidden');
+      if (!loginForm.isConnected) loginView.append(loginForm);
+      loginView.classList.remove('hidden');
       document.getElementById('backPublicBtn').classList.toggle('hidden', !state.publicReadonly);
       document.getElementById('loginErr').textContent = '';
       const uIn = document.getElementById('userInput');
@@ -1261,11 +1286,11 @@
       if (pushUrl && !isLoginRoute()) {
         history.pushState({ view: 'login', fromApp: true }, '', '/login');
       }
-      setTimeout(() => { (uIn.value ? document.getElementById('pwInput') : uIn).focus(); }, 30);
     }
 
     async function showAppView(pushUrl = false) {
-      document.getElementById('loginView').classList.add('hidden');
+      loginView.classList.add('hidden');
+      loginForm.remove();
       document.getElementById('appView').classList.remove('hidden');
       if (pushUrl && isLoginRoute()) {
         history.pushState({ view: 'app' }, '', '/');
@@ -1341,7 +1366,7 @@
         if (state.adminOpen && !state.editingForm && !actionDialog.open && !state.chainOrderDrag && ['nodes', 'links', 'chains'].includes(state.adminTab)) renderAdminBody(false);
         const nodeEditForm = document.getElementById('nodeEditForm');
         if (state.drawerOpen && state.editingForm && nodeEditForm) updateNodeIpDisplay(nodeEditForm);
-        if (state.drawerOpen && !state.editingForm) {
+        if (state.drawerOpen && !state.editingForm && !actionDialog.open) {
           if (state.selectedLink) {
             const lk = getVisibleLinks().find(x => x.id === state.selectedLink);
             if (lk) openLinkDrawer(lk);
@@ -1699,7 +1724,7 @@
         parts.push(`<g class="edge-path" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.16 : 1}"><path d="${pathD}" fill="none" stroke="transparent" stroke-width="14"/><path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${sw}" ${dash ? `stroke-dasharray="${dash}"` : ''} class="${dashCls}" marker-end="${marker}"/>${flowDot}</g>`);
         if (!l.isMirror) {
           const mutePrefix = l.alertEnabled === false ? '🔕 ' : '';
-          const lbl = l.status === 'unknown' ? `${mutePrefix}等待` : (l.current === null ? `${mutePrefix}断连` : (state.showPorts ? `${mutePrefix}${l.current}ms ${l.port === 'ICMP' ? 'ICMP' : ':' + l.port}` : `${mutePrefix}${l.current} ms`));
+          const lbl = l.status === 'unknown' ? `${mutePrefix}等待` : (l.current === null ? `${mutePrefix}${l.status === 'error' ? '断连' : '超时'}` : (state.showPorts ? `${mutePrefix}${l.current}ms ${l.port === 'ICMP' ? 'ICMP' : ':' + l.port}` : `${mutePrefix}${l.current} ms`));
           const pw = Math.max(58, lbl.length * 7.6 + 16), ph = 22;
           pills.push({ l, lbl, pw, ph, mx: mx0, my: my0, tPref: t, sampleAt, segLen, isFoc, isDim });
         }
@@ -2364,7 +2389,7 @@
           }).join('')}
         </div>`;
 
-      const drawer = document.getElementById('detailDrawer');
+      const drawer = sideDrawer;
       drawer.innerHTML = `
         <div class="drawer-head">
           <div style="min-width:0">
@@ -2403,8 +2428,7 @@
           if (lk) openLinkDrawer(lk);
         };
       });
-      document.getElementById('drawerBackdrop').classList.remove('hidden');
-      drawer.classList.remove('hidden');
+      showSideDrawer(`node:${nodeId}`);
     }
 
     function renderFlagPicker(selectedCode) {
@@ -2689,8 +2713,7 @@
       };
       enhanceSelects(drawer);
       setupNodeTargetFields(document.getElementById('nodeEditForm'), false);
-      document.getElementById('drawerBackdrop').classList.remove('hidden');
-      drawer.classList.remove('hidden');
+      showDrawer('edit-node');
     }
 
     function openAddNodeDrawer() {
@@ -2767,8 +2790,7 @@
       };
       enhanceSelects(drawer);
       setupNodeTargetFields(document.getElementById('addNodeForm'), true);
-      document.getElementById('drawerBackdrop').classList.remove('hidden');
-      drawer.classList.remove('hidden');
+      showDrawer('add-node');
     }
 
     function openLinkDrawer(l) {
@@ -2803,7 +2825,7 @@
       const fmtVal = v => v === null || v === undefined ? '--' : `${v} ms`;
       const icmp = icmpMetric(l);
       const editTarget = l.isMirror && l.mirror_of ? (state.data.links.find(x => x.id === l.mirror_of) || l) : l;
-      const drawer = document.getElementById('detailDrawer');
+      const drawer = sideDrawer;
       drawer.innerHTML = `
         <div class="drawer-head">
           <div style="min-width:0">
@@ -2811,7 +2833,7 @@
             <p class="mono">探针：${esc(l.method)}${l.port ? (l.port === 'ICMP' ? ' (ICMP)' : ' (:' + esc(l.port) + ')') : ''}${d.ip ? ' · IP ' + esc(d.ip) : ''}</p>
           </div>
           <div class="drawer-actions">
-            ${state.isAdmin ? '<button id="editLinkBtn" class="btn">编辑</button>' : ''}
+            ${state.isAdmin ? '<button id="editLinkBtn" class="btn">编辑</button><button id="copyLinkBtn" class="btn">复制新建</button>' : ''}
             <button id="closeDrawerBtn" class="btn" title="关闭 (Esc)">关闭</button>
           </div>
         </div>
@@ -2843,9 +2865,11 @@
         ${(state.isAdmin || l.note) ? `<div class="note-box"><strong style="color:var(--fg)">链路说明：</strong>${esc(l.note || '无')}</div>` : ''}
       `;
       document.getElementById('closeDrawerBtn').onclick = closeDrawer;
-      if (state.isAdmin) document.getElementById('editLinkBtn').onclick = () => openLinkEditDrawer(editTarget);
-      document.getElementById('drawerBackdrop').classList.remove('hidden');
-      drawer.classList.remove('hidden');
+      if (state.isAdmin) {
+        document.getElementById('editLinkBtn').onclick = () => openLinkEditDrawer(editTarget);
+        document.getElementById('copyLinkBtn').onclick = () => openAddLinkDrawer(editTarget);
+      }
+      showSideDrawer(`link:${l.id}`);
     }
 
     function defaultProbeNodeLabel(source, destination) {
@@ -2923,11 +2947,18 @@
         <div class="drawer-head">
           <div style="min-width:0">
             <h3>编辑链路与探测目标</h3>
-            <p>${esc(s.name)} → ${esc(d.name)} · ID <span class="mono">${esc(l.id)}</span></p>
+            <p>${esc(s.name)} → ${esc(d.name)}</p>
           </div>
-          <button id="closeDrawerBtn" class="btn">关闭</button>
+          <div class="drawer-actions">
+            <button id="copyLinkBtn" class="btn">复制新建</button>
+            <button id="closeDrawerBtn" class="btn">关闭</button>
+          </div>
         </div>
         <form id="linkEditForm" class="form-grid">
+          <div class="field">
+            <label for="editLinkId">链路 ID（英文唯一标识）</label>
+            <input id="editLinkId" name="new_id" class="input mono" value="${esc(l.id)}" maxlength="32" autocomplete="off" required pattern="[a-z0-9][a-z0-9_\\-]{1,31}" />
+          </div>
           <div class="note-box" style="border-color:var(--primary)">
             ${l.probePaused ? '此链路已暂停。重新启用后，探针会在下次同步时应用链路设置。' : '执行节点的探针将在下次同步时应用链路设置。'}
           </div>
@@ -2983,6 +3014,7 @@
         </form>
       `;
       document.getElementById('closeDrawerBtn').onclick = closeDrawer;
+      document.getElementById('copyLinkBtn').onclick = () => openAddLinkDrawer(l);
       document.getElementById('cancelLinkEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openLinkDrawer(l);
       document.getElementById('delLinkBtn').onclick = e => openLinkDeleteDialog(l, e.currentTarget, true);
       const form = document.getElementById('linkEditForm');
@@ -2993,8 +3025,9 @@
         const mode = fd.get('probeMode');
         const pp = mode === 'icmp' ? 0 : Number(fd.get('probePort'));
         try {
-          await apiPost('/api/topology/link/update', {
+          const result = await apiPost('/api/topology/link/update', {
             id: l.id,
+            new_id: String(fd.get('new_id')).trim().toLowerCase(),
             probeHost: String(fd.get('probeHost')).trim(),
             probePort: pp,
             port: mode === 'icmp' ? 'ICMP' : String(pp),
@@ -3010,35 +3043,51 @@
             method: fd.get('method'),
             note: fd.get('note'),
           });
+          const updatedId = result.id || l.id;
+          if (updatedId !== l.id) {
+            if (state.selectedLink === l.id) state.selectedLink = updatedId;
+            state.rangeCache = {};
+            state.topologyRequests = {};
+          }
           showToast(l.probePaused ? '已保存暂停链路的设置' : '已保存，探针将在 30 秒内自动同步');
-          state.editingForm = false;
+          closeDrawer();
           await fetchData();
-          if (state.adminOpen) closeDrawer();
-          else { const updated = getVisibleLinks().find(x => x.id === l.id); if (updated) openLinkDrawer(updated); else closeDrawer(); }
+          if (!state.adminOpen) {
+            const updated = getVisibleLinks().find(x => x.id === updatedId);
+            if (updated) openLinkDrawer(updated);
+          }
         } catch (err) { showToast(err.message, 'err'); }
       };
       enhanceSelects(drawer);
-      document.getElementById('drawerBackdrop').classList.remove('hidden');
-      drawer.classList.remove('hidden');
+      showDrawer('edit-link');
     }
 
-    function openAddLinkDrawer() {
+    function nextLinkCopyId(id) {
+      const existing = [...state.data.links, ...(state.data.pausedReverseLinks || [])];
+      const used = new Set(existing.flatMap(l => [l.id, l.probeKey]));
+      const base = id.toLowerCase().replace(/[^a-z0-9_-]/g, '').replace(/^[^a-z0-9]+/, '') || 'link';
+      let suffix = '-copy', number = 2;
+      while (used.has(base.slice(0, 32 - suffix.length) + suffix)) suffix = `-copy-${number++}`;
+      return base.slice(0, 32 - suffix.length) + suffix;
+    }
+
+    function openAddLinkDrawer(sourceLink = null) {
       const nodes = state.data.nodes;
       const nodesArr = Object.values(nodes);
       if (nodesArr.length < 2) { showToast('至少需要 2 个节点才能创建链路', 'err'); return; }
       state.editingForm = true; state.drawerOpen = true;
       const defaultChain = state.chain === 'all' ? (getChains()[0]?.id || '') : state.chain;
       const opts = nodesArr.map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.id)})</option>`).join('');
-      const probeNodeOpts = renderProbeNodeOptions(nodesArr, defaultProbeNodeLabel(nodesArr[0], nodesArr[1]));
+      const probeNodeOpts = renderProbeNodeOptions(nodesArr, '', sourceLink?.probeNode || '');
       const chainOpts = getChains().map(c => `<option value="${esc(c.id)}" ${defaultChain===c.id?'selected':''}>${esc(c.name)}</option>`).join('');
       const drawer = document.getElementById('detailDrawer');
       drawer.innerHTML = `
         <div class="drawer-head">
-          <div><h3>+ 新增探测链路</h3><p>保存后，执行节点会在下次同步时收到探测任务。</p></div>
+          <div><h3>${sourceLink ? '复制新建探测链路' : '+ 新增探测链路'}</h3><p>保存后，执行节点会在下次同步时收到探测任务。</p></div>
           <button id="closeDrawerBtn" class="btn">关闭</button>
         </div>
         <form id="addLinkForm" class="form-grid">
-          <div class="field"><label>链路 ID（英文唯一标识）</label><input name="id" class="input mono" placeholder="如：ah-us" required pattern="[a-z0-9][a-z0-9_\\-]{1,31}" /></div>
+          <div class="field"><label for="addLinkId">链路 ID（英文唯一标识）</label><input id="addLinkId" name="id" class="input mono" placeholder="如：ah-us" maxlength="32" autocomplete="off" required pattern="[a-z0-9][a-z0-9_\\-]{1,31}" /></div>
           <div class="form-row2">
             <div class="field"><label>源节点（连线起点）</label><select name="src" class="select">${opts}</select></div>
             <div class="field"><label>目标节点（连线终点）</label><select name="dst" class="select">${opts}</select></div>
@@ -3077,8 +3126,8 @@
           </div>
           <div id="probeFamilyHint" class="field-hint"></div>
           <div class="form-row2">
-            <div class="field"><label>告警延迟阈值 (ms)</label><input name="warnMs" type="number" min="1" max="5000" class="input mono" value="60" required /></div>
-            <div class="field"><label>异常延迟阈值 (ms)</label><input name="errMs" type="number" min="1" max="10000" class="input mono" value="150" required /></div>
+            <div class="field"><label>告警延迟阈值 (ms)</label><input name="warnMs" type="number" min="1" max="5000" class="input mono" value="50" required /></div>
+            <div class="field"><label>异常延迟阈值 (ms)</label><input name="errMs" type="number" min="1" max="10000" class="input mono" value="100" required /></div>
           </div>
           <label class="switch-row" style="cursor:pointer">
             <div><div style="font-size:13px;font-weight:500">启用企微 + Telegram 告警</div></div>
@@ -3096,11 +3145,22 @@
       const form = document.getElementById('addLinkForm');
       const { src, dst, probeNode } = form.elements;
       dst.selectedIndex = 1;
-      setupLinkProbeHints(form, nodes);
-      src.onchange = dst.onchange = () => {
+      if (sourceLink) {
+        form.elements.id.value = nextLinkCopyId(sourceLink.id);
+        for (const field of ['src', 'dst', 'chain', 'probeHost', 'probePort', 'probeMode', 'method', 'staleSec', 'warnMs', 'errMs', 'note']) {
+          if (sourceLink[field] != null) form.elements[field].value = sourceLink[field];
+        }
+        for (const field of ['probeIpv6', 'probeIcmp', 'alertEnabled']) {
+          if (sourceLink[field] != null) form.elements[field].checked = sourceLink[field];
+        }
+      }
+      const syncRunnerLabel = () => {
         probeNode.options[0].textContent = defaultProbeNodeLabel(nodes[src.value], nodes[dst.value]);
         probeNode._syncCSelect?.();
       };
+      src.onchange = dst.onchange = syncRunnerLabel;
+      syncRunnerLabel();
+      setupLinkProbeHints(form, nodes);
       document.getElementById('addProbeMode').onchange = e => {
         const m = e.target.value;
         document.getElementById('addMethodLbl').value = m === 'echo' ? '穿透测速' : m === 'icmp' ? '反向ICMP' : 'TCPing';
@@ -3134,14 +3194,52 @@
         } catch (err) { showToast(err.message, 'err'); }
       };
       enhanceSelects(drawer);
-      document.getElementById('drawerBackdrop').classList.remove('hidden');
-      drawer.classList.remove('hidden');
+      showDrawer('add-link');
+    }
+
+    function hideSideDrawer() {
+      sideDrawer.classList.add('hidden');
+      drawerBackdrop.classList.add('hidden');
+      delete sideDrawer.dataset.view;
+      sideDrawer.innerHTML = '';
+    }
+
+    function hideFormDialog() {
+      if (!detailDialog.open) return;
+      detailDialog.close();
+      delete detailDialog.dataset.view;
+      document.body.append(document.getElementById('toast'));
+      document.getElementById('detailDrawer').innerHTML = '';
+    }
+
+    function showSideDrawer(view) {
+      hideFormDialog();
+      if (sideDrawer.dataset.view !== view) sideDrawer.scrollTop = 0;
+      sideDrawer.dataset.view = view;
+      drawerBackdrop.classList.remove('hidden');
+      sideDrawer.classList.remove('hidden');
+    }
+
+    function showDrawer(view) {
+      hideSideDrawer();
+      const content = document.getElementById('detailDrawer');
+      content.querySelector('h3').id = 'detailDialogTitle';
+      if (detailDialog.dataset.view !== view) content.scrollTop = 0;
+      detailDialog.dataset.view = view;
+      const closeButton = document.getElementById('closeDrawerBtn');
+      closeButton.autofocus = true;
+      if (!detailDialog.open) {
+        detailDialog.append(document.getElementById('toast'));
+        detailDialog.showModal();
+      } else if (!detailDialog.contains(document.activeElement)) {
+        closeButton.focus({ preventScroll: true });
+      }
     }
 
     function closeDrawer() {
       state.editingForm = false; state.drawerOpen = false;
-      document.getElementById('detailDrawer').classList.add('hidden');
-      document.getElementById('drawerBackdrop').classList.add('hidden');
+      hideSideDrawer();
+      hideFormDialog();
     }
 
     // ---- Built-in Admin Management Panel ----
@@ -3160,6 +3258,7 @@
       state.activeCmd = null;
       closeAllCustomSelects();
       document.getElementById('adminBackdrop').classList.add('hidden');
+      document.getElementById('adminBody').replaceChildren();
     }
 
     function renderAdminTabs() {
@@ -3351,7 +3450,7 @@
     }
 
     function renderAdminBody(animate = true) {
-      if (!state.data) return;
+      if (!state.adminOpen || !state.data) return;
       state.chainOrderDrag?.cancel();
       const body = document.getElementById('adminBody');
       const filters = state.adminFilters[state.adminTab];
@@ -3492,8 +3591,9 @@
             <td role="cell" data-label="阈值 (警/异)" class="mono admin-link-threshold">${l.warnMs} / ${l.errMs} ms</td>
             <td role="cell" data-label="状态"><span style="color:${col}">${status}</span> ${!l.probePaused && l.alertEnabled === false ? '<span class="mute-tag">静音</span>' : ''}</td>
             <td role="cell">
-              <div class="admin-row-actions admin-link-actions">
+              <div class="admin-row-actions">
                 <button class="btn sm" data-edit-link="${esc(l.id)}">编辑</button>
+                <button class="btn sm" data-copy-link="${esc(l.id)}">复制新建</button>
                 <button class="btn sm danger" data-del-link="${esc(l.id)}">删除</button>
               </div>
             </td>
@@ -3511,10 +3611,14 @@
             </table>
           </div>
         `;
-        document.getElementById('adminAddLinkBtn').onclick = openAddLinkDrawer;
+        document.getElementById('adminAddLinkBtn').onclick = () => openAddLinkDrawer();
         body.querySelectorAll('[data-edit-link]').forEach(b => b.onclick = () => {
           const lk = filteredLinks.find(x => x.id === b.getAttribute('data-edit-link'));
           if (lk) openLinkEditDrawer(lk);
+        });
+        body.querySelectorAll('[data-copy-link]').forEach(b => b.onclick = () => {
+          const link = filteredLinks.find(item => item.id === b.dataset.copyLink);
+          if (link) openAddLinkDrawer(link);
         });
         body.querySelectorAll('[data-del-link]').forEach(b => b.onclick = () => {
           const link = filteredLinks.find(item => item.id === b.dataset.delLink);
@@ -3654,7 +3758,7 @@
               <div class="field">
                 <label>Bot Token（留空保留现有，填新值即切换机器人）</label>
                 <div style="display:flex;gap:6px">
-                  <input name="telegram_bot_token" type="password" class="input mono" placeholder="${ch.tgHasToken ? '已配置（输入新 Token 可替换）' : '123456:ABC-DEF...'}" autocomplete="off" />
+                  <input name="telegram_bot_token" type="password" class="input mono" placeholder="${ch.tgHasToken ? '已配置（输入新 Token 可替换）' : '123456:ABC-DEF...'}" autocomplete="new-password" />
                   ${ch.tgHasToken ? '<button type="button" id="clearTgTokenBtn" class="btn sm danger" style="flex-shrink:0">清空</button>' : ''}
                 </div>
               </div>
@@ -3691,7 +3795,7 @@
               <div class="field">
                 <label>应用 Secret（留空保留现有，填新值即切换应用）</label>
                 <div style="display:flex;gap:6px">
-                  <input name="wecom_secret" type="password" class="input mono" placeholder="${ch.wecomHasSecret ? '已配置（输入新 Secret 可替换）' : '输入应用 Secret'}" autocomplete="off" />
+                  <input name="wecom_secret" type="password" class="input mono" placeholder="${ch.wecomHasSecret ? '已配置（输入新 Secret 可替换）' : '输入应用 Secret'}" autocomplete="new-password" />
                   ${ch.wecomHasSecret ? '<button type="button" id="clearWcSecBtn" class="btn sm danger" style="flex-shrink:0">清空</button>' : ''}
                 </div>
               </div>
@@ -3713,12 +3817,48 @@
               <input type="checkbox" name="enabled" ${s.enabled !== false ? 'checked' : ''} />
             </label>
             <div class="form-row2">
-              <div class="field"><label>防抖连错次数</label><input name="fail_streak" type="number" min="1" max="20" class="input mono" value="${s.fail_streak || 3}" /></div>
+              <div class="field"><label>防抖连错次数</label><input name="fail_streak" type="number" min="1" max="20" class="input mono" value="${s.fail_streak || 3}" /><div class="field-hint">仅在该链路收到新样本时累加，不会被其他节点上报加速</div></div>
               <div class="field"><label>恢复确认次数</label><input name="recover_streak" type="number" min="1" max="20" class="input mono" value="${s.recover_streak || 3}" /></div>
             </div>
             <div class="form-row2">
               <div class="field"><label>同告警冷却 (秒)</label><input name="cooldown_seconds" type="number" min="60" max="86400" class="input mono" value="${s.cooldown_seconds || 1800}" /></div>
               <div class="field"><label>根因收敛最少链路数</label><input name="root_cause_min_links" type="number" min="2" max="20" class="input mono" value="${s.root_cause_min_links || 2}" /></div>
+            </div>
+            <div style="border-top:1px solid var(--border);margin:6px 0 4px;padding-top:12px">
+              <div style="font-size:13px;font-weight:600;margin-bottom:4px">警告与异常判定参数（近 5 分钟滑动窗口）</div>
+              <div class="field-hint" style="margin-bottom:10px">延迟默认采用 5 分钟中位数，避免单次高延迟毛刺或偶发 1 次超时直接误报。</div>
+              <div class="form-row2">
+                <div class="field">
+                  <label>延迟抗波动算法</label>
+                  <select name="latency_mode" id="alertLatencyModeSel" class="select">
+                    <option value="median_5m" ${(s.latency_mode || 'median_5m') === 'median_5m' ? 'selected' : ''}>近 5 分钟中位数（推荐抗毛刺）</option>
+                    <option value="ratio_5m" ${s.latency_mode === 'ratio_5m' ? 'selected' : ''}>近 5 分钟超阈值占比</option>
+                    <option value="p75_5m" ${s.latency_mode === 'p75_5m' ? 'selected' : ''}>近 5 分钟 P75 分位数</option>
+                    <option value="avg_90s" ${s.latency_mode === 'avg_90s' ? 'selected' : ''}>近 90 秒算术平均（旧版口径）</option>
+                  </select>
+                </div>
+                <div class="field"><label>延迟判定最少样本数</label><input name="latency_min_samples" type="number" min="1" max="20" class="input mono" value="${s.latency_min_samples ?? 3}" /></div>
+              </div>
+              <div class="form-row2" id="alertLatencyRatioRow" style="${s.latency_mode === 'ratio_5m' ? '' : 'display:none'}">
+                <div class="field"><label>超阈值样本占比 (%)</label><input name="latency_ratio_pct" type="number" min="10" max="100" step="1" class="input mono" value="${s.latency_ratio_pct ?? 60}" /><div class="field-hint">近 5 分钟内超过告警/异常延迟的样本达到该比例时触发</div></div>
+                <div></div>
+              </div>
+              <div class="form-row2">
+                <div class="field"><label>连续探测失败判异常次数</label><input name="consec_fail_error" type="number" min="1" max="10" class="input mono" value="${s.consec_fail_error ?? 2}" /><div class="field-hint">最新连续失败达到此次数直接判异常（设 1 则单次超时即异常）</div></div>
+                <div class="field"><label>探测失败率生效最少样本</label><input name="fail_min_samples" type="number" min="1" max="30" class="input mono" value="${s.fail_min_samples ?? 4}" /></div>
+              </div>
+              <div class="form-row2">
+                <div class="field"><label>告警探测失败率 (%)</label><input name="warn_fail_pct" type="number" min="1" max="100" step="0.5" class="input mono" value="${s.warn_fail_pct ?? 5}" /></div>
+                <div class="field"><label>异常探测失败率 (%)</label><input name="err_fail_pct" type="number" min="1" max="100" step="0.5" class="input mono" value="${s.err_fail_pct ?? 20}" /></div>
+              </div>
+              <div class="form-row2">
+                <div class="field"><label>告警 ICMP 丢包率 (%)</label><input name="warn_icmp_pct" type="number" min="1" max="100" step="0.5" class="input mono" value="${s.warn_icmp_pct ?? 15}" /></div>
+                <div class="field"><label>异常 ICMP 丢包率 (%)</label><input name="err_icmp_pct" type="number" min="1" max="100" step="0.5" class="input mono" value="${s.err_icmp_pct ?? 30}" /></div>
+              </div>
+              <div class="form-row2">
+                <div class="field"><label>ICMP 丢包生效最少发包数</label><input name="icmp_min_sent" type="number" min="3" max="100" class="input mono" value="${s.icmp_min_sent ?? 12}" /><div class="field-hint">探针单次默认发 3 个 ICMP 包，12 包约等于 4 轮探测</div></div>
+                <div></div>
+              </div>
             </div>
             <div class="field">
               <label>通知消息内「看板」跳转域名（可选）</label>
@@ -3774,7 +3914,16 @@
             await fetchData(); renderAdminBody(false);
           } catch (err) { showToast(err.message, 'err'); }
         };
-        document.getElementById('alertPolicyForm').onsubmit = async e => {
+        const policyForm = document.getElementById('alertPolicyForm');
+        enhanceSelects(policyForm);
+        const latModeSel = document.getElementById('alertLatencyModeSel');
+        const latRatioRow = document.getElementById('alertLatencyRatioRow');
+        if (latModeSel && latRatioRow) {
+          latModeSel.onchange = () => {
+            latRatioRow.style.display = latModeSel.value === 'ratio_5m' ? '' : 'none';
+          };
+        }
+        policyForm.onsubmit = async e => {
           e.preventDefault();
           const fd = new FormData(e.target);
           try {
@@ -3784,6 +3933,16 @@
               recover_streak: Number(fd.get('recover_streak')),
               cooldown_seconds: Number(fd.get('cooldown_seconds')),
               root_cause_min_links: Number(fd.get('root_cause_min_links')),
+              latency_mode: fd.get('latency_mode'),
+              latency_min_samples: Number(fd.get('latency_min_samples')),
+              latency_ratio_pct: Number(fd.get('latency_ratio_pct')),
+              consec_fail_error: Number(fd.get('consec_fail_error')),
+              fail_min_samples: Number(fd.get('fail_min_samples')),
+              warn_fail_pct: Number(fd.get('warn_fail_pct')),
+              err_fail_pct: Number(fd.get('err_fail_pct')),
+              warn_icmp_pct: Number(fd.get('warn_icmp_pct')),
+              err_icmp_pct: Number(fd.get('err_icmp_pct')),
+              icmp_min_sent: Number(fd.get('icmp_min_sent')),
               domain: fd.get('domain'),
             });
             showToast('告警触发策略已保存');
@@ -4133,7 +4292,7 @@
       showToast(field.validationMessage, 'err');
     }, true);
 
-    document.getElementById('loginForm').onsubmit = async e => {
+    loginForm.onsubmit = async e => {
       e.preventDefault();
       const err = document.getElementById('loginErr');
       err.textContent = '';
@@ -4142,7 +4301,7 @@
       const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: pw }) });
       if (r.ok) {
         localStorage.setItem('lm_last_user', username);
-        document.getElementById('pwInput').value = '';
+        loginForm.querySelector('#pwInput').value = '';
         resetAuthCaches();
         state.data = null;
         if (isLoginRoute()) history.replaceState({ view: 'app' }, '', '/');
@@ -4162,7 +4321,7 @@
       await checkAuth();
     };
     document.getElementById('adminLoginBtn').onclick = () => showLoginView(true);
-    document.getElementById('backPublicBtn').onclick = () => {
+    loginForm.querySelector('#backPublicBtn').onclick = () => {
       if (history.state && history.state.fromApp) { history.back(); return; }
       showAppView(true);
     };
@@ -4394,8 +4553,7 @@
           if (state.themePopOpen) { state.themePopOpen = false; renderThemePopover(); }
           return;
         }
-        const drawerEl = document.getElementById('detailDrawer');
-        if (state.drawerOpen || (drawerEl && !drawerEl.classList.contains('hidden'))) {
+        if (detailDialog.open || state.drawerOpen || !sideDrawer.classList.contains('hidden')) {
           e.preventDefault();
           closeDrawer();
           return;
@@ -4490,7 +4648,16 @@
         renderCards(getVisibleLinks());
       };
     });
-    document.getElementById('drawerBackdrop').onclick = () => { if (!state.editingForm) closeDrawer(); };
+    drawerBackdrop.onclick = () => { if (!state.editingForm) closeDrawer(); };
+    detailDialog.oncancel = event => {
+      event.preventDefault();
+      closeDrawer();
+    };
+    detailDialog.onclick = event => {
+      if (event.target !== detailDialog || state.editingForm) return;
+      const { left, top, right, bottom } = detailDialog.getBoundingClientRect();
+      if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) closeDrawer();
+    };
     topoSvg.onclick = () => { if (!state.editMode && (state.selectedNode || state.selectedLink)) { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); } };
 
     // Admin modal bindings (close via top-right button or Esc only — ignore backdrop click)
@@ -4528,7 +4695,7 @@
     document.getElementById('editTopoBtn').onclick = toggleEditMode;
     document.getElementById('exitEditBtn').onclick = toggleEditMode;
     document.getElementById('addNodeBtn').onclick = openAddNodeDrawer;
-    document.getElementById('addLinkBtn').onclick = openAddLinkDrawer;
+    document.getElementById('addLinkBtn').onclick = () => openAddLinkDrawer();
     document.getElementById('alignmentGuidesBtn').onclick = e => {
       state.alignmentGuides = !state.alignmentGuides;
       e.currentTarget.classList.toggle('active', state.alignmentGuides);
