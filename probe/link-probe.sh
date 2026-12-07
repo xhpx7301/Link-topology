@@ -9,10 +9,17 @@ CACHE_FILE="/var/cache/link-probe-targets.tsv"
 mkdir -p /var/cache
 
 TSV_DATA=""
-if TSV_DATA="$(curl -fsS --max-time 6 -A "link-probe-sh/2.0" \
+if TSV_DATA="$(curl -fsS --max-time 6 -A "link-probe-sh/2.1" \
   -H "Authorization: Bearer ${PUSH_TOKEN}" \
-  "${SERVER_URL%/}/api/probe/config?node=${NODE_ID}&format=tsv" 2>/dev/null)"; then
+  "${SERVER_URL%/}/api/probe/config?node=${NODE_ID}&format=tsv&schedule=1" 2>/dev/null)"; then
   printf '%s\n' "$TSV_DATA" > "$CACHE_FILE"
+  if [ -n "${LINK_PROBE_INTERVAL_FILE:-}" ]; then
+    INTERVAL="$(printf '%s\n' "$TSV_DATA" | awk -F '\t' '$1 == "#interval_seconds" {print $2; exit}')"
+    case "$INTERVAL" in
+      ''|*[!0-9]*) ;;
+      *) printf '%s\n' "$INTERVAL" > "$LINK_PROBE_INTERVAL_FILE" || true ;;
+    esac
+  fi
 elif [ -f "$CACHE_FILE" ]; then
   TSV_DATA="$(cat "$CACHE_FILE")"
 else
@@ -56,6 +63,7 @@ IFS='
 '
 for LINE in $TSV_DATA; do
   [ -n "$LINE" ] || continue
+  case "$LINE" in \#*) continue ;; esac
   LID="$(printf '%s' "$LINE" | awk -F '\t' '{print $1}')"
   HOST="$(printf '%s' "$LINE" | awk -F '\t' '{print $2}')"
   PORT="$(printf '%s' "$LINE" | awk -F '\t' '{print $3}')"
@@ -112,7 +120,7 @@ IFS="$OLD_IFS"
 [ -n "$SAMPLES" ] || exit 0
 
 curl -fsS --max-time 8 -X POST \
-  -A "link-probe-sh/2.0" \
+  -A "link-probe-sh/2.1" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer ${PUSH_TOKEN}" \
   -d "{\"samples\":[${SAMPLES}]}" \

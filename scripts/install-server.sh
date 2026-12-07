@@ -39,6 +39,7 @@ cfg = {
     "listen_host": listen_host,
     "listen_port": listen_port,
     "retention_days": 7,
+    "probe_interval_seconds": 30,
     "push_token": secrets.token_hex(24),
     "session_secret": secrets.token_hex(32),
     "web_username": "admin",

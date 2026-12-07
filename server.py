@@ -857,6 +857,14 @@ LATENCY_MODE_LABELS = {
     "avg_90s": "90s均值",
 }
 
+PROBE_INTERVALS = range(15, 121, 15)
+DEFAULT_PROBE_INTERVAL = 30
+
+
+def get_probe_interval(cfg: dict) -> int:
+    interval = cfg.get("probe_interval_seconds")
+    return interval if type(interval) is int and interval in PROBE_INTERVALS else DEFAULT_PROBE_INTERVAL
+
 
 def get_alert_policy(cfg: dict) -> dict:
     acfg = cfg.get("alert", {}) if isinstance(cfg, dict) else {}
@@ -1315,6 +1323,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         "restorableLayouts": list(previous_layout),
         "previousLayout": previous_layout,
         "heartbeats": hb_copy,
+        "probeIntervalSeconds": get_probe_interval(cfg),
         "alertSettings": safe_alert_settings,
         "alertChannels": alert_channels,
         "backupSettings": backup_settings,
@@ -1965,7 +1974,7 @@ if command -v crontab >/dev/null 2>&1; then
   (crontab -l 2>/dev/null | grep -v 'link-probe' || true) | crontab - 2>/dev/null || true
 fi
 step='移除探针文件、配置和缓存'
-rm -f /usr/local/sbin/link-probe.py /usr/local/sbin/link-probe.sh /etc/link-probe.json /etc/link-probe.env /var/cache/link-probe-targets.json /var/cache/link-probe-targets.tsv
+rm -f /usr/local/sbin/link-probe.py /usr/local/sbin/link-probe.sh /usr/local/sbin/link-probe-run.sh /etc/link-probe.json /etc/link-probe.env /var/cache/link-probe-targets.json /var/cache/link-probe-targets.tsv /var/cache/link-probe-interval /var/cache/link-probe-last-slot
 echo "[link-monitor] 探针卸载完成。"
 """
 
@@ -2008,14 +2017,26 @@ PUSH_TOKEN="{push_token}"
 echo "[link-monitor] 正在为节点 $NODE_ID 安装云同步探针…"
 step='下载探针脚本'
 mkdir -p /usr/local/sbin /var/cache
+install_probe_script() {{
+  target="$2"
+  staged=$(mktemp "${{target}}.XXXXXX")
+  if curl -fsSL "${{SERVER_URL}}/api/probe-agent?type=$1&{qs}" -o "$staged" && chmod 755 "$staged"; then
+    mv -f "$staged" "$target"
+  else
+    rm -f "$staged"
+    return 1
+  fi
+}}
+RUNNER=/usr/local/sbin/link-probe-run.sh
+install_probe_script runner "$RUNNER"
 
 if command -v python3 >/dev/null 2>&1; then
   AGENT_TYPE="Python"
   AGENT_PATH="/usr/local/sbin/link-probe.py"
-  curl -fsSL "${{SERVER_URL}}/api/probe-agent?type=py&{qs}" -o "$AGENT_PATH"
-  chmod 755 "$AGENT_PATH"
+  install_probe_script py "$AGENT_PATH"
   step='写入探针配置'
-  cat > /etc/link-probe.json <<EOF
+  CONFIG_STAGE=$(mktemp /etc/link-probe.json.XXXXXX)
+  cat > "$CONFIG_STAGE" <<EOF
 {{
   "node_id": "${{NODE_ID}}",
   "server_url": "${{SERVER_URL}}",
@@ -2024,20 +2045,20 @@ if command -v python3 >/dev/null 2>&1; then
   "targets": []
 }}
 EOF
-  chmod 600 /etc/link-probe.json
+  mv -f "$CONFIG_STAGE" /etc/link-probe.json
   RUN_CMD="/usr/bin/env python3 ${{AGENT_PATH}} /etc/link-probe.json"
 else
   AGENT_TYPE="Shell"
   AGENT_PATH="/usr/local/sbin/link-probe.sh"
-  curl -fsSL "${{SERVER_URL}}/api/probe-agent?type=sh&{qs}" -o "$AGENT_PATH"
-  chmod 755 "$AGENT_PATH"
+  install_probe_script sh "$AGENT_PATH"
   step='写入探针配置'
-  cat > /etc/link-probe.env <<EOF
+  CONFIG_STAGE=$(mktemp /etc/link-probe.env.XXXXXX)
+  cat > "$CONFIG_STAGE" <<EOF
 NODE_ID="${{NODE_ID}}"
 SERVER_URL="${{SERVER_URL}}"
 PUSH_TOKEN="${{PUSH_TOKEN}}"
 EOF
-  chmod 600 /etc/link-probe.env
+  mv -f "$CONFIG_STAGE" /etc/link-probe.env
   RUN_CMD="/bin/sh ${{AGENT_PATH}}"
 fi
 
@@ -2051,36 +2072,40 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=${{RUN_CMD}}
+ExecStart=${{RUNNER}} 15 ${{RUN_CMD}}
 UNIT
   cat > /etc/systemd/system/link-probe.timer <<'TIMER'
 [Unit]
-Description=每 30 秒运行一次 Link Monitor 探针
+Description=按云端间隔运行 Link Monitor 探针
 
 [Timer]
-OnBootSec=15s
-OnUnitActiveSec=30s
-AccuracySec=2s
+OnCalendar=*-*-* *:*:00/15
+AccuracySec=1s
 Unit=link-probe.service
 
 [Install]
 WantedBy=timers.target
 TIMER
   systemctl daemon-reload
-  systemctl enable --now link-probe.timer
-  SCHED="systemd 定时器（每 30 秒）"
+  systemctl enable link-probe.timer
+  systemctl restart link-probe.timer
+  SCHED="systemd 定时器（按云端设置，默认 30 秒）"
 else
-  (crontab -l 2>/dev/null | grep -v 'link-probe' || true; echo "* * * * * ${{RUN_CMD}} >/dev/null 2>&1") | crontab -
+  (crontab -l 2>/dev/null | grep -v 'link-probe' || true; echo "* * * * * ${{RUNNER}} 60 ${{RUN_CMD}} >/dev/null 2>&1") | crontab -
   if command -v rc-service >/dev/null 2>&1; then
     rc-update add crond default >/dev/null 2>&1 || true
     rc-service crond start >/dev/null 2>&1 || true
   fi
-  SCHED="crond（每分钟）"
+  SCHED="crond（云端间隔向上取整到整分钟）"
 fi
 
 step='首次云端同步和探测'
 echo "[link-monitor] 正在进行首次云端同步和探测…"
-$RUN_CMD
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  systemctl start link-probe.service
+else
+  "$RUNNER" 60 $RUN_CMD
+fi
 echo "[link-monitor] 探针安装完成。节点 $NODE_ID，类型 $AGENT_TYPE，调度方式 $SCHED。"
 """
 
@@ -2392,12 +2417,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     f"{t['link_id']}\t{t['host']}\t{t['port']}\t{t['mode']}\t{1 if t['ipv6'] else 0}\t{1 if t['icmp'] else 0}"
                     for t in targets
                 ]
+                if qs.get("schedule") == ["1"]:
+                    lines.insert(0, f"#interval_seconds\t{get_probe_interval(get_config())}")
                 self._send_text(200, "\n".join(lines) + ("\n" if lines else ""))
                 return
             self._send_json(200, {
                 "ok": True,
                 "node": node_id,
                 "push_url": f"{self._public_base_url()}/api/push",
+                "interval_seconds": get_probe_interval(get_config()),
                 "targets": targets,
             })
             return
@@ -2439,6 +2467,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             file_map = {
                 "py": PROBE_DIR / "link-probe.py",
                 "sh": PROBE_DIR / "link-probe.sh",
+                "runner": PROBE_DIR / "link-probe-run.sh",
                 "echo": PROBE_DIR / "link-echo.py",
             }
             target_file = file_map.get(agent_type)
@@ -2575,6 +2604,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             body = self._read_json() or {}
             cfg = get_config()
+            if "probe_interval_seconds" in body:
+                interval = body["probe_interval_seconds"]
+                if type(interval) is not int or interval not in PROBE_INTERVALS:
+                    self._send_json(400, {"ok": False, "error": "探测间隔须为 15～120 秒，并以 15 秒递增"})
+                    return
+                cfg["probe_interval_seconds"] = interval
             if "public_readonly" in body:
                 cfg["public_readonly"] = bool(body["public_readonly"])
             if "domain" in body:

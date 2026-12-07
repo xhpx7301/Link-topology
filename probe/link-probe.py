@@ -39,7 +39,7 @@ def fetch_cloud_targets(cfg: dict) -> tuple[str, list[dict]]:
             url,
             headers={
                 "Authorization": "Bearer " + token,
-                "User-Agent": "link-probe-py/2.0",
+                "User-Agent": "link-probe-py/2.1",
             },
         )
         try:
@@ -48,6 +48,13 @@ def fetch_cloud_targets(cfg: dict) -> tuple[str, list[dict]]:
             targets = data.get("targets")
             if isinstance(targets, list):
                 resolved_push = str(data.get("push_url") or push_url or f"{server_url}/api/push")
+                interval_file = os.environ.get("LINK_PROBE_INTERVAL_FILE")
+                interval = data.get("interval_seconds")
+                if interval_file and type(interval) is int:
+                    try:
+                        Path(interval_file).write_text(f"{interval}\n", encoding="ascii")
+                    except OSError:
+                        pass
                 try:
                     CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
                     CACHE_PATH.write_text(
@@ -175,7 +182,7 @@ def main() -> None:
         headers={
             "Content-Type": "application/json",
             "Authorization": "Bearer " + cfg["push_token"],
-            "User-Agent": "link-probe-py/2.0",
+            "User-Agent": "link-probe-py/2.1",
         },
     )
     with urllib.request.urlopen(req, timeout=10) as resp:
