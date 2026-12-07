@@ -279,6 +279,9 @@
       padding: 10px 16px; background: color-mix(in srgb, var(--surface) 72%, var(--card)); font-size: 12px;
     }
     .canvas-head { border-bottom: 1px solid var(--border); }
+    .canvas-head .cselect { width: auto; min-width: 138px; }
+    .canvas-head .cselect-btn { padding: 6px 10px; font-size: 12px; }
+    .canvas-head .cselect-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
     .canvas-foot { border-top: 1px solid var(--border); color: var(--muted); }
     .dot-grid-wrap { position: relative; overflow: hidden; background: var(--canvas-bg, transparent); }
     .canvas-bg-img {
@@ -1259,6 +1262,12 @@
             <button id="flowToggleBtn" class="btn active">流动动效</button>
             <button id="curveToggleBtn" class="btn active">平滑流线</button>
             <button id="targetToggleBtn" class="btn">显示 IP 与端口</button>
+            <select id="latencyLabelMode" class="select">
+              <option value="spread">延迟 · 自动错开</option>
+              <option value="center">延迟 · 沿线居中</option>
+              <option value="source">延迟 · 靠近起点</option>
+              <option value="target">延迟 · 靠近终点</option>
+            </select>
             <span id="graphCount" class="pill mono" style="color:var(--muted)">节点 0 · 实测链路 0</span>
           </div>
           <div id="ixFailoverPanel" class="ix-failover-strip hidden" role="group" aria-label="专线运行状态"></div>
@@ -1421,6 +1430,7 @@
     const getFlag = code => FLAGS.get(String(code ?? '').toUpperCase()) || FLAGS.get('HK');
 
     const esc = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    const latencyLabelMode = document.getElementById('latencyLabelMode');
     const flagHtml = code => `<svg class="region-flag" width="18" height="12" viewBox="0 0 24 16" aria-hidden="true"><use href="#flag-${getFlag(code).code}"></use></svg>`;
     const flagSvg = (code, x, y) => `<g transform="translate(${x},${y})">${flagHtml(code)}</g>`;
 
@@ -2276,6 +2286,60 @@
       return map;
     }
 
+    function placeLatencyLabels(pills, nodes, width, height, mode) {
+      const spread = mode === 'spread';
+      const gapX = spread ? 32 : 9, gapY = spread ? 18 : 6;
+      const samples = Array.from({length: 19}, (_, i) => 0.14 + i * 0.04);
+      const placed = [];
+      const ordered = [...pills].sort((a, b) => a.segLen - b.segLen || a.l.id.localeCompare(b.l.id));
+      for (const pill of ordered) {
+        const preferred = spread ? pill.tPref : mode === 'source' ? 0.28 : mode === 'target' ? 0.72 : 0.5;
+        const halfW = pill.pw / 2, halfH = pill.ph / 2;
+        const candidates = [preferred, ...samples].map(t => {
+          const [ax, ay] = pill.sampleAt(t);
+          return {ax, ay, cost: Math.abs(t - preferred) * (spread ? 27 : 76)};
+        });
+        let bestCost = Infinity;
+        const consider = ({ax, ay, cost}, offset = 0) => {
+          const x = ax + (pill.vertical ? offset : 0), y = ay + (pill.vertical ? 0 : offset);
+          if (x - halfW < 6 || x + halfW > width - 6 || y - halfH < 6 || y + halfH > height - 6) return;
+          for (const node of nodes) {
+            const ox = halfW + node.w / 2 + 6 - Math.abs(x - node.cx);
+            const oy = halfH + node.h / 2 + 5 - Math.abs(y - node.cy);
+            if (ox > 0 && oy > 0) cost += 4000 + ox * oy * 12;
+          }
+          for (const other of placed) {
+            const dx = Math.abs(x - other.mx) - halfW - other.pw / 2;
+            const dy = Math.abs(y - other.my) - halfH - other.ph / 2;
+            if (dx < 0 && dy < 0) cost += 200 + dx * dy * 8;
+            const crowding = 1 - Math.max(0, dx / gapX, dy / gapY);
+            if (crowding > 0) cost += 24 * crowding * crowding;
+          }
+          if (offset) cost += (spread ? 7 : 13) + Math.abs(offset) * 0.28;
+          if (cost >= bestCost) return;
+          bestCost = cost;
+          Object.assign(pill, {mx: x, my: y, ax, ay, offset});
+        };
+        for (const point of candidates) consider(point);
+        const clearance = (pill.vertical ? halfW : halfH) + 7;
+        if (bestCost > (spread ? 7 : 13) + clearance * 0.28) {
+          for (const point of candidates) {
+            for (const offset of [clearance, -clearance, clearance + 16, -clearance - 16]) {
+              consider(point, offset);
+            }
+          }
+        }
+        // A hand-dragged node can place every sample outside the canvas margin.
+        if (!Number.isFinite(bestCost)) {
+          const {ax, ay} = candidates[0];
+          const mx = Math.max(halfW + 6, Math.min(width - halfW - 6, ax));
+          const my = Math.max(halfH + 6, Math.min(height - halfH - 6, ay));
+          Object.assign(pill, {mx, my, ax, ay, offset: true});
+        }
+        placed.push(pill);
+      }
+    }
+
     function renderTopology(links) {
       const svg = topoSvg;
       const nodesMap = state.data.nodes;
@@ -2467,7 +2531,6 @@
             return coords(mid + Math.sign(end - mid) * (dist - l1 - l2), targetCross);
           };
         }
-        const [mx0, my0] = sampleAt(t);
         const segLen = Math.hypot(end - start, targetCross - sourceCross);
         const isFoc = focusLinks.has(l.id), isDim = hasFocus && !isFoc;
         let stroke = 'color-mix(in srgb, var(--muted) 55%, transparent)', marker = 'url(#ar-ok)', sw = 1.6, dash = l.isMirror ? '5 4' : '';
@@ -2499,106 +2562,16 @@
             ? Math.max(70, (mutePrefix ? 14 : 0) + latText.length * 7.4 + portText.length * 6.5 + 22)
             : Math.max(58, lbl.length * 7.6 + 16);
           const ph = 22;
-          pills.push({ l, lbl, latText, portText, mutePrefix, isMeasured, pw, ph, mx: mx0, my: my0, tPref: t, sampleAt, segLen, isFoc, isDim });
+          pills.push({ l, lbl, latText, portText, mutePrefix, isMeasured, pw, ph, tPref: t, sampleAt, segLen, vertical, isFoc, isDim });
         }
       });
 
-      // Smart node-aware & pill-aware label placement along each link path
-      const nodeBoxes = activeNodes.map(n => {
-        const p = positions[n.id];
-        return { l: p.x - 8, r: p.x + p.w + 8, t: p.y - 6, b: p.y + p.h + 6 };
-      });
-      const overlapArea = (ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) => {
-        const ox = Math.min(ax2, bx2) - Math.max(ax1, bx1);
-        if (ox <= 0) return 0;
-        const oy = Math.min(ay2, by2) - Math.max(ay1, by1);
-        return oy > 0 ? ox * oy : 0;
-      };
-      const evalSpot = (cx, cy, pw, ph, placed, tauDiff) => {
-        const x1 = cx - pw / 2, x2 = cx + pw / 2, y1 = cy - ph / 2, y2 = cy + ph / 2;
-        let nodeOv = 0, pillOv = 0;
-        for (let k = 0; k < nodeBoxes.length; k++) {
-          const nb = nodeBoxes[k];
-          nodeOv += overlapArea(x1, y1, x2, y2, nb.l, nb.t, nb.r, nb.b);
-        }
-        for (let k = 0; k < placed.length; k++) {
-          const o = placed[k];
-          pillOv += overlapArea(x1 - 3, y1 - 2, x2 + 3, y2 + 2, o.mx - o.pw / 2 - 3, o.my - o.ph / 2 - 2, o.mx + o.pw / 2 + 3, o.my + o.ph / 2 + 2);
-        }
-        let boundPen = 0;
-        if (x1 < 8 || x2 > width - 8 || y1 < 8 || y2 > height - 8) boundPen = 40000;
-        return { cost: nodeOv * 2000 + pillOv * 35 + boundPen + tauDiff * 24, nodeOv, pillOv };
-      };
-
-      const orderedPills = [...pills].sort((a, b) => a.segLen - b.segLen);
-      const placedPills = [];
-      const candBase = [0.50, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82, 0.30, 0.70, 0.38, 0.62, 0.46, 0.54, 0.22, 0.78, 0.14, 0.86];
-      orderedPills.forEach(p => {
-        const taus = [p.tPref, ...candBase];
-        let best = { x: p.mx, y: p.my, cost: Infinity, nodeOv: Infinity, pillOv: Infinity };
-        const topPts = [];
-        for (let i = 0; i < taus.length; i++) {
-          const tau = taus[i];
-          const [cx, cy] = p.sampleAt(tau);
-          const sc = evalSpot(cx, cy, p.pw, p.ph, placedPills, Math.abs(tau - p.tPref));
-          if (sc.cost < best.cost) best = { x: cx, y: cy, ...sc };
-          if (topPts.length < 4 || sc.cost < topPts[topPts.length - 1].cost) {
-            topPts.push({ x: cx, y: cy, tau, cost: sc.cost });
-            topPts.sort((u, v) => u.cost - v.cost);
-            if (topPts.length > 4) topPts.pop();
-          }
-          if (sc.nodeOv === 0 && sc.pillOv === 0 && i === 0) break;
-        }
-        if (best.nodeOv > 0 || best.pillOv > 0) {
-          const nudges = [-16, 16, -26, 26];
-          for (const pt of topPts) {
-            for (const dy of nudges) {
-              const sc = evalSpot(pt.x, pt.y + dy, p.pw, p.ph, placedPills, Math.abs(pt.tau - p.tPref) + Math.abs(dy) * 0.04);
-              if (sc.cost < best.cost) best = { x: pt.x, y: pt.y + dy, ...sc };
-            }
-          }
-        }
-        p.mx = best.x;
-        p.my = best.y;
-        placedPills.push(p);
-      });
-
-      // Gentle node-aware relaxation pass for any remaining tight pill-pill overlaps
-      for (let iter = 0; iter < 10; iter++) {
-        let moved = false;
-        for (let i = 0; i < pills.length; i++) {
-          for (let j = i + 1; j < pills.length; j++) {
-            const a = pills[i], b = pills[j];
-            const ox = (a.pw + b.pw) / 2 + 6 - Math.abs(a.mx - b.mx);
-            const oy = (a.ph + b.ph) / 2 + 4 - Math.abs(a.my - b.my);
-            if (ox > 0 && oy > 0) {
-              const push = oy / 2 + 0.6;
-              if (a.my <= b.my) { a.my -= push; b.my += push; }
-              else { a.my += push; b.my -= push; }
-              moved = true;
-            }
-          }
-          const a = pills[i];
-          for (let k = 0; k < nodeBoxes.length; k++) {
-            const nb = nodeBoxes[k];
-            const ax1 = a.mx - a.pw / 2, ax2 = a.mx + a.pw / 2, ay1 = a.my - a.ph / 2, ay2 = a.my + a.ph / 2;
-            if (ax2 > nb.l && ax1 < nb.r && ay2 > nb.t && ay1 < nb.b) {
-              const pushUp = ay2 - nb.t + 1;
-              const pushDn = nb.b - ay1 + 1;
-              const pushLt = ax2 - nb.l + 1;
-              const pushRt = nb.r - ax1 + 1;
-              const mPush = Math.min(pushUp, pushDn, pushLt, pushRt);
-              if (mPush === pushUp) a.my -= pushUp;
-              else if (mPush === pushDn) a.my += pushDn;
-              else if (mPush === pushLt) a.mx -= pushLt;
-              else a.mx += pushRt;
-              moved = true;
-            }
-          }
-          a.mx = Math.max(a.pw / 2 + 6, Math.min(width - a.pw / 2 - 6, a.mx));
-          a.my = Math.max(a.ph / 2 + 6, Math.min(height - a.ph / 2 - 6, a.my));
-        }
-        if (!moved) break;
+      placeLatencyLabels(pills, Object.values(positions), width, height, latencyLabelMode.value);
+      for (const p of pills) {
+        if (!p.offset) continue;
+        const color = p.isFoc ? 'var(--primary)' : 'var(--muted)';
+        const opacity = p.isDim ? 0.13 : 0.62;
+        parts.push(`<line class="pill-leader" x1="${p.ax}" y1="${p.ay}" x2="${p.mx}" y2="${p.my}" stroke="${color}" stroke-width="1.2" opacity="${opacity}" pointer-events="none"/>`);
       }
 
       const drag = state.editMode && state.drag?.chain === state.chain ? state.drag : null;
@@ -5861,6 +5834,14 @@
       }
     }, true);
     applyThemeAndBg();
+    const savedLatencyLabelMode = localStorage.getItem('lm_latency_label_mode');
+    if ([...latencyLabelMode.options].some(option => option.value === savedLatencyLabelMode)) {
+      latencyLabelMode.value = savedLatencyLabelMode;
+    }
+    latencyLabelMode.onchange = () => {
+      localStorage.setItem('lm_latency_label_mode', latencyLabelMode.value);
+      if (state.data) renderTopology(getVisibleLinks());
+    };
     enhanceSelects(document);
 
     document.querySelectorAll('#rangeTabs button').forEach(b => {
