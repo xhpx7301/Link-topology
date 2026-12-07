@@ -1158,6 +1158,30 @@
 
     const stCol = s => s === 'error' ? 'var(--err)' : s === 'warning' ? 'var(--warn)' : s === 'ok' ? 'var(--ok)' : 'var(--muted)';
     const stLbl = s => s === 'error' ? '异常' : s === 'warning' ? '告警' : s === 'ok' ? '正常' : '未知';
+    const rttColor = l => {
+      if (!l || l.status === 'unknown') return 'var(--muted)';
+      if (l.status === 'error' || l.current === null) return 'var(--err)';
+      if (l.status === 'warning') return 'var(--warn)';
+      const cur = Number(l.current || 0), warn = Number(l.warnMs || 0);
+      const ratio = warn > 0 ? cur / warn : 0;
+      if (cur < 15 || ratio < 0.35) return 'var(--ok)';
+      if (ratio < 0.78) return 'color-mix(in srgb, var(--ok) 62%, var(--primary))';
+      return 'color-mix(in srgb, var(--warn) 65%, var(--ok))';
+    };
+    const portTone = l => {
+      if (l.port === 'ICMP' || l.probeMode === 'icmp') return 'color-mix(in srgb, #8b5cf6 86%, var(--fg))';
+      if (l.probeMode === 'echo') return 'var(--primary)';
+      return 'color-mix(in srgb, var(--primary) 72%, var(--muted))';
+    };
+    const ipTone = ip => (ip && (ip.includes(':') || ip === 'IPv6')) ? 'color-mix(in srgb, #8b5cf6 86%, var(--fg))' : 'var(--primary)';
+    const nodeRoleColor = n => {
+      const r = String(n?.role || '');
+      if (n?.kind === 'target' || r.includes('测速')) return 'var(--entry)';
+      if (n?.entry || r.includes('入口') || r.includes('CDT')) return 'var(--primary)';
+      if (r.includes('IX') || r.includes('中转') || r.includes('传输')) return 'color-mix(in srgb, var(--primary) 50%, var(--ok))';
+      if (r.includes('落地')) return 'color-mix(in srgb, var(--ok) 72%, var(--fg))';
+      return 'var(--muted)';
+    };
 
     function showToast(msg, kind = 'ok') {
       const el = document.getElementById('toast');
@@ -1740,9 +1764,15 @@
         parts.push(`<g class="edge-path" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.16 : 1}"><path d="${pathD}" fill="none" stroke="transparent" stroke-width="14"/><path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${sw}" ${dash ? `stroke-dasharray="${dash}"` : ''} class="${dashCls}" marker-end="${marker}"/>${flowDot}</g>`);
         if (!l.isMirror) {
           const mutePrefix = l.alertEnabled === false ? '🔕 ' : '';
-          const lbl = l.status === 'unknown' ? `${mutePrefix}等待` : (l.current === null ? `${mutePrefix}${l.status === 'error' ? '断连' : '超时'}` : (state.showPorts ? `${mutePrefix}${l.current}ms ${l.port === 'ICMP' ? 'ICMP' : ':' + l.port}` : `${mutePrefix}${l.current} ms`));
-          const pw = Math.max(58, lbl.length * 7.6 + 16), ph = 22;
-          pills.push({ l, lbl, pw, ph, mx: mx0, my: my0, tPref: t, sampleAt, segLen, isFoc, isDim });
+          const isMeasured = l.status !== 'unknown' && l.current !== null;
+          const latText = !isMeasured ? (l.status === 'unknown' ? '等待' : (l.status === 'error' ? '断连' : '超时')) : (state.showPorts ? `${l.current}ms` : `${l.current} ms`);
+          const portText = (state.showPorts && isMeasured && l.port) ? (l.port === 'ICMP' ? 'ICMP' : ':' + l.port) : '';
+          const lbl = `${mutePrefix}${latText}${portText ? ' ' + portText : ''}`;
+          const pw = portText
+            ? Math.max(70, (mutePrefix ? 14 : 0) + latText.length * 7.4 + portText.length * 6.5 + 22)
+            : Math.max(58, lbl.length * 7.6 + 16);
+          const ph = 22;
+          pills.push({ l, lbl, latText, portText, mutePrefix, isMeasured, pw, ph, mx: mx0, my: my0, tPref: t, sampleAt, segLen, isFoc, isDim });
         }
       });
 
@@ -1868,9 +1898,24 @@
         const isDragging = drag?.nodeId === n.id;
         const bc = (isSel || isDragging) ? 'var(--primary)' : st === 'error' ? 'var(--err)' : st === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--border)');
         const dc = stCol(st);
-        const subRaw = state.showPorts ? (n.ip || n.role) : `${n.role}${n.sub ? ' · ' + n.sub.split('·')[0].trim() : ''}`;
-        const subText = subRaw.length > 14 ? subRaw.slice(0, 13) + '…' : subRaw;
+        const hasIp = state.showPorts && Boolean(n.ip);
+        const subRaw = hasIp ? n.ip : `${n.role}${n.sub ? ' · ' + n.sub.split('·')[0].trim() : ''}`;
+        const subText = subRaw.length > 16 ? subRaw.slice(0, 15) + '…' : subRaw;
         const nameText = n.name.length > 14 ? n.name.slice(0, 13) + '…' : n.name;
+        let subMarkup = '';
+        if (hasIp) {
+          const ipCol = ipTone(n.ip);
+          const badgeW = Math.min(Math.max(44, p.w - 102), subText.length * 6.5 + 10);
+          subMarkup = `
+            <rect x="${p.x+75}" y="${p.y+35.5}" width="${badgeW}" height="15" rx="4" fill="color-mix(in srgb, ${ipCol} 11%, var(--surface))" stroke="color-mix(in srgb, ${ipCol} 28%, var(--border))" stroke-width="0.8"/>
+            <text x="${p.x+80}" y="${p.y+46}" font-size="10.5" font-weight="600" font-family="ui-monospace,monospace" fill="${ipCol}">${esc(subText)}</text>`;
+        } else {
+          const rolePart = n.role || '';
+          const extraIdx = subText.indexOf(' · ');
+          const roleTxt = extraIdx >= 0 ? subText.slice(0, extraIdx) : (subText.startsWith(rolePart) ? rolePart : subText);
+          const restTxt = extraIdx >= 0 ? subText.slice(extraIdx) : '';
+          subMarkup = `<text x="${p.x+77}" y="${p.y+47}" font-size="11.5"><tspan font-weight="600" fill="${nodeRoleColor(n)}">${esc(roleTxt)}</tspan>${restTxt ? `<tspan fill="var(--muted)">${esc(restTxt)}</tspan>` : ''}</text>`;
+        }
         parts.push(`
           <g class="node-group ${isDragging ? 'dragging' : ''}" data-node="${esc(n.id)}" style="opacity:${isDim ? 0.24 : 1}">
             ${(isSel || state.editMode) ? `<rect x="${p.x-3}" y="${p.y-3}" width="${p.w+6}" height="${p.h+6}" rx="15" fill="none" stroke="var(--primary)" stroke-width="${isSel || isDragging ? 1.6 : 1}" ${state.editMode && !isSel ? 'stroke-dasharray="4 3"' : ''} opacity="${isSel || isDragging ? 0.65 : 0.4}"/>` : ''}
@@ -1882,17 +1927,24 @@
             <circle cx="${p.x+23.5}" cy="${p.y+36}" r="1" fill="var(--primary)"/>
             <text x="${p.x+54}" y="${p.y+28}" font-size="13" font-weight="600" fill="var(--fg)">${esc(nameText)}</text>
             ${flagSvg(n.flag, p.x+54, p.y+37)}
-            <text x="${p.x+77}" y="${p.y+47}" font-size="11.5" ${state.showPorts ? 'font-family="ui-monospace,monospace"' : ''} fill="var(--muted)">${esc(subText)}</text>
+            ${subMarkup}
             <circle cx="${p.x+p.w-16}" cy="${p.cy}" r="5" fill="${dc}" opacity="0.22"/>
             <circle cx="${p.x+p.w-16}" cy="${p.cy}" r="3.4" fill="${dc}"/>
           </g>
         `);
       });
 
-      pills.forEach(({ l, lbl, pw, ph, mx, my, isFoc, isDim }) => {
-        const bc = l.status === 'error' ? 'var(--err)' : l.status === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--border)');
-        const tc = l.status === 'unknown' ? 'var(--muted)' : (l.status === 'ok' && isFoc ? 'var(--primary)' : stCol(l.status));
-        parts.push(`<g class="pill-group" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.18 : 1}"><rect x="${mx-pw/2}" y="${my-ph/2}" width="${pw}" height="${ph}" rx="11" fill="var(--card)" stroke="${bc}" stroke-width="${isFoc ? 1.6 : 1.1}"/><text x="${mx}" y="${my+4}" text-anchor="middle" font-size="12" font-family="ui-monospace,monospace" font-weight="600" fill="${tc}">${esc(lbl)}</text></g>`);
+      pills.forEach(({ l, lbl, latText, portText, mutePrefix, isMeasured, pw, ph, mx, my, isFoc, isDim }) => {
+        const latCol = rttColor(l);
+        const tint = l.status === 'error' ? 'var(--err)' : l.status === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : latCol);
+        const bc = l.status === 'error' ? 'var(--err)' : l.status === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : `color-mix(in srgb, ${tint} 34%, var(--border))`);
+        const bgFill = l.status === 'unknown'
+          ? 'var(--card)'
+          : `color-mix(in srgb, ${tint} ${(l.status === 'error' || l.status === 'warning') ? 11 : (isFoc ? 10 : 6)}%, var(--card))`;
+        const textHtml = (portText && isMeasured)
+          ? `<text x="${mx}" y="${my+4}" text-anchor="middle" font-family="ui-monospace,monospace">${mutePrefix ? `<tspan font-size="11">${esc(mutePrefix)}</tspan>` : ''}<tspan font-size="12" font-weight="700" fill="${latCol}">${esc(latText)}</tspan><tspan font-size="10.5" font-weight="600" fill="${portTone(l)}"> ${esc(portText)}</tspan></text>`
+          : `<text x="${mx}" y="${my+4}" text-anchor="middle" font-size="12" font-family="ui-monospace,monospace" font-weight="700" fill="${l.status === 'unknown' ? 'var(--muted)' : latCol}">${esc(lbl)}</text>`;
+        parts.push(`<g class="pill-group" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.18 : 1}"><rect x="${mx-pw/2}" y="${my-ph/2}" width="${pw}" height="${ph}" rx="11" fill="${bgFill}" stroke="${bc}" stroke-width="${isFoc ? 1.6 : 1.1}"/>${textHtml}</g>`);
       });
 
       svg.innerHTML = parts.join('');
@@ -2217,7 +2269,7 @@
       };
 
       const renderRow = l => {
-        const s = nodes[l.src], d = nodes[l.dst], col = stCol(l.status);
+        const s = nodes[l.src], d = nodes[l.dst], col = stCol(l.status), latCol = rttColor(l);
         if (!s || !d) return '';
         const sel = state.focusLinks.has(l.id);
         const rttTxt = l.status === 'unknown' ? '--' : (l.current === null ? '超时' : `${l.current} ms`);
@@ -2228,6 +2280,12 @@
         const slaCol = (l.sla !== null && l.sla < 95) ? 'var(--err)' : (l.sla !== null && l.sla < 99.5) ? 'var(--warn)' : 'var(--ok)';
         const tcpCol = l.tcpFail >= 10 ? 'var(--err)' : l.tcpFail > 0 ? 'var(--warn)' : 'var(--fg)';
         const icmp = icmpMetric(l);
+        const portPart = l.port ? (l.port === 'ICMP' ? 'ICMP' : ':' + l.port) : '';
+        const metaParts = [
+          `<span style="color:var(--fg)">${esc(l.method)}</span>`,
+          portPart ? `<span style="color:${portTone(l)};font-weight:600">${esc(portPart)}</span>` : '',
+          d.ip ? `<span style="color:${ipTone(d.ip)}">${esc(d.ip)}</span>` : '',
+        ].filter(Boolean).join('<span style="color:var(--muted)"> · </span>');
         return `<tr data-row-link="${esc(l.id)}" class="${sel ? 'selected' : ''}">
           <td>
             <div style="display:flex;align-items:center;gap:6px">
@@ -2239,13 +2297,13 @@
             <div style="display:flex;align-items:center;gap:6px;font-weight:600">
               ${flagHtml(s.flag)}<span>${esc(s.name)}</span><span style="color:var(--muted)">→</span>${flagHtml(d.flag)}<span>${esc(d.name)}</span>
             </div>
-            <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">${[esc(l.method), l.port ? (l.port === 'ICMP' ? 'ICMP' : ':' + esc(l.port)) : '', d.ip ? esc(d.ip) : ''].filter(Boolean).join(' · ')}</div>
+            <div class="mono" style="font-size:11px;margin-top:2px">${metaParts}</div>
           </td>
           <td><span class="pill" style="padding:2px 8px;color:var(--muted)">${esc(chainName(l.chain))}</span></td>
-          <td>${miniSparkline(l.series, col)}</td>
+          <td>${miniSparkline(l.series, latCol)}</td>
           <td>
-            <div class="mono" style="font-weight:700;color:${col}">${rttTxt}</div>
-            <div class="rtt-bar-track"><div class="rtt-bar-fill" style="width:${pct}%;background:${col}"></div></div>
+            <div class="mono" style="font-weight:700;color:${latCol}">${rttTxt}</div>
+            <div class="rtt-bar-track"><div class="rtt-bar-fill" style="width:${pct}%;background:${latCol}"></div></div>
           </td>
           <td class="mono" style="color:var(--muted)">${avgP95}</td>
           <td class="mono" style="color:var(--muted)">${jitterTxt}</td>
@@ -2320,7 +2378,7 @@
         return;
       }
       const renderCard = l => {
-        const s = nodes[l.src], d = nodes[l.dst], col = stCol(l.status);
+        const s = nodes[l.src], d = nodes[l.dst], col = stCol(l.status), latCol = rttColor(l);
         if (!s || !d) return '';
         const sel = state.focusLinks.has(l.id);
         const rtt = l.status === 'unknown' ? '--' : (l.current === null ? '超时' : `${l.current} ms`);
@@ -2336,7 +2394,7 @@
               </div>
             </div>
             <div class="card-metrics">
-              <div><div class="lbl">${esc(l.method)}</div><div class="val mono" style="color:${col}">${rtt}</div></div>
+              <div><div class="lbl">${esc(l.method)}${l.port ? ` <span style="color:${portTone(l)}">${esc(l.port === 'ICMP' ? 'ICMP' : ':' + l.port)}</span>` : ''}</div><div class="val mono" style="color:${latCol}">${rtt}</div></div>
               <div><div class="lbl">TCP 失败率</div><div class="val mono" style="color:${tcpCol}">${l.tcpFail.toFixed(2)}%</div></div>
               <div><div class="lbl">ICMP 丢包</div><div class="val mono" style="color:${icmp.color}">${icmp.text}</div></div>
             </div>

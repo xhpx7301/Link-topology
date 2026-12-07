@@ -318,6 +318,7 @@ class LinkTopologyTests(unittest.TestCase):
         for token in (
             "alertPolicyForm", "alertThresholdForm", "node_offline_seconds",
             "rel=\"icon\"", "ltLogoHdr", "ltLogoLogin",
+            "rttColor", "portTone", "ipTone", "nodeRoleColor",
             "sideDetailDrawer", "detailDialog", "loginFormTemplate",
             "editLinkId", "copyLinkBtn", "data-copy-link",
             "showSideDrawer(`node:${nodeId}`)", "showSideDrawer(`link:${l.id}`)",
