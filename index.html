@@ -249,6 +249,28 @@
     .layout-priority-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
     .layout-priority-item { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; }
     .layout-priority-actions { display: flex; gap: 4px; }
+    .layout-settings-panel {
+      position: sticky; top: 84px; max-height: calc(100dvh - 96px); min-width: 0;
+      display: flex; flex-direction: column; padding: 14px;
+      border: 1px solid var(--border); border-radius: 14px; background: var(--card); box-shadow: var(--shadow);
+    }
+    .layout-settings-panel form { min-height: 0; margin-top: 10px; }
+    .layout-settings-fields { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+    .layout-node-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+    .layout-settings-panel .form-footer { flex-shrink: 0; }
+    .layout-settings-panel [role="status"]:empty { display: none; }
+    @media (min-width: 900px) {
+      .topology-workspace:has(.layout-settings-panel:not(.hidden)) {
+        display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 27vw, 350px); align-items: start; gap: 12px;
+      }
+    }
+    @media (min-width: 900px) and (max-width: 1130px) {
+      .layout-settings-panel { top: 110px; max-height: calc(100dvh - 122px); }
+    }
+    @media (max-width: 899px) {
+      .layout-settings-panel { position: fixed; inset: auto 8px 8px; z-index: 32; max-height: min(46dvh, 380px); }
+      main:has(.layout-settings-panel:not(.hidden)) { padding-bottom: min(48dvh, 400px); }
+    }
     .canvas-head, .canvas-foot {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
       padding: 10px 16px; background: color-mix(in srgb, var(--surface) 72%, var(--card)); font-size: 12px;
@@ -1199,6 +1221,7 @@
 
       <div id="alertBanner" class="alert-banner hidden"></div>
 
+      <div class="topology-workspace">
       <section id="canvasCard" class="canvas-card">
         <div id="editBar" class="edit-bar hidden">
           <div style="display:flex;align-items:center;gap:8px;">
@@ -1212,7 +1235,7 @@
             <button id="saveLayoutBtn" class="btn solid" title="保存当前分组布局并退出编辑模式">保存并退出</button>
             <button id="restoreLayoutBtn" class="btn" title="撤销当前未保存改动，或预览上一份布局">恢复上次布局</button>
             <button id="resetLayoutBtn" class="btn" title="按当前视图的整理设置预览布局">一键整理</button>
-            <button id="layoutSettingsBtn" class="btn">整理设置</button>
+            <button id="layoutSettingsBtn" class="btn" type="button" aria-controls="layoutSettingsPanel" aria-expanded="false">整理设置</button>
             <button id="exitEditBtn" class="btn" title="不保存并直接退出编辑模式">退出编辑</button>
           </div>
         </div>
@@ -1253,6 +1276,8 @@
           </div>
         </div>
       </section>
+      <aside id="layoutSettingsPanel" class="layout-settings-panel hidden" aria-labelledby="layoutSettingsTitle"></aside>
+      </div>
 
       <section style="display:flex;flex-direction:column;gap:10px;">
         <div class="section-head">
@@ -1371,6 +1396,7 @@
     const actionDialog = document.getElementById('actionDialog');
     const detailDialog = document.getElementById('detailDialog');
     const sideDrawer = document.getElementById('sideDetailDrawer');
+    const layoutSettingsPanel = document.getElementById('layoutSettingsPanel');
     const drawerBackdrop = document.getElementById('drawerBackdrop');
     const loginView = document.getElementById('loginView');
     const loginForm = document.getElementById('loginFormTemplate').content.querySelector('form');
@@ -1792,6 +1818,7 @@
       state.editMode = false;
       state.drag = null;
       state.draftLayout = Object.create(null);
+      hideLayoutSettings();
     }
 
     function showLoginView(pushUrl = false) {
@@ -2065,9 +2092,9 @@
       return best;
     }
 
-    function computeLayout(links, nodesMap, arrangement) {
+    function computeLayout(links, nodesMap, arrangement, reference = state.lastPositions) {
       const {activeNodes, rawCols, byCol} = topologyColumns(links, nodesMap, state.chain);
-      const columns = arrangement ? arrangeTopologyColumns(byCol, rawCols, links, arrangement, state.lastPositions) : byCol;
+      const columns = arrangement ? arrangeTopologyColumns(byCol, rawCols, links, arrangement, reference) : byCol;
       const nodeW = 196, nodeH = 66, padL = 86, padR = 46, padY = 44, rowGap = 30;
       const hasTestColumn = rawCols[0] === TEST_POINT_COLUMN;
       const numCols = Math.max(1, rawCols.length - Number(hasTestColumn));
@@ -2172,7 +2199,8 @@
 
       if (state.autoZoom && svg.parentElement) {
         const availW = Math.max(320, svg.parentElement.clientWidth - 16);
-        const minZoom = window.innerWidth <= 640 ? 0.65 : 0.5;
+        const arranging = !layoutSettingsPanel.classList.contains('hidden');
+        const minZoom = arranging ? 0.3 : (window.innerWidth <= 640 ? 0.65 : 0.5);
         state.zoom = Math.min(1, Math.max(minZoom, Math.floor((availW / width) * 100) / 100));
       }
       syncZoomInput();
@@ -5194,6 +5222,9 @@
     }
 
     function updateEditBarUi() {
+      if (layoutSettingsPanel.dataset.chain && (!state.editMode || layoutSettingsPanel.dataset.chain !== state.chain)) {
+        hideLayoutSettings();
+      }
       const card = document.getElementById('canvasCard');
       const bar = document.getElementById('editBar');
       const btn = document.getElementById('editTopoBtn');
@@ -5730,6 +5761,11 @@
           closeAdmin();
           return;
         }
+        if (!layoutSettingsPanel.classList.contains('hidden')) {
+          e.preventDefault();
+          closeLayoutSettings();
+          return;
+        }
         if (!state.editMode && (state.selectedNode || state.selectedLink)) {
           e.preventDefault();
           state.selectedNode = null;
@@ -5879,51 +5915,86 @@
       return state.data?.layoutPreferences?.[chain] || {style: 'crossings', priority: []};
     }
 
+    function hideLayoutSettings() {
+      layoutSettingsPanel.classList.add('hidden');
+      delete layoutSettingsPanel.dataset.chain;
+      layoutSettingsPanel.replaceChildren();
+      const button = document.getElementById('layoutSettingsBtn');
+      button.classList.remove('active');
+      button.setAttribute('aria-expanded', 'false');
+    }
+
+    function closeLayoutSettings() {
+      hideLayoutSettings();
+      renderTopology(getVisibleLinks());
+      document.getElementById('layoutSettingsBtn').focus({preventScroll: true});
+    }
+
+    function revealLayoutCanvas() {
+      if (window.innerWidth >= 900) return;
+      const header = document.querySelector('#appView > header');
+      const inset = getComputedStyle(header).position === 'sticky' ? header.offsetHeight : 0;
+      const canvas = topoSvg.getBoundingClientRect();
+      const panelTop = layoutSettingsPanel.getBoundingClientRect().top;
+      const visibleHeight = Math.min(canvas.bottom, panelTop) - Math.max(canvas.top, inset);
+      if (visibleHeight < Math.min(120, canvas.height) - 1) window.scrollBy(0, canvas.top - inset - 8);
+    }
+
     function openLayoutSettings() {
       if (!state.editMode || state.layoutSaving || state.drag) return;
       const chain = state.chain;
+      if (layoutSettingsPanel.dataset.chain === chain) {
+        closeLayoutSettings();
+        return;
+      }
       const nodes = state.data.nodes;
       const {activeNodes} = topologyColumns(getVisibleLinks(), nodes, chain);
       const saved = layoutPreference(chain);
       const priority = saved.priority.filter(id => nodes[id]);
-      const drawer = document.getElementById('detailDrawer');
-      state.editingForm = state.drawerOpen = true;
-      drawer.innerHTML = `
+      const panel = layoutSettingsPanel;
+      panel.innerHTML = `
         <div class="drawer-head">
-          <div><h3>一键整理设置</h3><p>${esc(chain === 'all' ? '全网全景' : chainName(chain))}</p></div>
-          <button id="closeDrawerBtn" class="btn">关闭</button>
+          <div><h3 id="layoutSettingsTitle">一键整理设置</h3><p>${esc(chain === 'all' ? '全网全景' : chainName(chain))}</p></div>
+          <button id="closeLayoutSettingsBtn" class="btn" type="button">关闭</button>
         </div>
         <form class="form-grid" id="layoutSettingsForm">
-          <div class="field">
-            <label for="layoutStyle">整理方式</label>
-            <select name="style" id="layoutStyle" class="select" aria-describedby="layoutStyleHint">
-              ${Object.entries(layoutStyles).map(([id, mode]) =>
-                `<option value="${id}" ${saved.style === id ? 'selected' : ''}>${mode.name}</option>`).join('')}
-            </select>
-            <div class="field-hint" id="layoutStyleHint"></div>
-          </div>
-          <div class="field">
-            <label for="priorityNodePicker">优先节点</label>
-            <div class="field-hint">优先节点排在各自列的最上方。同一列按列表顺序排，其余节点按所选方式整理。</div>
-            <div class="edit-bar-actions">
-              <select class="select" id="priorityNodePicker" aria-label="选择优先节点"></select>
-              <button type="button" class="btn" id="addPriorityNode">添加</button>
+          <div class="layout-settings-fields form-grid">
+            <div class="field">
+              <label for="layoutStyle">整理方式</label>
+              <select name="style" id="layoutStyle" class="select" aria-describedby="layoutStyleHint">
+                ${Object.entries(layoutStyles).map(([id, mode]) =>
+                  `<option value="${id}" ${saved.style === id ? 'selected' : ''}>${mode.name}</option>`).join('')}
+              </select>
+              <div class="field-hint" id="layoutStyleHint"></div>
             </div>
-            <ol id="layoutPriority" class="layout-priority-list" aria-label="优先节点顺序"></ol>
-            <div id="layoutPriorityEmpty" class="field-hint">还没有优先节点</div>
+            <div class="field">
+              <label for="priorityNodePicker">优先节点</label>
+              <div class="field-hint">同一列的优先节点按列表顺序排在最上方。</div>
+              <div class="layout-node-picker">
+                <select class="select" id="priorityNodePicker"></select>
+                <button type="button" class="btn" id="addPriorityNode">添加</button>
+              </div>
+              <ol id="layoutPriority" class="layout-priority-list" aria-label="优先节点顺序"></ol>
+              <div id="layoutPriorityEmpty" class="field-hint">还没有优先节点</div>
+            </div>
           </div>
+          <div id="layoutSettingsStatus" class="field-hint" role="status"></div>
           <div class="form-footer">
             <div class="right">
-              <button class="btn" type="submit" value="save">仅保存设置</button>
-              <button class="btn solid" type="submit" value="preview">保存并预览</button>
+              <button class="btn" type="submit">保存设置</button>
+              <button class="btn solid" type="button" id="previewArrangementBtn">预览布局</button>
             </div>
           </div>
         </form>`;
-      const form = drawer.querySelector('#layoutSettingsForm');
+      const form = panel.querySelector('#layoutSettingsForm');
       const picker = form.querySelector('#priorityNodePicker');
       const list = form.querySelector('#layoutPriority');
       const add = form.querySelector('#addPriorityNode');
       const style = form.elements.style;
+      const status = form.querySelector('#layoutSettingsStatus');
+      const save = form.querySelector('button[type="submit"]');
+      const currentPreference = () => ({style: style.value, priority: [...priority]});
+      let reference, previousPreview;
       const renderStyle = () => {
         form.querySelector('#layoutStyleHint').textContent = layoutStyles[style.value].hint;
       };
@@ -5932,8 +6003,7 @@
         picker.innerHTML = available.length
           ? available.map(node => `<option value="${esc(node.id)}">${esc(node.name)} (${esc(node.id)})</option>`).join('')
           : '<option value="">无更多可选节点</option>';
-        picker._syncCSelect?.();
-        add.disabled = !available.length;
+        picker.disabled = add.disabled = !available.length;
         list.innerHTML = priority.map((id, i) => {
           const name = esc(nodes[id].name);
           return `<li class="layout-priority-item">
@@ -5947,7 +6017,7 @@
         }).join('');
         form.querySelector('#layoutPriorityEmpty').classList.toggle('hidden', priority.length > 0);
       };
-      drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
+      panel.querySelector('#closeLayoutSettingsBtn').onclick = closeLayoutSettings;
       style.onchange = renderStyle;
       add.onclick = () => {
         if (!picker.value) return;
@@ -5966,34 +6036,44 @@
         const moved = list.children[next];
         (moved?.querySelector(`[data-move="${move}"]:not(:disabled)`) || moved?.querySelector('[data-move="remove"]') || add).focus();
       };
+      form.querySelector('#previewArrangementBtn').onclick = () => {
+        if (!reference || previousPreview !== state.draftLayout[chain]) reference = state.lastPositions;
+        if (previewLayout('reset', {preference: currentPreference(), reference})) {
+          previousPreview = state.draftLayout[chain];
+          status.textContent = '点击画布上方的「保存并退出」应用预览。';
+          revealLayoutCanvas();
+        }
+      };
       form.onsubmit = async e => {
         e.preventDefault();
-        const buttons = [...form.querySelectorAll('button[type="submit"]')];
-        buttons.forEach(button => { button.disabled = true; });
+        if (save.disabled) return;
+        save.disabled = true;
         try {
-          const {preference} = await apiPost('/api/topology/layout/preferences', {chain, style: style.value, priority});
+          const {preference} = await apiPost('/api/topology/layout/preferences', {chain, ...currentPreference()});
           state.topologyRequests = {};
           for (const payload of new Set([state.data, ...Object.values(state.rangeCache)])) {
             if (payload) (payload.layoutPreferences ||= {})[chain] = preference;
           }
           if (form.isConnected) {
-            closeDrawer();
-            if (e.submitter?.value === 'preview' && chain === state.chain) previewLayout('reset');
-            else {
-              updateEditBarUi();
-              showToast('整理设置已保存');
-            }
+            updateEditBarUi();
+            status.textContent = '整理设置已保存。';
           }
         } catch (err) { showToast(err.message, 'err'); }
-        finally { buttons.forEach(button => { button.disabled = false; }); }
+        finally { save.disabled = false; }
       };
       renderStyle();
       renderPriority();
-      enhanceSelects(drawer);
-      showDrawer('layout-settings');
+      panel.dataset.chain = chain;
+      panel.classList.remove('hidden');
+      const opener = document.getElementById('layoutSettingsBtn');
+      opener.classList.add('active');
+      opener.setAttribute('aria-expanded', 'true');
+      renderTopology(getVisibleLinks());
+      revealLayoutCanvas();
+      style.focus({preventScroll: true});
     }
 
-    function previewLayout(action) {
+    function previewLayout(action, arrangement) {
       if (!state.editMode || state.layoutSaving || state.drag) return;
       const chain = state.chain;
       if (action === 'restore' && state.draftLayout[chain]) {
@@ -6003,12 +6083,14 @@
         return;
       }
       const positions = action === 'reset'
-        ? toLayoutPositions(computeLayout(getVisibleLinks(), state.data.nodes, layoutPreference(chain)).positions)
+        ? toLayoutPositions(computeLayout(getVisibleLinks(), state.data.nodes,
+          arrangement?.preference ?? layoutPreference(chain), arrangement?.reference).positions)
         : state.data?.previousLayout?.[chain];
       if (!positions) return;
       state.draftLayout[chain] = { ...positions };
       renderAll();
-      showToast(`已预览${action === 'reset' ? '自动整理布局' : '上一份布局'}，点击「保存并退出」应用`);
+      if (!arrangement) showToast(`已预览${action === 'reset' ? '自动整理布局' : '上一份布局'}，点击「保存并退出」应用`);
+      return true;
     }
 
     async function saveLayout() {
