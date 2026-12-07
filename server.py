@@ -2085,6 +2085,22 @@ echo "[link-monitor] 探针安装完成。节点 $NODE_ID，类型 $AGENT_TYPE�
 """
 
 
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0%" stop-color="#0d9488"/><stop offset="100%" stop-color="#0284c7"/>'
+    '</linearGradient></defs>'
+    '<rect x="1" y="1" width="30" height="30" rx="8" fill="url(#g)"/>'
+    '<path d="M8.5 16C14.5 16 16 9.5 23.5 9.5M8.5 16C14.5 16 16 22.5 23.5 22.5" '
+    'fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-opacity=".92"/>'
+    '<circle cx="8.5" cy="16" r="3.1" fill="#ffffff"/>'
+    '<circle cx="23.5" cy="9.5" r="2.7" fill="#ffffff"/>'
+    '<circle cx="23.5" cy="22.5" r="2.7" fill="#ffffff"/>'
+    '<circle cx="16.4" cy="12.3" r="2" fill="#fde047"/>'
+    '</svg>'
+)
+
+
 class ThreadedHTTPServer(ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -2207,6 +2223,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if path == "/healthz":
             self._send_json(200, {"ok": True, "ts": int(time.time())})
+            return
+
+        if path in ("/favicon.ico", "/favicon.svg"):
+            raw = FAVICON_SVG.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            self.wfile.write(raw)
             return
 
         if path in ("/", "/index.html", "/login"):

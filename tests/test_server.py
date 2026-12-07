@@ -293,6 +293,12 @@ class LinkTopologyTests(unittest.TestCase):
                 conn.close()
             self.assertIsNone(row)
 
+            # Favicon endpoints should return 200 SVG
+            for fav_path in ("/favicon.ico", "/favicon.svg"):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}{fav_path}", timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn("image/svg+xml", resp.headers.get("Content-Type", ""))
+
             # Login rate limiting (8 failures -> 429)
             for _ in range(8):
                 with self.assertRaises(urllib.error.HTTPError) as ctx_pw:
@@ -311,6 +317,7 @@ class LinkTopologyTests(unittest.TestCase):
         self.assertTrue(scripts)
         for token in (
             "alertPolicyForm", "alertThresholdForm", "node_offline_seconds",
+            "rel=\"icon\"", "ltLogoHdr", "ltLogoLogin",
             "sideDetailDrawer", "detailDialog", "loginFormTemplate",
             "editLinkId", "copyLinkBtn", "data-copy-link",
             "showSideDrawer(`node:${nodeId}`)", "showSideDrawer(`link:${l.id}`)",
