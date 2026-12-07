@@ -207,11 +207,11 @@ def _target_settings(data: dict, *, allow_empty: bool = False) -> dict:
     else:
         valid = allow_empty and not bracketed
     if not valid or len(host) > 128:
-        raise ValueError("请输入有效的测速点 IPv4、IPv6 或域名")
+        raise ValueError("请输入有效的监测点 IPv4、IPv6 或域名")
 
     mode = data.get("targetMode", "tcp")
     if mode not in ("tcp", "icmp"):
-        raise ValueError("测速模式须为 TCPing 或 ICMP")
+        raise ValueError("探测模式须为 TCPing 或 ICMP")
     port = 0
     if mode == "tcp":
         try:
@@ -250,7 +250,7 @@ def _resolve_link_probe_node(nodes: dict, src: str, dst: str, requested: str) ->
     if nodes[src].get("kind") != "target":
         return ""
     if nodes[dst].get("kind") == "target":
-        raise ValueError("两端均为公共测速点，请指定一台 VPS 执行探测")
+        raise ValueError("两端均为公共监测点，请指定一台 VPS 执行探测")
     return dst
 
 
@@ -358,6 +358,11 @@ def _node_column(value: object, default: int) -> int:
         return default
 
 
+def _node_role(value: object, default: str) -> str:
+    role = str(value).strip()[:24] or default
+    return "监测点" if role == "测速点" else role
+
+
 def _normalize_topology(data: dict) -> dict:
     legacy_layout = data.get("layoutVersion", 1) == 1
     chains_raw = data.get("chains") if isinstance(data.get("chains"), list) else None
@@ -403,8 +408,8 @@ def _normalize_topology(data: dict) -> dict:
         chains_clean = [c for c in ch_list if c in valid_all_chains]
         if "all" not in chains_clean:
             chains_clean.insert(0, "all")
-        role_str = str(n.get("role", "节点")).strip()[:24] or "节点"
-        kind = str(n.get("kind", "target" if role_str == "测速点" else "server")).strip().lower()
+        role_str = _node_role(n.get("role", ""), "节点")
+        kind = str(n.get("kind", "target" if role_str == "监测点" else "server")).strip().lower()
         if kind not in ("server", "target"):
             kind = "server"
         default_col = TEST_POINT_COLUMN if kind == "target" and not legacy_layout else 0
@@ -3239,13 +3244,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if enable_vps or pause_vps:
                     if eff_kind != "target" or any(v == nid or v not in nodes or nodes[v].get("kind") == "target"
                                                    for v in enable_vps + pause_vps):
-                        self._send_json(400, {"ok": False, "error": "请重新选择执行反向探测的 VPS，所选节点已删除或已变为测速点"})
+                        self._send_json(400, {"ok": False, "error": "请重新选择执行反向探测的 VPS，所选节点已删除或已变为监测点"})
                         return
                 settings = None
                 if eff_kind == "target":
                     converting = old_kind != "target"
                     if converting and any(not l.get("mirror_of") and (l.get("probeNode") or l["src"]) == nid for l in links):
-                        self._send_json(400, {"ok": False, "error": "请先迁移由此 VPS 执行的探测任务，再切换为公共测速点"})
+                        self._send_json(400, {"ok": False, "error": "请先迁移由此 VPS 执行的探测任务，再切换为公共监测点"})
                         return
                     if converting or any(key in body for key in TARGET_FIELDS):
                         try:
@@ -3254,13 +3259,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             self._send_json(400, {"ok": False, "error": str(exc)})
                             return
                     if enable_vps and not (settings or node).get("targetHost"):
-                        self._send_json(400, {"ok": False, "error": "请先填写真实测速点 IP 或域名"})
+                        self._send_json(400, {"ok": False, "error": "请先填写真实监测点 IP 或域名"})
                         return
                 settings_changed = settings is not None and any(node.get(key) != value for key, value in settings.items())
                 node["kind"] = eff_kind
                 node["name"] = name
                 node["flag"] = flag
-                node["role"] = str(body.get("role", node["role"])).strip()[:24] or ("测速点" if eff_kind == "target" else "节点")
+                node["role"] = _node_role(body.get("role", node["role"]), "监测点" if eff_kind == "target" else "节点")
                 node["sub"] = str(body.get("sub", node["sub"])).strip()[:80]
                 old_col = node["col"]
                 col = _node_column(body.get("col"), old_col)
@@ -3369,7 +3374,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self._send_json(409, {"ok": False, "error": f"节点 ID '{nid}' 已存在"})
                     return
                 if any(dst_id not in nodes or nodes[dst_id].get("kind") == "target" for dst_id in bind_nodes):
-                    self._send_json(400, {"ok": False, "error": "请重新选择执行反向探测的 VPS，所选节点已删除或已变为测速点"})
+                    self._send_json(400, {"ok": False, "error": "请重新选择执行反向探测的 VPS，所选节点已删除或已变为监测点"})
                     return
                 valid_all = {"all"} | {c["id"] for c in topology["chains"]}
                 ch_raw = body.get("chains") if isinstance(body.get("chains"), list) else ["all"]
@@ -3381,7 +3386,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "name": name,
                     "kind": kind,
                     "flag": flag,
-                    "role": str(body.get("role", "测速点" if kind == "target" else "落地")).strip()[:24] or ("测速点" if kind == "target" else "落地"),
+                    "role": _node_role(body.get("role", ""), "监测点" if kind == "target" else "落地"),
                     "sub": str(body.get("sub", "")).strip()[:80],
                     "ip": _mask_host_display(settings["targetHost"]) if kind == "target" else "",
                     "col": col,

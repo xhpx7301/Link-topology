@@ -424,6 +424,23 @@ class LinkTopologyTests(unittest.TestCase):
                 run_tick(cache, tick, now, 75 if tick == 60 and now == 600 else 45)
             self.assertEqual((cache / "rounds").read_text(encoding="ascii").splitlines(), expected)
 
+    def test_monitoring_point_role_keeps_legacy_targets(self) -> None:
+        topology = server._normalize_topology({
+            "nodes": {
+                "legacy": {"role": "测速点", "targetHost": "192.0.2.8"},
+                "current": {"role": "监测点"},
+                "explicit-server": {"kind": "server", "role": "测速点"},
+                "custom": {"kind": "target", "role": "省网探测"},
+            },
+            "links": [],
+        })
+        nodes = topology["nodes"]
+        self.assertEqual((nodes["legacy"]["kind"], nodes["legacy"]["role"], nodes["legacy"]["targetHost"]),
+                         ("target", "监测点", "192.0.2.8"))
+        self.assertEqual(nodes["current"]["kind"], "target")
+        self.assertEqual(nodes["explicit-server"]["kind"], "server")
+        self.assertEqual(nodes["custom"]["role"], "省网探测")
+
     def test_index_html_structure(self) -> None:
         html = (ROOT / "index.html").read_text(encoding="utf-8")
         scripts = re.findall(r"<script[^>]*>([\s\S]*?)</script>", html)
