@@ -707,6 +707,12 @@ def init_db() -> None:
                     duration_sec INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_alert_events_ts ON alert_events(ts);
+
+                CREATE TABLE IF NOT EXISTS ix_failover (
+                    node_id TEXT PRIMARY KEY,
+                    reported_at INTEGER NOT NULL,
+                    status TEXT NOT NULL
+                );
                 """
             )
             try:
@@ -774,6 +780,43 @@ def list_alert_events(limit: int = 100) -> list[dict]:
         }
         for r in rows
     ]
+
+
+def record_ix_failover(node_id: str, status: dict) -> None:
+    now = int(time.time())
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            previous_row = conn.execute("SELECT status FROM ix_failover WHERE node_id = ?", (node_id,)).fetchone()
+            previous = json.loads(previous_row[0]) if previous_row else {}
+            events = []
+            if previous and previous["active"] != status["active"]:
+                to_backup = status["active"] == "backup"
+                events.append(("warning" if to_backup else "recover", "IX 已切到备线" if to_backup else "IX 已回到主线",
+                               status["backup_name"] if to_backup else status["primary_name"]))
+            if status["decision"] == "both-down" and previous.get("decision") != "both-down":
+                events.append(("error", "IX 主备线路均异常", f"{status['primary_name']} / {status['backup_name']}"))
+            conn.executemany("INSERT INTO alert_events(ts, level, event_key, title, detail) VALUES (?, ?, ?, ?, ?)",
+                             [(now, level, f"ix:{node_id}", title, detail) for level, title, detail in events])
+            conn.execute("""
+                INSERT INTO ix_failover(node_id, reported_at, status) VALUES (?, ?, ?)
+                ON CONFLICT(node_id) DO UPDATE SET reported_at = excluded.reported_at, status = excluded.status
+            """, (node_id, now, json.dumps(status, ensure_ascii=False)))
+            conn.commit()
+        finally:
+            conn.close()
+    invalidate_payload_cache()
+
+
+def list_ix_failover(now: int) -> list[dict]:
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            rows = conn.execute("SELECT node_id, reported_at, status FROM ix_failover ORDER BY node_id").fetchall()
+        finally:
+            conn.close()
+    return [{**json.loads(status), "node_id": node, "reported_at": reported_at, "stale": now - reported_at > 45}
+            for node, reported_at, status in rows]
 
 
 def prune_old_samples() -> None:
@@ -1324,6 +1367,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         "previousLayout": previous_layout,
         "heartbeats": hb_copy,
         "probeIntervalSeconds": get_probe_interval(cfg),
+        "ixFailover": [item for item in list_ix_failover(now) if item["node_id"] in nodes],
         "alertSettings": safe_alert_settings,
         "alertChannels": alert_channels,
         "backupSettings": backup_settings,
@@ -2518,6 +2562,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/logout":
             cookie = "lm_session=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0"
             self._send_json(200, {"ok": True}, {"Set-Cookie": cookie})
+            return
+
+        if path == "/api/probe/ix-failover":
+            if not self._check_bearer():
+                self._send_json(401, {"error": "invalid_token"})
+                return
+            body = self._read_json()
+            if not isinstance(body, dict):
+                self._send_json(400, {"error": "invalid_failover_status"})
+                return
+            fields = {
+                "mode": ("observe", "auto"), "active": ("primary", "backup"),
+                "decision": ("hold", "both-down", "failover"),
+                "primary_health": ("up", "down", "checking"), "backup_health": ("up", "down", "checking"),
+            }
+            node_id, primary_id, backup_id = (body.get(key) for key in ("node", "primary_link", "backup_link"))
+            if (not all(isinstance(key, str) and key for key in (node_id, primary_id, backup_id)) or primary_id == backup_id
+                    or any(body.get(key) not in allowed for key, allowed in fields.items())):
+                self._send_json(400, {"error": "invalid_failover_status"})
+                return
+            topo = get_topology_snapshot()
+            legs = {link["id"]: link for link in topo["links"] if _is_active_probe(link) and link["src"] == node_id}
+            primary, backup = legs.get(primary_id), legs.get(backup_id)
+            if (not primary or not backup or primary["chain"] != backup["chain"] or primary["dst"] == backup["dst"]
+                    or any(leg["probeMode"] != "echo" or (leg.get("probeNode") or leg["src"]) != node_id
+                           for leg in (primary, backup))):
+                self._send_json(400, {"error": "invalid_failover_links"})
+                return
+            status = {key: body[key] for key in fields}
+            status.update(chain=primary["chain"], primary_name=node_label(topo["nodes"], primary["dst"]),
+                          backup_name=node_label(topo["nodes"], backup["dst"]), return_ready=body.get("return_ready") is True)
+            record_ix_failover(node_id, status)
+            self._send_json(200, {"ok": True})
             return
 
         if path == "/api/push":

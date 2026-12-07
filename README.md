@@ -72,6 +72,12 @@ DOMAIN="link.example.com" bash <(curl -fsSL https://raw.githubusercontent.com/xh
 
 「**探测与通知策略**」可将探测间隔设为 15～120 秒，每 15 秒一档。`systemd` 节点按设定间隔探测，`cron` 节点向上取整到 60 或 120 秒。已有旧版探针需通过「节点与一键部署」重新部署一次，之后会在每次同步配置时更新后续探测间隔。
 
+## IX 主备切换
+
+支持使用 Realm 的 Linux 前置。把 `scripts/link-ix-failover.py` 放到 `/usr/local/sbin/`，将同名的 `.service` 和 `.timer` 放到 `/etc/systemd/system/`。按 `scripts/link-ix-failover.example.json` 在 `/etc/link-ix-failover.json` 配置实际对端、探测链路 ID 和端口。状态使用本机 `/etc/link-probe.json` 内的探针凭据上报。启用 `link-ix-failover.timer` 后，已登录的看板会显示实际线路与两条支路状态，切换和双线故障会记入事件日志。
+
+`observe` 只记录判定，`auto` 执行切换。每 5 秒从前置分别检查两条支路的 1B Echo 和业务 TCP 端口。主线连续失败 3 次、备线连续成功 3 次才切换。规则仅匹配指定 Realm 服务向原主线业务端口发起的 TCP 和 UDP 流量。双线都异常时保留当前线路。主线连续成功 12 次后，可在前置运行 `sudo python3 /usr/local/sbin/link-ix-failover.py --return-primary` 回切。部署前可使用 `--check` 验证内核接受切换规则。
+
 ## 自动化测试
 
 仓库内提供零外部依赖的 Python 标准库测试套件：

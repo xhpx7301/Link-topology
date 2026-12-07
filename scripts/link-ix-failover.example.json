@@ -1,0 +1,7 @@
+{
+  "mode": "observe",
+  "service_port": 49912,
+  "echo_port": 18707,
+  "primary": { "host": "192.0.2.10", "link": "sz-ix-bgp" },
+  "backup": { "host": "198.51.100.10", "link": "sz-ix-yt" }
+}

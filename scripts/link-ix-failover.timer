@@ -1,0 +1,9 @@
+[Unit]
+Description=Check IX paths every five seconds
+
+[Timer]
+OnCalendar=*-*-* *:*:00/5
+AccuracySec=500ms
+
+[Install]
+WantedBy=timers.target
