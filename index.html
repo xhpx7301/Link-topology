@@ -172,6 +172,20 @@
     .brand h1 { margin: 0; font-size: 15px; font-weight: 600; }
     .brand p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
     .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .mobile-header-actions { display: none; align-items: center; gap: 8px; flex-shrink: 0; }
+    .mobile-sidebar {
+      position: fixed; top: 0; right: 0; bottom: 0; z-index: 56;
+      width: min(304px, calc(100vw - 40px)); background: var(--card);
+      border-left: 1px solid var(--border); box-shadow: var(--shadow);
+      padding: 16px; display: flex; flex-direction: column; gap: 14px;
+      overflow-y: auto; overscroll-behavior: contain;
+      animation: drawerIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .mobile-sec { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
+    .mobile-sec-title { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+    .mobile-menu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+    .mobile-menu-grid .btn { justify-content: center; }
+    .theme-backdrop { position: fixed; inset: 0; z-index: 64; background: rgba(2,6,23,0.45); }
     .pill {
       display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
       font-size: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--fg);
@@ -327,10 +341,9 @@
     .switch-row input[type="checkbox"]:checked { background: var(--primary); }
     .switch-row input[type="checkbox"]:checked::after { transform: translateX(15px); }
 
-    /* Theme & Wallpaper Popover */
-    .theme-pop-wrap { position: relative; }
+    /* Theme & Wallpaper Popover (rendered at body level to avoid header backdrop-filter fixed-clipping) */
     .theme-popover {
-      position: absolute; right: 0; top: calc(100% + 8px); z-index: 60; width: 336px;
+      position: fixed; z-index: 66; width: 336px;
       background: var(--card); border: 1px solid var(--border); border-radius: 14px;
       box-shadow: var(--shadow); padding: 14px; display: flex; flex-direction: column; gap: 12px;
       animation: popFade 0.15s cubic-bezier(0.22, 1, 0.36, 1);
@@ -622,6 +635,8 @@
     @media (max-width: 640px) {
       header { position: static; padding: 10px 12px; }
       .brand p { display: none; }
+      .toolbar { display: none; }
+      .mobile-header-actions { display: flex; }
       main { padding: 12px 12px 24px; gap: 12px; }
       .canvas-head, .canvas-foot { padding: 9px 12px; }
       .input, .select, .textarea { font-size: 16px; }
@@ -629,8 +644,8 @@
       .btn { min-height: 32px; }
       .btn.sm { min-height: 28px; }
       .theme-popover {
-        position: fixed; left: 12px; right: 12px; top: auto; bottom: 12px;
-        width: auto; max-height: 75dvh; overflow-y: auto; z-index: 60;
+        left: 12px !important; right: 12px !important; top: auto !important; bottom: 12px !important;
+        width: auto; max-height: 82dvh; overflow-y: auto; z-index: 66;
         animation-name: sheetIn;
       }
       .drawer {
@@ -743,13 +758,14 @@
           </div>
           <button id="adminBtn" class="btn">后台管理</button>
           <button id="editTopoBtn" class="btn">编辑拓扑</button>
-          <div class="theme-pop-wrap">
-            <button id="themeBtn" class="btn">外观主题</button>
-            <div id="themePopover" class="theme-popover hidden" onclick="event.stopPropagation()"></div>
-          </div>
+          <button id="themeBtn" class="btn">外观主题</button>
           <button id="refreshBtn" class="btn">刷新</button>
           <button id="adminLoginBtn" class="btn solid hidden">管理员登录</button>
           <button id="logoutBtn" class="btn">退出</button>
+        </div>
+        <div class="mobile-header-actions">
+          <span class="pill"><span id="mobileConnDot" class="dot pulse" style="background:var(--ok)"></span><span id="mobileConnText">实时</span></span>
+          <button id="mobileMenuBtn" class="btn" type="button" aria-label="打开菜单" aria-expanded="false">☰ 菜单</button>
         </div>
       </div>
     </header>
@@ -778,10 +794,10 @@
             <button id="addNodeBtn" class="btn">+ 新增节点</button>
             <button id="addLinkBtn" class="btn">+ 新增链路</button>
             <button id="alignmentGuidesBtn" class="btn active" aria-pressed="true" title="拖动节点时显示对齐线并吸附到同排或同列">对齐辅助线</button>
-            <button id="saveLayoutBtn" class="btn solid">保存布局</button>
-            <button id="restoreLayoutBtn" class="btn" title="取消当前布局草稿，或预览上一份布局">返回上次布局</button>
-            <button id="resetLayoutBtn" class="btn" title="按默认拓扑列预览整理效果">一键整理布局</button>
-            <button id="exitEditBtn" class="btn" title="退出并放弃未保存的布局">退出编辑</button>
+            <button id="saveLayoutBtn" class="btn solid" title="保存当前分组布局并退出编辑模式">保存并退出</button>
+            <button id="restoreLayoutBtn" class="btn" title="撤销当前未保存改动，或预览上一份布局">恢复上次布局</button>
+            <button id="resetLayoutBtn" class="btn" title="按默认拓扑列预览自动整理布局">一键整理</button>
+            <button id="exitEditBtn" class="btn" title="不保存并直接退出编辑模式">退出编辑</button>
           </div>
         </div>
         <div class="canvas-head">
@@ -898,6 +914,14 @@
     </div>
   </div>
 
+  <!-- Mobile Slide-Over Sidebar -->
+  <div id="mobileMenuBackdrop" class="backdrop hidden" style="z-index:54"></div>
+  <aside id="mobileSidebar" class="mobile-sidebar hidden" aria-label="移动端菜单"></aside>
+
+  <!-- Theme & Wallpaper Popover (Body-level) -->
+  <div id="themeBackdrop" class="theme-backdrop hidden"></div>
+  <div id="themePopover" class="theme-popover hidden" onclick="event.stopPropagation()"></div>
+
   <!-- Right-side Detail Drawer (Node & Link Inspection) -->
   <div id="drawerBackdrop" class="backdrop hidden"></div>
   <aside id="sideDetailDrawer" class="drawer hidden" aria-label="详情面板"></aside>
@@ -974,13 +998,14 @@
       flowAnim: localStorage.getItem('lm_flow_anim') !== '0',
       flowSpeed: Math.max(0.2, Math.min(2.0, Number(localStorage.getItem('lm_flow_speed') ?? 0.6) || 0.6)),
       showPorts: false,
-      zoom: 1,
+      zoom: window.innerWidth <= 640 ? 0.65 : 1,
       autoZoom: true,
       theme: localStorage.getItem('lm_theme') || 'dark',
       bgImage: localStorage.getItem('lm_bg_image') || '',
       bgOpacity: Number(localStorage.getItem('lm_bg_opacity') ?? 0.35),
       bgBlur: Number(localStorage.getItem('lm_bg_blur') ?? 2),
       themePopOpen: false,
+      mobileMenuOpen: false,
       rangeCache: {},
       topologyRequests: {},
       lastChainSig: '',
@@ -1344,6 +1369,7 @@
       if (actionDialog.open) actionDialog.close();
       closeDrawer();
       closeAdmin();
+      closeMobileMenu();
       if (state.themePopOpen) { state.themePopOpen = false; renderThemePopover(); }
       document.getElementById('appView').classList.add('hidden');
       if (!loginForm.isConnected) loginView.append(loginForm);
@@ -1434,6 +1460,10 @@
         if (!validChains.includes(state.chain)) state.chain = 'all';
         document.getElementById('connDot').style.background = 'var(--ok)';
         document.getElementById('connText').textContent = '数据源已连接';
+        const mDot = document.getElementById('mobileConnDot');
+        const mTxt = document.getElementById('mobileConnText');
+        if (mDot) mDot.style.background = 'var(--ok)';
+        if (mTxt) mTxt.textContent = '已连接';
         renderAll();
         if (state.adminOpen && !state.editingForm && !actionDialog.open && !state.chainOrderDrag && ['nodes', 'links', 'chains'].includes(state.adminTab)) renderAdminBody(false);
         const nodeEditForm = document.getElementById('nodeEditForm');
@@ -1450,6 +1480,10 @@
         if (state.topologyRequests[reqRange] !== request || reqRange !== state.range) return;
         document.getElementById('connDot').style.background = 'var(--err)';
         document.getElementById('connText').textContent = '拉取失败';
+        const mDot = document.getElementById('mobileConnDot');
+        const mTxt = document.getElementById('mobileConnText');
+        if (mDot) mDot.style.background = 'var(--err)';
+        if (mTxt) mTxt.textContent = '断开';
       }
     }
 
@@ -1615,7 +1649,7 @@
 
       if (state.autoZoom && svg.parentElement) {
         const availW = Math.max(320, svg.parentElement.clientWidth - 16);
-        const minZoom = window.innerWidth <= 640 ? 0.35 : 0.5;
+        const minZoom = window.innerWidth <= 640 ? 0.65 : 0.5;
         state.zoom = Math.min(1, Math.max(minZoom, Math.floor((availW / width) * 100) / 100));
       }
       syncZoomInput();
@@ -4359,16 +4393,22 @@
       const bar = document.getElementById('editBar');
       const btn = document.getElementById('editTopoBtn');
       const saveBtn = document.getElementById('saveLayoutBtn');
+      const restoreBtn = document.getElementById('restoreLayoutBtn');
+      const exitBtn = document.getElementById('exitEditBtn');
       card.classList.toggle('editing', state.editMode);
       bar.classList.toggle('hidden', !state.editMode);
       btn.classList.toggle('active', state.editMode);
-      btn.textContent = state.editMode ? '完成编辑' : '编辑拓扑';
+      btn.textContent = state.editMode ? '退出编辑' : '编辑拓扑';
       const draft = state.draftLayout[state.chain];
-      saveBtn.textContent = draft ? '保存布局 *' : '保存布局';
+      const hasAnyDraft = Object.keys(state.draftLayout).length > 0;
+      saveBtn.textContent = state.layoutSaving ? '保存中…' : (draft ? '保存并退出 *' : '保存并退出');
       saveBtn.disabled = state.layoutSaving;
-      const canRestore = draft || state.data?.restorableLayouts?.includes(state.chain);
-      document.getElementById('restoreLayoutBtn').disabled = state.layoutSaving || !canRestore;
+      const canRestore = Boolean(draft) || Boolean(state.data?.restorableLayouts?.includes(state.chain));
+      restoreBtn.textContent = draft ? '撤销改动' : '恢复上次布局';
+      restoreBtn.title = draft ? '放弃当前未保存的拖拽或预览，恢复编辑前布局' : '预览保存前的上一份布局';
+      restoreBtn.disabled = state.layoutSaving || !canRestore;
       document.getElementById('resetLayoutBtn').disabled = state.layoutSaving;
+      exitBtn.textContent = hasAnyDraft ? '放弃并退出' : '退出编辑';
     }
 
     function renderAll() {
@@ -4423,6 +4463,7 @@
       }
 
       renderCards(links);
+      if (state.mobileMenuOpen) renderMobileSidebar();
     }
 
     // Event bindings
@@ -4487,10 +4528,138 @@
       if (state.data) renderTopology(getVisibleLinks());
       if (state.themePopOpen) renderThemePopover();
     };
+    function closeMobileMenu() {
+      if (!state.mobileMenuOpen) return;
+      state.mobileMenuOpen = false;
+      document.getElementById('mobileMenuBackdrop').classList.add('hidden');
+      document.getElementById('mobileSidebar').classList.add('hidden');
+      document.getElementById('mobileMenuBtn').setAttribute('aria-expanded', 'false');
+    }
+
+    function renderMobileSidebar() {
+      const sb = document.getElementById('mobileSidebar');
+      const bd = document.getElementById('mobileMenuBackdrop');
+      if (!state.mobileMenuOpen) {
+        sb.classList.add('hidden');
+        bd.classList.add('hidden');
+        return;
+      }
+      bd.classList.remove('hidden');
+      sb.classList.remove('hidden');
+      const ranges = [['30m', '30 分钟'], ['1h', '1 小时'], ['6h', '6 小时'], ['24h', '24 小时']];
+      sb.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <strong style="font-size:15px">功能菜单</strong>
+          <button type="button" id="closeMobileMenuBtn" class="btn sm">关闭</button>
+        </div>
+        <div class="mobile-sec">
+          <div class="mobile-sec-title">统计时间范围</div>
+          <div class="mobile-menu-grid">
+            ${ranges.map(([k, lbl]) => `<button type="button" class="btn ${state.range === k ? 'solid' : ''}" data-mrange="${k}">${lbl}</button>`).join('')}
+          </div>
+        </div>
+        <div class="mobile-sec">
+          <div class="mobile-sec-title">画布快捷开关</div>
+          <label class="switch-row" style="cursor:pointer">
+            <span style="font-size:12.5px">链路流动动效</span>
+            <input type="checkbox" id="mFlowChk" ${state.flowAnim ? 'checked' : ''} />
+          </label>
+          <label class="switch-row" style="cursor:pointer">
+            <span style="font-size:12.5px">平滑流线</span>
+            <input type="checkbox" id="mCurveChk" ${state.smooth ? 'checked' : ''} />
+          </label>
+          ${state.isAdmin ? `<label class="switch-row" style="cursor:pointer"><span style="font-size:12.5px">显示 IP 与端口</span><input type="checkbox" id="mPortsChk" ${state.showPorts ? 'checked' : ''} /></label>` : ''}
+        </div>
+        <div class="mobile-sec">
+          <div class="mobile-sec-title">操作与管理</div>
+          <button type="button" id="mThemeBtn" class="btn" style="justify-content:center">外观主题与动效设置</button>
+          ${state.isAdmin ? `
+            <button type="button" id="mAdminBtn" class="btn solid" style="justify-content:center">后台管理</button>
+            <button type="button" id="mEditTopoBtn" class="btn ${state.editMode ? 'active' : ''}" style="justify-content:center">${state.editMode ? '退出编辑' : '编辑拓扑'}</button>
+          ` : ''}
+          <button type="button" id="mRefreshBtn" class="btn" style="justify-content:center">立即刷新数据</button>
+          ${state.isAdmin
+            ? '<button type="button" id="mLogoutBtn" class="btn danger" style="justify-content:center">退出登录</button>'
+            : '<button type="button" id="mLoginBtn" class="btn solid" style="justify-content:center">管理员登录</button>'}
+        </div>
+      `;
+      sb.onclick = e => e.stopPropagation();
+      sb.querySelector('#closeMobileMenuBtn').onclick = closeMobileMenu;
+      sb.querySelectorAll('[data-mrange]').forEach(b => {
+        b.onclick = () => {
+          const nextR = b.dataset.mrange;
+          closeMobileMenu();
+          if (nextR === state.range) return;
+          state.range = nextR;
+          document.querySelectorAll('#rangeTabs button').forEach(x => x.classList.toggle('active', x.getAttribute('data-range') === nextR));
+          if (state.rangeCache[nextR]) { state.data = state.rangeCache[nextR]; renderAll(); }
+          fetchData(nextR);
+        };
+      });
+      sb.querySelector('#mFlowChk').onchange = e => {
+        state.flowAnim = e.target.checked;
+        localStorage.setItem('lm_theme_local', '1');
+        localStorage.setItem('lm_flow_anim', state.flowAnim ? '1' : '0');
+        document.getElementById('flowToggleBtn').classList.toggle('active', state.flowAnim);
+        if (state.data) renderTopology(getVisibleLinks());
+      };
+      sb.querySelector('#mCurveChk').onchange = e => {
+        state.smooth = e.target.checked;
+        document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
+        if (state.data) renderTopology(getVisibleLinks());
+      };
+      const mPortsChk = sb.querySelector('#mPortsChk');
+      if (mPortsChk) {
+        mPortsChk.onchange = e => {
+          state.showPorts = e.target.checked;
+          document.getElementById('targetToggleBtn').classList.toggle('active', state.showPorts);
+          if (state.data) renderTopology(getVisibleLinks());
+        };
+      }
+      sb.querySelector('#mThemeBtn').onclick = e => {
+        e.stopPropagation();
+        closeMobileMenu();
+        state.themePopOpen = true;
+        renderThemePopover();
+      };
+      const mAdminBtn = sb.querySelector('#mAdminBtn');
+      if (mAdminBtn) mAdminBtn.onclick = () => { closeMobileMenu(); openAdmin('nodes'); };
+      const mEditBtn = sb.querySelector('#mEditTopoBtn');
+      if (mEditBtn) mEditBtn.onclick = () => { closeMobileMenu(); toggleEditMode(); };
+      sb.querySelector('#mRefreshBtn').onclick = () => { closeMobileMenu(); fetchData(); };
+      const mLogoutBtn = sb.querySelector('#mLogoutBtn');
+      if (mLogoutBtn) mLogoutBtn.onclick = () => { closeMobileMenu(); document.getElementById('logoutBtn').click(); };
+      const mLoginBtn = sb.querySelector('#mLoginBtn');
+      if (mLoginBtn) mLoginBtn.onclick = () => { closeMobileMenu(); showLoginView(true); };
+    }
+
     function renderThemePopover() {
       const pop = document.getElementById('themePopover');
-      if (!state.themePopOpen) { pop.classList.add('hidden'); return; }
+      const tbd = document.getElementById('themeBackdrop');
+      if (!state.themePopOpen) {
+        pop.classList.add('hidden');
+        tbd.classList.add('hidden');
+        return;
+      }
       pop.classList.remove('hidden');
+      const isMobile = window.innerWidth <= 640;
+      tbd.classList.toggle('hidden', !isMobile);
+      if (isMobile) {
+        pop.style.top = '';
+        pop.style.right = '';
+        pop.style.left = '';
+        pop.style.bottom = '';
+        pop.style.maxHeight = '';
+        pop.style.overflowY = '';
+      } else {
+        const rect = document.getElementById('themeBtn').getBoundingClientRect();
+        pop.style.top = `${Math.round(rect.bottom + 8)}px`;
+        pop.style.right = `${Math.max(12, Math.round(window.innerWidth - rect.right))}px`;
+        pop.style.left = 'auto';
+        pop.style.bottom = 'auto';
+        pop.style.maxHeight = `${Math.max(240, window.innerHeight - rect.bottom - 24)}px`;
+        pop.style.overflowY = 'auto';
+      }
       const swatches = THEMES.map(t => `
         <button type="button" class="swatch-btn ${state.theme === t.id ? 'active' : ''}" data-pick-theme="${t.id}">
           <span class="swatch-dot" style="background:${t.bg}"></span>
@@ -4674,9 +4843,23 @@
     document.getElementById('themeBtn').onclick = e => {
       e.stopPropagation();
       closeAllCustomSelects();
+      closeMobileMenu();
       state.themePopOpen = !state.themePopOpen;
       renderThemePopover();
     };
+    document.getElementById('themeBackdrop').onclick = () => {
+      state.themePopOpen = false;
+      renderThemePopover();
+    };
+    document.getElementById('mobileMenuBtn').onclick = e => {
+      e.stopPropagation();
+      closeAllCustomSelects();
+      if (state.themePopOpen) { state.themePopOpen = false; renderThemePopover(); }
+      state.mobileMenuOpen = !state.mobileMenuOpen;
+      document.getElementById('mobileMenuBtn').setAttribute('aria-expanded', String(state.mobileMenuOpen));
+      renderMobileSidebar();
+    };
+    document.getElementById('mobileMenuBackdrop').onclick = closeMobileMenu;
     document.addEventListener('click', () => {
       closeAllCustomSelects();
       if (state.themePopOpen) { state.themePopOpen = false; renderThemePopover(); }
@@ -4687,6 +4870,11 @@
         if (state.chainOrderDrag) {
           e.preventDefault();
           state.chainOrderDrag.cancel();
+          return;
+        }
+        if (state.mobileMenuOpen) {
+          e.preventDefault();
+          closeMobileMenu();
           return;
         }
         const hadOpenSel = document.querySelectorAll('.cselect.open').length > 0;
@@ -4854,14 +5042,14 @@
       if (action === 'restore' && state.draftLayout[chain]) {
         delete state.draftLayout[chain];
         renderAll();
-        showToast('已放弃当前视图的草稿，返回已保存布局');
+        showToast('已撤销未保存改动，恢复到编辑前布局');
         return;
       }
       const positions = action === 'reset' ? {} : state.data?.previousLayout?.[chain];
       if (!positions) return;
       state.draftLayout[chain] = { ...positions };
       renderAll();
-      showToast(`已预览${action === 'reset' ? '默认布局' : '上一份布局'}，点击「保存布局」应用`);
+      showToast(`已预览${action === 'reset' ? '自动整理布局' : '上一份布局'}，点击「保存并退出」应用`);
     }
 
     async function saveLayout() {
@@ -4888,9 +5076,12 @@
             delete payload.previousLayout?.[chain];
           }
         }
-        if (state.draftLayout[chain] === draft) delete state.draftLayout[chain];
+        state.draftLayout = Object.create(null);
+        state.drag = null;
+        state.editMode = false;
+        closeDrawer();
         renderAll();
-        showToast('已保存当前分组的拓扑布局');
+        showToast('布局已保存，已退出编辑模式');
         await fetchData();
       } catch (err) { showToast(err.message, 'err'); }
       finally { state.layoutSaving = false; updateEditBarUi(); }

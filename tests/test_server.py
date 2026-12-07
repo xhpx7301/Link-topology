@@ -320,6 +320,8 @@ class LinkTopologyTests(unittest.TestCase):
             "rel=\"icon\"", "ltLogoHdr", "ltLogoLogin",
             "rttColor", "portTone", "ipTone", "nodeRoleColor",
             "sheetIn", "@media (max-width: 640px)", "@media (max-width: 560px)",
+            "mobileSidebar", "mobileMenuBtn", "themeBackdrop",
+            "保存并退出", "window.innerWidth <= 640 ? 0.65 : 0.5",
             "sideDetailDrawer", "detailDialog", "loginFormTemplate",
             "editLinkId", "copyLinkBtn", "data-copy-link",
             "showSideDrawer(`node:${nodeId}`)", "showSideDrawer(`link:${l.id}`)",
