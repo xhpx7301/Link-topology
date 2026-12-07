@@ -78,6 +78,8 @@ DOMAIN="link.example.com" bash <(curl -fsSL https://raw.githubusercontent.com/xh
 
 `observe` 只记录判定，`auto` 执行切换。每 5 秒从前置分别检查两条支路的 1B Echo 和业务 TCP 端口。主线连续失败 3 次、备线连续成功 3 次才切换。规则仅匹配指定 Realm 服务向原主线业务端口发起的 TCP 和 UDP 流量。双线都异常时保留当前线路。主线连续成功 12 次后，可在前置运行 `sudo python3 /usr/local/sbin/link-ix-failover.py --return-primary` 回切。部署前可使用 `--check` 验证内核接受切换规则。
 
+启用 Web 手动切换时，在前置的 `/etc/link-ix-failover.json` 中保存独立的 `control_token`，在主控配置的 `ix_control_hashes` 中按探针节点 ID 保存令牌的 SHA-256 十六进制摘要。管理员可在「后台管理 → IX 主备切换」提交请求。前置再次确认目标线路健康后切换新连接并回报结果。待处理请求有效 30 秒。
+
 ## 自动化测试
 
 仓库内提供零外部依赖的 Python 标准库测试套件：

@@ -906,6 +906,7 @@
       <div id="adminTabs" class="admin-tabs">
         <button data-atab="nodes" class="tab-btn active">节点与一键部署</button>
         <button data-atab="links" class="tab-btn">链路与探测目标</button>
+        <button data-atab="ix" class="tab-btn">IX 主备切换</button>
         <button data-atab="chains" class="tab-btn">分组管理</button>
         <button data-atab="notify" class="tab-btn">通知设置</button>
         <button data-atab="events" class="tab-btn">事件日志</button>
@@ -1473,7 +1474,7 @@
         if (mDot) mDot.style.background = 'var(--ok)';
         if (mTxt) mTxt.textContent = '已连接';
         renderAll();
-        if (state.adminOpen && !state.editingForm && !actionDialog.open && !state.chainOrderDrag && ['nodes', 'links', 'chains'].includes(state.adminTab)) renderAdminBody(false);
+        if (state.adminOpen && !state.editingForm && !actionDialog.open && !state.chainOrderDrag && ['nodes', 'links', 'chains', 'ix'].includes(state.adminTab)) renderAdminBody(false);
         const nodeEditForm = document.getElementById('nodeEditForm');
         if (state.drawerOpen && state.editingForm && nodeEditForm) updateNodeIpDisplay(nodeEditForm);
         if (state.drawerOpen && !state.editingForm && !actionDialog.open) {
@@ -3875,6 +3876,48 @@
             run: () => apiPost('/api/topology/chain/delete', { id }),
             after: async () => { showToast('分组已删除'); await fetchData(); },
           });
+        });
+        return;
+      }
+
+      if (state.adminTab === 'ix') {
+        const groups = state.data.ixFailover || [];
+        const health = { up: '可用', down: '异常', checking: '确认中' };
+        const commandText = { pending: '等待前置确认', applied: '前置已切换', unhealthy: '目标线路未通过健康确认',
+          failed: '前置切换失败', expired: '请求已过期' };
+        body.innerHTML = groups.map((item, index) => {
+          const mode = item.mode === 'auto' ? '自动切备' : '观察模式';
+          const canSwitch = item.manual_enabled && !item.stale && item.mode === 'auto' && item.command?.state !== 'pending';
+          const leg = side => {
+            const name = side === 'primary' ? '主线' : '备线';
+            const sideHealth = item.stale ? '未知' : health[item[`${side}_health`]];
+            const ready = sideHealth === '可用' && (side === 'backup' || item.return_ready);
+            return `<div class="switch-row">
+              <div><strong>${name} · ${esc(item[`${side}_name`])}</strong><div class="field-hint">${sideHealth}${side === 'primary' && sideHealth === '可用' && !item.return_ready ? ' · 等待连续 12 次成功' : ''}</div></div>
+              <button id="ixSwitch-${index}-${side}" type="button" class="btn ${item.active === side && !item.stale ? 'active' : ''}"
+                data-ix-index="${index}" data-ix-side="${side}" ${canSwitch && ready && item.active !== side ? '' : 'disabled'}>${item.active === side && !item.stale ? '正在使用' : `切到${name}`}</button>
+            </div>`;
+          };
+          const command = item.command;
+          return `<section class="panel-card">
+            <h4>${esc(state.data.nodes[item.node_id]?.name || item.node_id)} · ${esc(chainName(item.chain))}</h4>
+            <div class="field-hint">${item.stale ? '前置上报已过期' : mode}${!item.manual_enabled ? ' · 尚未开通后台手动切换' : ''}</div>
+            ${leg('primary')}${leg('backup')}
+            ${command ? `<div role="status" class="field-hint">最近请求 · 切到${command.target === 'primary' ? '主线' : '备线'} · ${commandText[command.state]}</div>` : ''}
+          </section>`;
+        }).join('') || '<div class="empty-box">暂无 IX 前置上报</div>';
+        body.querySelectorAll('[data-ix-side]').forEach(button => {
+          button.onclick = () => {
+            const item = groups[Number(button.dataset.ixIndex)];
+            const target = button.dataset.ixSide;
+            const line = target === 'primary' ? '主线' : '备线';
+            openActionDialog({
+              title: `切到${line}`, label: '确认切换', opener: button,
+              message: `前置确认 ${item[`${target}_name`]} 健康后，会把新的业务连接发到该线路。`,
+              run: () => apiPost('/api/admin/ix-switch', { node: item.node_id, target }),
+              after: async () => { showToast('已提交，等待前置确认'); await fetchData(); },
+            });
+          };
         });
         return;
       }
