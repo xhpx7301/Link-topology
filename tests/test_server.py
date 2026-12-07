@@ -471,6 +471,20 @@ class LinkTopologyTests(unittest.TestCase):
             self.assertEqual(req_json("POST", "/api/topology/node/update", {**ip_update, "displayIps": {}})[0], 200)
             self.assertEqual(server.load_topology()["nodes"]["flag-test"]["ip"], "203.0.*.*")
 
+            monitor = {"id": "dns-monitor", "name": "DNS monitor", "kind": "target", "targetHost": "monitor.example.net",
+                       "targetIpv6": True, "displayIps": {"ipv6": "2001:db8::17"}, "bindNodes": ["n2"]}
+            self.assertEqual(req_json("POST", "/api/topology/node/add", monitor)[0], 200)
+            saved_topology = server.load_topology()
+            bound_link = next(link for link in saved_topology["links"] if link["src"] == "dns-monitor")
+            self.assertEqual(saved_topology["nodes"]["dns-monitor"]["displayIps"], {"ipv6": "2001:0db8:*:*"})
+            monitor_update = {"id": "dns-monitor", "name": "DNS monitor", "displayIps": {"ipv6": "2001:db9:*:*"}}
+            self.assertEqual(req_json("POST", "/api/topology/node/update", monitor_update)[0], 200)
+            saved_topology = server.load_topology()
+            saved_monitor = saved_topology["nodes"]["dns-monitor"]
+            self.assertEqual(saved_monitor["displayIps"], {"ipv6": "2001:db9:*:*"})
+            self.assertEqual(saved_monitor["targetHost"], "monitor.example.net")
+            self.assertEqual(next(link for link in saved_topology["links"] if link["id"] == bound_link["id"]), bound_link)
+
             # Endpoint edits keep the probe key and deliver the chosen address family to the new runner.
             link_add = {"id": "dual-link", "src": "n1", "dst": "n2", "chain": "c1",
                         "probeHost": "[2001:db8::8]", "probeIpv6": False}
@@ -484,7 +498,7 @@ class LinkTopologyTests(unittest.TestCase):
                           "probeHost": host, "probeIpv6": ipv6, "probeMode": "icmp", "probePort": 443}
                 self.assertEqual(req_json("POST", "/api/topology/link/update", update)[0], 200)
                 _, config = req_json("GET", "/api/probe/config?node=n2", headers=probe_headers)
-                moved, = config["targets"]
+                moved = next(target for target in config["targets"] if target["link_id"] == "dual-link")
                 self.assertEqual((moved["link_id"], moved["host"], moved["ipv6"], moved["port"]),
                                  ("dual-link", host, expected, 0))
             _, old_config = req_json("GET", "/api/probe/config?node=n1", headers=probe_headers)

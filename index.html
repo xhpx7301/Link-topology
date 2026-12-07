@@ -272,8 +272,8 @@
     .dot-grid svg { display: block; margin: 0 auto; }
     .edge-path, .node-group, .pill-group { transition: opacity 0.16s ease; cursor: pointer; }
     .node-ips { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
-    .node-ip { font-family: ui-monospace, monospace; white-space: nowrap; }
-    .node-ip > span { font-size: 0.85em; font-weight: 600; }
+    .node-ip { display: inline-flex; align-items: center; gap: 4px; color: var(--fg); font: 0.92em ui-monospace, monospace; white-space: nowrap; }
+    .node-ip-family { padding: 1px 4px; border-radius: 4px; color: var(--ip-tone); background: color-mix(in srgb, var(--ip-tone) 11%, transparent); font-size: 0.86em; font-weight: 600; }
     .editing .node-group { cursor: grab; }
     .editing .node-group.dragging { cursor: grabbing; }
     .alignment-guide {
@@ -1627,24 +1627,25 @@
       if (ratio < 0.78) return 'color-mix(in srgb, var(--ok) 62%, var(--primary))';
       return 'color-mix(in srgb, var(--warn) 65%, var(--ok))';
     };
+    const v6Tone = 'color-mix(in srgb, #8b5cf6 86%, var(--fg))';
     const portTone = l => {
-      if (l.port === 'ICMP' || l.probeMode === 'icmp') return 'color-mix(in srgb, #8b5cf6 86%, var(--fg))';
+      if (l.probeIpv6 || l.port === 'ICMP' || l.probeMode === 'icmp') return v6Tone;
       if (l.probeMode === 'echo') return 'var(--primary)';
       return 'color-mix(in srgb, var(--primary) 72%, var(--muted))';
     };
-    const ipTone = ip => (ip && (ip.includes(':') || ip === 'IPv6')) ? 'color-mix(in srgb, #8b5cf6 86%, var(--fg))' : 'var(--primary)';
+    const ipTone = family => family === 'v6' ? v6Tone : 'var(--primary)';
     function nodeIpEntries(node) {
       const ips = { ...(node.ips || {}), ...(node.displayIps || {}) };
       if (!node.ips && node.ip) ips[node.ip.includes(':') || node.ip === 'IPv6' ? 'ipv6' : 'ipv4'] = node.ip;
       return ['ipv4', 'ipv6'].filter(family => ips[family]).map(family => ({
-        family: family === 'ipv6' ? 'IPv6' : 'IPv4', ip: ips[family],
+        family: family === 'ipv6' ? 'v6' : 'v4', ip: ips[family] === 'IPv6' ? '—' : ips[family],
       }));
     }
 
     function nodeIpHtml(node) {
       const entries = nodeIpEntries(node);
       return entries.length ? `<span class="node-ips">${entries.map(({family, ip}) =>
-        `<span class="node-ip" style="color:${ipTone(ip)}"><span>${family}</span> ${esc(ip)}</span>`).join('')}</span>` : '';
+        `<span class="node-ip" style="--ip-tone:${ipTone(family)}"><span class="node-ip-family">${family}</span><span>${esc(ip)}</span></span>`).join('')}</span>` : '';
     }
 
     function literalIpFamily(value) {
@@ -2282,7 +2283,8 @@
           const mutePrefix = l.alertEnabled === false ? '🔕 ' : '';
           const isMeasured = l.status !== 'unknown' && l.current !== null;
           const latText = !isMeasured ? (l.status === 'unknown' ? '等待' : (l.status === 'error' ? '断连' : '超时')) : (state.showPorts ? `${l.current}ms` : `${l.current} ms`);
-          const portText = (state.showPorts && isMeasured && l.port) ? (l.port === 'ICMP' ? 'ICMP' : ':' + l.port) : '';
+          const port = l.port === 'ICMP' ? 'ICMP' : l.port ? ':' + l.port : '';
+          const portText = state.showPorts && isMeasured ? [l.probeIpv6 ? 'v6' : '', port].filter(Boolean).join(' ') : '';
           const lbl = `${mutePrefix}${latText}${portText ? ' ' + portText : ''}`;
           const pw = portText
             ? Math.max(70, (mutePrefix ? 14 : 0) + latText.length * 7.4 + portText.length * 6.5 + 22)
@@ -2421,14 +2423,14 @@
         let subMarkup = '';
         if (ips.length) {
           subMarkup = ips.map(({family, ip}, i) => {
-            const color = ipTone(ip);
+            const color = ipTone(family);
             const y = p.y + (ips.length === 1 ? 36 : 33 + 15 * i);
-            const label = `${family} ${ip}`;
-            const badgeW = Math.min(p.w - 82, label.length * 5.8 + 9);
-            return `<g>
-              <title>${esc(label)}</title>
-              <rect x="${p.x+74}" y="${y}" width="${badgeW}" height="13" rx="4" fill="color-mix(in srgb, ${color} 11%, var(--surface))"/>
-              <text x="${p.x+78}" y="${y+9.5}" font-size="9.5" font-weight="600" font-family="ui-monospace,monospace" fill="${color}">${esc(label.slice(0, 18))}${label.length > 18 ? '…' : ''}</text>
+            const address = ip.length > 14 ? `${ip.slice(0,13)}…` : ip;
+            return `<g class="node-ip-row" font-family="ui-monospace,monospace">
+              <title>${family} ${esc(ip)}</title>
+              <rect x="${p.x+74}" y="${y}" width="18" height="13" rx="4" fill="color-mix(in srgb, ${color} 11%, var(--surface))"/>
+              <text x="${p.x+83}" y="${y+9.5}" font-size="8.8" font-weight="600" text-anchor="middle" fill="${color}">${family}</text>
+              <text x="${p.x+97}" y="${y+10}" font-size="10.5" fill="var(--fg)">${esc(address)}</text>
             </g>`;
           }).join('');
         } else {
@@ -3086,28 +3088,20 @@
     }
 
     function renderNodeIpDisplay(node) {
-      const server = node?.kind === 'server' ? node : null;
       return `<div class="field">
-        <div id="nodeServerIps" class="field">
-          <div class="form-row2">
-            <div class="field"><label for="nodeIp4">展示 IPv4</label><input id="nodeIp4" name="displayIpv4" class="input mono" maxlength="40" spellcheck="false" value="${esc(server?.displayIps?.ipv4 || '')}" placeholder="${esc(server?.ips?.ipv4 || '自动填入')}" /></div>
-            <div class="field"><label for="nodeIp6">展示 IPv6</label><input id="nodeIp6" name="displayIpv6" class="input mono" maxlength="80" spellcheck="false" value="${esc(server?.displayIps?.ipv6 || '')}" placeholder="${esc(server?.ips?.ipv6 || '自动填入')}" /></div>
-          </div>
-          <div class="field-hint">输入的地址会自动脱敏。留空使用探针同步时记录的同族公网出口。</div>
+        <div class="form-row2">
+          <div class="field"><label for="nodeIp4">展示 v4</label><input id="nodeIp4" name="displayIpv4" class="input mono" maxlength="40" spellcheck="false" value="${esc(node?.displayIps?.ipv4 || '')}" placeholder="${esc(node?.ips?.ipv4 || '自动填入')}" /></div>
+          <div class="field"><label for="nodeIp6">展示 v6</label><input id="nodeIp6" name="displayIpv6" class="input mono" maxlength="80" spellcheck="false" value="${esc(node?.displayIps?.ipv6 || '')}" placeholder="${esc(node?.ips?.ipv6 || '自动填入')}" /></div>
         </div>
-        <div id="nodeTargetIpDisplay" class="field">
-          <label for="nodeIpDisplay">脱敏 IP 展示</label>
-          <output id="nodeIpDisplay" class="input mono">${node?.kind === 'target' ? nodeIpHtml(node) || '—' : '—'}</output>
-          <div class="field-hint">保存时根据填写的监测点 IP 生成。</div>
-        </div>
+        <div id="nodeIpHint" class="field-hint"></div>
       </div>`;
     }
 
     function updateNodeIpDisplay(form) {
       const isTarget = form.elements.kind.value === 'target';
-      form.querySelector('#nodeServerIps').classList.toggle('hidden', isTarget);
-      form.querySelector('#nodeTargetIpDisplay').classList.toggle('hidden', !isTarget);
-      form.elements.displayIpv4.disabled = form.elements.displayIpv6.disabled = isTarget;
+      form.querySelector('#nodeIpHint').textContent = isTarget
+        ? '仅用于脱敏展示。直接填 IP 的监测点可自动生成，域名监测点可填写已核对的地址。'
+        : '输入的地址会自动脱敏。留空使用探针同步时记录的同族公网出口。';
     }
 
     function openNodeDeleteDialog(nodeId, opener) {
@@ -3228,12 +3222,11 @@
 
     function readNodeTargetFields(form, fd) {
       const kind = fd.get('kind');
-      if (kind !== 'target') {
-        return {kind, displayIps: {ipv4: fd.get('displayIpv4').trim(), ipv6: fd.get('displayIpv6').trim()}};
-      }
+      const displayIps = {ipv4: fd.get('displayIpv4').trim(), ipv6: fd.get('displayIpv6').trim()};
+      if (kind !== 'target') return {kind, displayIps};
       const mode = fd.get('targetMode');
       return {
-        kind, targetHost: fd.get('targetHost').trim(), targetMode: mode,
+        kind, displayIps, targetHost: fd.get('targetHost').trim(), targetMode: mode,
         targetPort: mode === 'icmp' ? 0 : Number(fd.get('targetPort')),
         targetIpv6: form.elements.targetIpv6.checked,
         targetIcmp: form.elements.targetIcmp.checked,
@@ -3475,7 +3468,7 @@
         <div class="drawer-head">
           <div style="min-width:0">
             <h3>${flagHtml(s.flag)}<span>${esc(s.name)}</span><span style="color:var(--muted)">→</span>${flagHtml(d.flag)}<span>${esc(d.name)}</span></h3>
-            <p class="mono">探针：${esc(l.method)}${state.isAdmin ? ` · ${l.probeIpv6 ? 'IPv6' : 'IPv4'}` : ''}${l.port ? (l.port === 'ICMP' ? ' (ICMP)' : ' (:' + esc(l.port) + ')') : ''} ${nodeIpHtml(d)}</p>
+            <p class="mono">探针：${esc(l.method)}${state.isAdmin ? ` · ${l.probeIpv6 ? 'v6' : 'v4'}` : ''}${l.port ? (l.port === 'ICMP' ? ' (ICMP)' : ' (:' + esc(l.port) + ')') : ''} ${nodeIpHtml(d)}</p>
           </div>
           <div class="drawer-actions">
             ${state.isAdmin ? '<button id="editLinkBtn" class="btn">编辑</button><button id="copyLinkBtn" class="btn">复制新建</button>' : ''}
@@ -4294,7 +4287,7 @@
             <td role="cell"><div class="admin-row-name">${s?flagHtml(s.flag):''}<span>${esc(s?.name||l.src)}</span><span class="link-arrow">→</span>${d?flagHtml(d.flag):''}<span>${esc(d?.name||l.dst)}</span></div></td>
             <td role="cell" data-label="分组">${esc(chainName(l.chain))}</td>
             <td role="cell" data-label="被探测地址" class="mono">${targetDisp}</td>
-            <td role="cell" data-label="方式">${esc(l.method)} · ${l.probeIpv6 ? 'IPv6' : 'IPv4'} ${l.probeMode !== 'icmp' && l.probeIcmp === false ? '· ICMP 已关闭' : ''}</td>
+            <td role="cell" data-label="方式">${esc(l.method)} · ${l.probeIpv6 ? 'v6' : 'v4'} ${l.probeMode !== 'icmp' && l.probeIcmp === false ? '· ICMP 已关闭' : ''}</td>
             <td role="cell" data-label="判定策略" class="mono admin-link-threshold">${l.alertMode ? linkPolicyLabel(l) : `${l.warnMs} / ${l.errMs} ms`}</td>
             <td role="cell" data-label="状态"><span style="color:${col}">${status}</span> ${!l.probePaused && l.alertEnabled === false ? '<span class="mute-tag">静音</span>' : ''}</td>
             <td role="cell">
