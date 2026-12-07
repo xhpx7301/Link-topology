@@ -272,7 +272,10 @@
     .dot-grid svg { display: block; margin: 0 auto; }
     .edge-path, .node-group, .pill-group { transition: opacity 0.16s ease; cursor: pointer; }
     .node-ips { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
-    .node-ip { display: inline-flex; align-items: center; gap: 4px; color: var(--fg); font: 0.92em ui-monospace, monospace; white-space: nowrap; }
+    .node-ip { display: inline-flex; align-items: center; gap: 4px; color: var(--fg); font-size: 0.92em; white-space: nowrap; }
+    .node-ip-number, .node-ip-family { font-family: ui-monospace, monospace; }
+    .node-ip-number { font-weight: 400; font-variant-numeric: tabular-nums; }
+    .node-ip-row .node-ip-number { font-size: 11.5px; text-rendering: geometricPrecision; }
     .node-ip-family { padding: 1px 4px; border-radius: 4px; color: var(--ip-tone); background: color-mix(in srgb, var(--ip-tone) 11%, transparent); font-size: 0.86em; font-weight: 600; }
     .editing .node-group { cursor: grab; }
     .editing .node-group.dragging { cursor: grabbing; }
@@ -1645,7 +1648,7 @@
     function nodeIpHtml(node) {
       const entries = nodeIpEntries(node);
       return entries.length ? `<span class="node-ips">${entries.map(({family, ip}) =>
-        `<span class="node-ip" style="--ip-tone:${ipTone(family)}"><span class="node-ip-family">${family}</span><span>${esc(ip)}</span></span>`).join('')}</span>` : '';
+        `<span class="node-ip" style="--ip-tone:${ipTone(family)}"><span class="node-ip-family">${family}</span><span class="node-ip-number">${esc(ip)}</span></span>`).join('')}</span>` : '';
     }
 
     function literalIpFamily(value) {
@@ -2425,12 +2428,12 @@
           subMarkup = ips.map(({family, ip}, i) => {
             const color = ipTone(family);
             const y = p.y + (ips.length === 1 ? 36 : 33 + 15 * i);
-            const address = ip.length > 14 ? `${ip.slice(0,13)}…` : ip;
+            const address = ip.length > 13 ? `${ip.slice(0,12)}…` : ip;
             return `<g class="node-ip-row" font-family="ui-monospace,monospace">
               <title>${family} ${esc(ip)}</title>
               <rect x="${p.x+74}" y="${y}" width="18" height="13" rx="4" fill="color-mix(in srgb, ${color} 11%, var(--surface))"/>
               <text x="${p.x+83}" y="${y+9.5}" font-size="8.8" font-weight="600" text-anchor="middle" fill="${color}">${family}</text>
-              <text x="${p.x+97}" y="${y+10}" font-size="10.5" fill="var(--fg)">${esc(address)}</text>
+              <text class="node-ip-number" x="${p.x+97}" y="${y+10}" fill="var(--fg)">${esc(address)}</text>
             </g>`;
           }).join('');
         } else {
