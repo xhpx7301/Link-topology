@@ -105,6 +105,7 @@ TOPOLOGY_STATE: dict = {
     "links": copy.deepcopy(DEFAULT_LINKS),
     "layout": {},
     "previousLayout": {},
+    "layoutPreferences": {},
 }
 NODE_HEARTBEATS: dict[str, dict] = {}
 LATEST_SAMPLE_CACHE: dict[str, dict] = {}
@@ -400,6 +401,20 @@ def _layout_maps(topology: dict):
     yield from topology["previousLayout"].values()
 
 
+LAYOUT_STYLES = ("crossings", "near", "order")
+
+
+def _normalize_layout_preference(raw: dict, nodes: dict) -> dict:
+    style = raw.get("style")
+    priority = raw.get("priority")
+    return {
+        "style": style if style in LAYOUT_STYLES else LAYOUT_STYLES[0],
+        "priority": list(dict.fromkeys(
+            nid for nid in priority if isinstance(nid, str) and nid in nodes
+        )) if isinstance(priority, list) else [],
+    }
+
+
 def _has_previous_layout(topology: dict, chain: str) -> bool:
     previous = topology["previousLayout"].get(chain)
     return previous is not None and previous != topology["layout"].get(chain, {})
@@ -621,7 +636,13 @@ def _normalize_topology(data: dict) -> dict:
                 if clean_map or key == "previousLayout":
                     views[ch] = clean_map
 
-    return {"layoutVersion": TOPOLOGY_LAYOUT_VERSION, "chains": chains, "nodes": nodes, "links": links, **layouts}
+    raw_preferences = data.get("layoutPreferences")
+    preferences = {
+        chain: _normalize_layout_preference(pref, nodes)
+        for chain, pref in raw_preferences.items() if chain in valid_all_chains and isinstance(pref, dict)
+    } if isinstance(raw_preferences, dict) else {}
+    return {"layoutVersion": TOPOLOGY_LAYOUT_VERSION, "chains": chains, "nodes": nodes, "links": links,
+            "layoutPreferences": preferences, **layouts}
 
 
 def _save_topology_unlocked(topology: dict | None = None) -> None:
@@ -1530,6 +1551,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         "layout": layout,
         "restorableLayouts": list(previous_layout),
         "previousLayout": previous_layout,
+        "layoutPreferences": topo.get("layoutPreferences", {}),
         "heartbeats": hb_copy,
         "probeIntervalSeconds": get_probe_interval(cfg),
         "ixFailover": [item for item in list_ix_failover(now) if item["node_id"] in nodes],
@@ -3317,6 +3339,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     n["chains"] = [c for c in n.get("chains", ["all"]) if c != cid]
                 TOPOLOGY_STATE["layout"].pop(cid, None)
                 TOPOLOGY_STATE["previousLayout"].pop(cid, None)
+                TOPOLOGY_STATE.get("layoutPreferences", {}).pop(cid, None)
                 _save_topology_unlocked()
             self._send_json(200, {"ok": True})
             return
@@ -3442,6 +3465,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     for cmap in _layout_maps(topology):
                         if nid in cmap:
                             cmap[new_id] = cmap.pop(nid)
+                    for preference in topology.get("layoutPreferences", {}).values():
+                        preference["priority"] = [new_id if node_id == nid else node_id
+                                                  for node_id in preference["priority"]]
                 if settings_changed:
                     probe_settings = _target_link_settings(node)
                     for l in links:
@@ -3566,6 +3592,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ]
                 for cmap in _layout_maps(TOPOLOGY_STATE):
                     cmap.pop(nid, None)
+                for preference in TOPOLOGY_STATE.get("layoutPreferences", {}).values():
+                    preference["priority"] = [node_id for node_id in preference["priority"] if node_id != nid]
                 _save_topology_unlocked()
             with HB_LOCK:
                 NODE_HEARTBEATS.pop(nid, None)
@@ -3807,6 +3835,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     LATEST_SAMPLE_CACHE.pop(pk, None)
             _delete_alert_state_keys([f"link:{pk}" for pk in removed_probe_keys])
             self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/topology/layout/preferences":
+            if not self._require_auth():
+                return
+            body = self._read_json()
+            if not isinstance(body, dict) or body.get("style") not in LAYOUT_STYLES:
+                self._send_json(400, {"ok": False, "error": "请选择有效的整理方式"})
+                return
+            chain = str(body.get("chain", "")).strip()
+            priority = body.get("priority")
+            with TOPO_LOCK:
+                valid_all = {"all"} | {c["id"] for c in TOPOLOGY_STATE["chains"]}
+                if chain not in valid_all or not isinstance(priority, list) or any(
+                        not isinstance(nid, str) or nid not in TOPOLOGY_STATE["nodes"] for nid in priority):
+                    self._send_json(400, {"ok": False, "error": "分组或优先节点已变化，请刷新后重试"})
+                    return
+                preference = _normalize_layout_preference(body, TOPOLOGY_STATE["nodes"])
+                current = TOPOLOGY_STATE.get("layoutPreferences", {})
+                if current.get(chain) != preference:
+                    topology = {**TOPOLOGY_STATE, "layoutPreferences": {**current, chain: preference}}
+                    _save_topology_unlocked(topology)
+            self._send_json(200, {"ok": True, "preference": preference})
             return
 
         if path in ("/api/topology/layout/save", "/api/topology/layout/reset", "/api/topology/layout/restore"):

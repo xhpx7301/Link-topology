@@ -510,6 +510,35 @@ class LinkTopologyTests(unittest.TestCase):
                     req_json("POST", "/api/topology/link/update", {"id": "dual-link", **change})
                 self.assertEqual(bad_link.exception.code, 400)
 
+            # Arrangement preferences are scoped to a view and independent of active and previous coordinates.
+            preference_path = "/api/topology/layout/preferences"
+            positions = {"n1": {"x": 86, "y": 44}, "flag-test": {"x": 86, "y": 140}}
+            self.assertEqual(req_json("POST", "/api/topology/layout/save", {"chain": "all", "positions": positions})[0], 200)
+            all_pref = {"chain": "all", "style": "crossings", "priority": ["flag-test", "n1", "flag-test"]}
+            chain_pref = {"chain": "c1", "style": "order", "priority": ["n2"]}
+            self.assertEqual(req_json("POST", preference_path, all_pref)[1]["preference"],
+                             {"style": "crossings", "priority": ["flag-test", "n1"]})
+            self.assertEqual(req_json("POST", preference_path, chain_pref)[0], 200)
+            saved_topology = server.load_topology()
+            self.assertEqual(saved_topology["layout"]["all"], positions)
+            self.assertEqual(saved_topology["layoutPreferences"]["c1"], {"style": "order", "priority": ["n2"]})
+            for invalid in ({"style": "bad"}, {"chain": "missing"}, {"priority": ["missing"]}, {"priority": "n1"}):
+                with self.assertRaises(urllib.error.HTTPError) as bad_preference:
+                    req_json("POST", preference_path, {**all_pref, **invalid})
+                self.assertEqual(bad_preference.exception.code, 400)
+            with self.assertRaises(urllib.error.HTTPError) as no_session:
+                req_json("POST", preference_path, chain_pref, {"Cookie": ""})
+            self.assertEqual(no_session.exception.code, 401)
+            self.assertEqual(req_json("POST", "/api/topology/layout/reset", {"chain": "all"})[0], 200)
+            self.assertEqual(req_json("POST", "/api/topology/layout/restore", {"chain": "all"})[1]["positions"], positions)
+            self.assertEqual(req_json("POST", "/api/topology/node/update",
+                                      {"id": "flag-test", "new_id": "priority-test", "name": "Dual stack", "flag": "AU"})[0], 200)
+            _, topology = req_json("GET", "/api/topology?range=30m")
+            self.assertEqual(topology["layoutPreferences"]["all"]["priority"], ["priority-test", "n1"])
+            self.assertNotIn("layoutPreferences", server.compute_topology_payload("30m", is_admin=False))
+            self.assertEqual(req_json("POST", "/api/topology/node/delete", {"id": "priority-test"})[0], 200)
+            self.assertEqual(server.load_topology()["layoutPreferences"]["all"]["priority"], ["n1"])
+
             # Favicon endpoints should return 200 SVG
             for fav_path in ("/favicon.ico", "/favicon.svg"):
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}{fav_path}", timeout=5) as resp:

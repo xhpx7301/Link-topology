@@ -246,6 +246,9 @@
     }
     .edit-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     .edit-bar-actions .btn:disabled { cursor: default; opacity: 0.55; }
+    .layout-priority-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+    .layout-priority-item { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; }
+    .layout-priority-actions { display: flex; gap: 4px; }
     .canvas-head, .canvas-foot {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
       padding: 10px 16px; background: color-mix(in srgb, var(--surface) 72%, var(--card)); font-size: 12px;
@@ -1208,7 +1211,8 @@
             <button id="alignmentGuidesBtn" class="btn active" aria-pressed="true" title="拖动节点时显示对齐线并吸附到同排或同列">对齐辅助线</button>
             <button id="saveLayoutBtn" class="btn solid" title="保存当前分组布局并退出编辑模式">保存并退出</button>
             <button id="restoreLayoutBtn" class="btn" title="撤销当前未保存改动，或预览上一份布局">恢复上次布局</button>
-            <button id="resetLayoutBtn" class="btn" title="按默认拓扑列预览自动整理布局">一键整理</button>
+            <button id="resetLayoutBtn" class="btn" title="按当前视图的整理设置预览布局">一键整理</button>
+            <button id="layoutSettingsBtn" class="btn">整理设置</button>
             <button id="exitEditBtn" class="btn" title="不保存并直接退出编辑模式">退出编辑</button>
           </div>
         </div>
@@ -1951,11 +1955,11 @@
       });
     }
 
-    function computeLayout(links, nodesMap) {
+    function topologyColumns(links, nodesMap, chain) {
       const ids = new Set();
       links.forEach(l => { ids.add(l.src); ids.add(l.dst); });
       Object.values(nodesMap).forEach(n => {
-        if (state.chain === 'all' || (Array.isArray(n.chains) && n.chains.includes(state.chain))) ids.add(n.id);
+        if (chain === 'all' || (Array.isArray(n.chains) && n.chains.includes(chain))) ids.add(n.id);
       });
       const activeNodes = [...ids].map(id => nodesMap[id]).filter(Boolean);
       const effCol = {};
@@ -1975,7 +1979,95 @@
       if (entranceIndex !== undefined) {
         byCol[entranceIndex] = Object.values(nodesMap).filter(n => n.col === 0 && ids.has(n.id));
       }
+      return {activeNodes, rawCols, byCol};
+    }
 
+    const layoutStyles = {
+      crossings: {name: '减少交叉', hint: '以入口列为参照，调整其他列的顺序，优先减少可避免的交叉。'},
+      near: {name: '链路就近', hint: '让相连的节点尽量靠近同一水平线，优先缩小上下距离。'},
+      order: {name: '保留当前顺序', hint: '按画布上从上到下的顺序对齐各列。'},
+    };
+
+    function arrangeTopologyColumns(byCol, rawCols, links, preference, positions) {
+      const pinned = new Map(preference.priority.map((id, rank) => [id, rank]));
+      const columns = byCol.map(nodes => [...nodes].sort((a, b) =>
+        (pinned.get(a.id) ?? Infinity) - (pinned.get(b.id) ?? Infinity)
+        || (positions[a.id]?.y ?? Infinity) - (positions[b.id]?.y ?? Infinity)));
+      if (preference.style === 'order') return columns;
+
+      const colFor = new Map(columns.flatMap((nodes, col) => nodes.map(n => [n.id, col])));
+      const neighbors = new Map([...colFor.keys()].map(id => [id, new Set()]));
+      const edges = [];
+      for (const {src, dst} of links) {
+        if (src === dst || !colFor.has(src) || !colFor.has(dst) || neighbors.get(src).has(dst)) continue;
+        neighbors.get(src).add(dst);
+        neighbors.get(dst).add(src);
+        const [left, right] = colFor.get(src) <= colFor.get(dst) ? [src, dst] : [dst, src];
+        edges.push({left, right, start: colFor.get(left), end: colFor.get(right)});
+      }
+      if (!edges.length) return columns;
+
+      // Compare vertical order at the ends of the shared horizontal span.
+      const overlapping = [];
+      for (let i = 0; i < edges.length; i++) {
+        const a = edges[i];
+        for (let j = i + 1; j < edges.length; j++) {
+          const b = edges[j];
+          const start = Math.max(a.start, b.start), end = Math.min(a.end, b.end);
+          if (start >= end || a.left === b.left || a.left === b.right || a.right === b.left || a.right === b.right) continue;
+          overlapping.push({a, b, start, end});
+        }
+      }
+      const rowsOf = groups => new Map(groups.flatMap(nodes =>
+        nodes.map((node, i) => [node.id, i - (nodes.length - 1) / 2])));
+      const score = groups => {
+        const rows = rowsOf(groups);
+        const heightAt = (edge, col) => {
+          const y = rows.get(edge.left);
+          return y + (rows.get(edge.right) - y) * (col - edge.start) / (edge.end - edge.start);
+        };
+        let crossings = 0, span = 0;
+        for (const {a, b, start, end} of overlapping) {
+          const before = heightAt(a, start) - heightAt(b, start);
+          const after = heightAt(a, end) - heightAt(b, end);
+          if (before * after < -1e-8) crossings++;
+        }
+        for (const {left, right} of edges) span += Math.abs(rows.get(left) - rows.get(right));
+        return preference.style === 'near' ? [span, crossings] : [crossings, span];
+      };
+
+      let best = columns.map(nodes => [...nodes]), bestScore = score(best);
+      const remember = () => {
+        const next = score(columns);
+        if (next[0] > bestScore[0] || (next[0] === bestScore[0] && next[1] >= bestScore[1])) return;
+        best = columns.map(nodes => [...nodes]);
+        bestScore = next;
+      };
+      const entrance = preference.style === 'crossings' ? rawCols.indexOf(0) : -1;
+      const movable = columns.map((_, i) => i).filter(i => i !== entrance);
+      const pinnedCount = columns.map(nodes => nodes.filter(n => pinned.has(n.id)).length);
+      for (let pass = 0; pass < 4; pass++) {
+        const sweep = pass % 2 ? [...movable].reverse() : movable;
+        for (const col of sweep) {
+          const rows = rowsOf(columns);
+          const prefix = columns[col].slice(0, pinnedCount[col]);
+          const ranked = columns[col].slice(pinnedCount[col]).map(node => {
+            const adjacent = [...neighbors.get(node.id)];
+            const center = adjacent.length
+              ? adjacent.reduce((sum, id) => sum + rows.get(id), 0) / adjacent.length : rows.get(node.id);
+            return {node, center};
+          });
+          ranked.sort((a, b) => a.center - b.center);
+          columns[col] = prefix.concat(ranked.map(item => item.node));
+        }
+        remember();
+      }
+      return best;
+    }
+
+    function computeLayout(links, nodesMap, arrangement) {
+      const {activeNodes, rawCols, byCol} = topologyColumns(links, nodesMap, state.chain);
+      const columns = arrangement ? arrangeTopologyColumns(byCol, rawCols, links, arrangement, state.lastPositions) : byCol;
       const nodeW = 196, nodeH = 66, padL = 86, padR = 46, padY = 44, rowGap = 30;
       const hasTestColumn = rawCols[0] === TEST_POINT_COLUMN;
       const numCols = Math.max(1, rawCols.length - Number(hasTestColumn));
@@ -1988,7 +2080,7 @@
       let width = padL + padR + numCols * nodeW + (numCols - 1) * colGap + testColumnOffset;
 
       const draft = state.editMode ? state.draftLayout[state.chain] : undefined;
-      const chainLayout = draft ?? state.data?.layout?.[state.chain] ?? {};
+      const chainLayout = arrangement ? {} : (draft ?? state.data?.layout?.[state.chain] ?? {});
 
       const positions = {};
       const occupied = [];
@@ -2004,7 +2096,7 @@
         height = Math.max(height, Math.ceil(y + nodeH + padY));
       };
 
-      byCol.forEach((colNodes, cIdx) => {
+      columns.forEach((colNodes, cIdx) => {
         const totalH = colNodes.length * nodeH + (colNodes.length - 1) * rowGap;
         const startY = (autoHeight - totalH) / 2;
         const isTestColumn = rawCols[cIdx] === TEST_POINT_COLUMN;
@@ -5120,7 +5212,10 @@
       restoreBtn.textContent = draft ? '撤销改动' : '恢复上次布局';
       restoreBtn.title = draft ? '放弃当前未保存的拖拽或预览，恢复编辑前布局' : '预览保存前的上一份布局';
       restoreBtn.disabled = state.layoutSaving || !canRestore;
-      document.getElementById('resetLayoutBtn').disabled = state.layoutSaving;
+      const arrange = document.getElementById('resetLayoutBtn');
+      arrange.disabled = state.layoutSaving;
+      arrange.title = `按「${layoutStyles[layoutPreference(state.chain).style].name}」预览整理结果`;
+      document.getElementById('layoutSettingsBtn').disabled = state.layoutSaving;
       exitBtn.textContent = hasAnyDraft ? '放弃并退出' : '退出编辑';
     }
 
@@ -5779,6 +5874,125 @@
         renderTopology(getVisibleLinks());
       }
     };
+
+    function layoutPreference(chain) {
+      return state.data?.layoutPreferences?.[chain] || {style: 'crossings', priority: []};
+    }
+
+    function openLayoutSettings() {
+      if (!state.editMode || state.layoutSaving || state.drag) return;
+      const chain = state.chain;
+      const nodes = state.data.nodes;
+      const {activeNodes} = topologyColumns(getVisibleLinks(), nodes, chain);
+      const saved = layoutPreference(chain);
+      const priority = saved.priority.filter(id => nodes[id]);
+      const drawer = document.getElementById('detailDrawer');
+      state.editingForm = state.drawerOpen = true;
+      drawer.innerHTML = `
+        <div class="drawer-head">
+          <div><h3>一键整理设置</h3><p>${esc(chain === 'all' ? '全网全景' : chainName(chain))}</p></div>
+          <button id="closeDrawerBtn" class="btn">关闭</button>
+        </div>
+        <form class="form-grid" id="layoutSettingsForm">
+          <div class="field">
+            <label for="layoutStyle">整理方式</label>
+            <select name="style" id="layoutStyle" class="select" aria-describedby="layoutStyleHint">
+              ${Object.entries(layoutStyles).map(([id, mode]) =>
+                `<option value="${id}" ${saved.style === id ? 'selected' : ''}>${mode.name}</option>`).join('')}
+            </select>
+            <div class="field-hint" id="layoutStyleHint"></div>
+          </div>
+          <div class="field">
+            <label for="priorityNodePicker">优先节点</label>
+            <div class="field-hint">优先节点排在各自列的最上方。同一列按列表顺序排，其余节点按所选方式整理。</div>
+            <div class="edit-bar-actions">
+              <select class="select" id="priorityNodePicker" aria-label="选择优先节点"></select>
+              <button type="button" class="btn" id="addPriorityNode">添加</button>
+            </div>
+            <ol id="layoutPriority" class="layout-priority-list" aria-label="优先节点顺序"></ol>
+            <div id="layoutPriorityEmpty" class="field-hint">还没有优先节点</div>
+          </div>
+          <div class="form-footer">
+            <div class="right">
+              <button class="btn" type="submit" value="save">仅保存设置</button>
+              <button class="btn solid" type="submit" value="preview">保存并预览</button>
+            </div>
+          </div>
+        </form>`;
+      const form = drawer.querySelector('#layoutSettingsForm');
+      const picker = form.querySelector('#priorityNodePicker');
+      const list = form.querySelector('#layoutPriority');
+      const add = form.querySelector('#addPriorityNode');
+      const style = form.elements.style;
+      const renderStyle = () => {
+        form.querySelector('#layoutStyleHint').textContent = layoutStyles[style.value].hint;
+      };
+      const renderPriority = () => {
+        const available = activeNodes.filter(node => !priority.includes(node.id));
+        picker.innerHTML = available.length
+          ? available.map(node => `<option value="${esc(node.id)}">${esc(node.name)} (${esc(node.id)})</option>`).join('')
+          : '<option value="">无更多可选节点</option>';
+        picker._syncCSelect?.();
+        add.disabled = !available.length;
+        list.innerHTML = priority.map((id, i) => {
+          const name = esc(nodes[id].name);
+          return `<li class="layout-priority-item">
+            <span>${name} <small class="field-hint">${esc(id)}</small></span>
+            <div class="layout-priority-actions">
+              <button class="btn" type="button" data-priority="${i}" data-move="up" aria-label="上移 ${name}" ${i === 0 ? 'disabled' : ''}>↑</button>
+              <button class="btn" type="button" data-priority="${i}" data-move="down" aria-label="下移 ${name}" ${i === priority.length - 1 ? 'disabled' : ''}>↓</button>
+              <button class="btn" type="button" data-priority="${i}" data-move="remove" aria-label="移除 ${name}">移除</button>
+            </div>
+          </li>`;
+        }).join('');
+        form.querySelector('#layoutPriorityEmpty').classList.toggle('hidden', priority.length > 0);
+      };
+      drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
+      style.onchange = renderStyle;
+      add.onclick = () => {
+        if (!picker.value) return;
+        priority.push(picker.value);
+        renderPriority();
+      };
+      list.onclick = e => {
+        const control = e.target.closest('[data-priority]');
+        if (!control) return;
+        const index = Number(control.dataset.priority);
+        const move = control.dataset.move;
+        const [id] = priority.splice(index, 1);
+        const next = index + (move === 'up' ? -1 : 1);
+        if (move !== 'remove') priority.splice(next, 0, id);
+        renderPriority();
+        const moved = list.children[next];
+        (moved?.querySelector(`[data-move="${move}"]:not(:disabled)`) || moved?.querySelector('[data-move="remove"]') || add).focus();
+      };
+      form.onsubmit = async e => {
+        e.preventDefault();
+        const buttons = [...form.querySelectorAll('button[type="submit"]')];
+        buttons.forEach(button => { button.disabled = true; });
+        try {
+          const {preference} = await apiPost('/api/topology/layout/preferences', {chain, style: style.value, priority});
+          state.topologyRequests = {};
+          for (const payload of new Set([state.data, ...Object.values(state.rangeCache)])) {
+            if (payload) (payload.layoutPreferences ||= {})[chain] = preference;
+          }
+          if (form.isConnected) {
+            closeDrawer();
+            if (e.submitter?.value === 'preview' && chain === state.chain) previewLayout('reset');
+            else {
+              updateEditBarUi();
+              showToast('整理设置已保存');
+            }
+          }
+        } catch (err) { showToast(err.message, 'err'); }
+        finally { buttons.forEach(button => { button.disabled = false; }); }
+      };
+      renderStyle();
+      renderPriority();
+      enhanceSelects(drawer);
+      showDrawer('layout-settings');
+    }
+
     function previewLayout(action) {
       if (!state.editMode || state.layoutSaving || state.drag) return;
       const chain = state.chain;
@@ -5788,7 +6002,9 @@
         showToast('已撤销未保存改动，恢复到编辑前布局');
         return;
       }
-      const positions = action === 'reset' ? {} : state.data?.previousLayout?.[chain];
+      const positions = action === 'reset'
+        ? toLayoutPositions(computeLayout(getVisibleLinks(), state.data.nodes, layoutPreference(chain)).positions)
+        : state.data?.previousLayout?.[chain];
       if (!positions) return;
       state.draftLayout[chain] = { ...positions };
       renderAll();
@@ -5832,6 +6048,7 @@
     document.getElementById('saveLayoutBtn').onclick = saveLayout;
     document.getElementById('restoreLayoutBtn').onclick = () => previewLayout('restore');
     document.getElementById('resetLayoutBtn').onclick = () => previewLayout('reset');
+    document.getElementById('layoutSettingsBtn').onclick = openLayoutSettings;
 
     checkAuth();
   </script>
