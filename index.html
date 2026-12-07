@@ -3969,7 +3969,7 @@
 
           <section class="panel-card alert-guide" aria-labelledby="alertGuideTitle">
             <h4 id="alertGuideTitle">链路告警怎么触发</h4>
-            <p><strong>先判定链路状态。</strong> 延迟、探测失败率或 ICMP 丢包率达到对应阈值，就会判为警告或异常，异常优先。连续探测失败达到「连败判异常次数」也会直接判为异常。</p>
+            <p><strong>先判定链路状态。</strong> 延迟、探测失败率或 ICMP 丢包率达到对应阈值，就会判为警告或异常，异常优先。探测连续失败达到设定次数（默认 2 次）时，也会直接判为异常。</p>
             <p><strong>再确认是否推送。</strong> 同一链路每有一个新样本，若仍判为警告或异常就累计 1 次，判为正常则清零。达到「防抖连错次数」后首次推送。告警后，连续判为正常达到「恢复确认次数」就推送恢复。</p>
             <p><strong>按默认设置举例。</strong> 近 5 分钟 10 轮 TCP 探测中有 2 轮分散失败，失败率为 20%，达到 12% 的警告阈值。即使后续一轮探测成功，只要窗口内的失败率仍达标，防抖也会继续累计，满 4 次才首次推送。</p>
           </section>
@@ -4020,7 +4020,7 @@
                 <div class="field-hint">近 5 分钟内超过告警/异常延迟的样本达到该比例时触发</div>
               </div>
               <div class="form-row2">
-                <div class="field"><label>连败判异常次数</label><input name="consec_fail_error" type="number" min="1" max="10" class="input mono" value="${s.consec_fail_error ?? 2}" /></div>
+                <div class="field"><label for="alertConsecFail">连续失败次数</label><input id="alertConsecFail" name="consec_fail_error" type="number" min="1" max="10" class="input mono" value="${s.consec_fail_error ?? 2}" /></div>
                 <div class="field"><label>失败率生效最少样本</label><input name="fail_min_samples" type="number" min="1" max="30" class="input mono" value="${s.fail_min_samples ?? 4}" /></div>
               </div>
               <div class="form-row2">
