@@ -319,6 +319,7 @@ class LinkTopologyTests(unittest.TestCase):
             "alertPolicyForm", "alertThresholdForm", "node_offline_seconds",
             "rel=\"icon\"", "ltLogoHdr", "ltLogoLogin",
             "rttColor", "portTone", "ipTone", "nodeRoleColor",
+            "sheetIn", "@media (max-width: 640px)", "@media (max-width: 560px)",
             "sideDetailDrawer", "detailDialog", "loginFormTemplate",
             "editLinkId", "copyLinkBtn", "data-copy-link",
             "showSideDrawer(`node:${nodeId}`)", "showSideDrawer(`link:${l.id}`)",
