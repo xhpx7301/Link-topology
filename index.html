@@ -2420,6 +2420,9 @@
         const bc = (isSel || isDragging) ? 'var(--primary)' : st === 'error' ? 'var(--err)' : st === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--border)');
         const dc = stCol(st);
         const ips = state.showPorts ? nodeIpEntries(n) : [];
+        const dualStack = ips.length > 1;
+        const nameBaseline = p.y + (dualStack ? 23 : 28);
+        const detailTop = p.y + (dualStack ? 29 : 36);
         const subRaw = `${n.role}${n.sub ? ' · ' + n.sub.split('·')[0].trim() : ''}`;
         const subText = subRaw.length > 16 ? subRaw.slice(0, 15) + '…' : subRaw;
         const nameText = n.name.length > 14 ? n.name.slice(0, 13) + '…' : n.name;
@@ -2427,13 +2430,13 @@
         if (ips.length) {
           subMarkup = ips.map(({family, ip}, i) => {
             const color = ipTone(family);
-            const y = p.y + (ips.length === 1 ? 36 : 33 + 15 * i);
+            const y = detailTop + 15 * i;
             const address = ip.length > 13 ? `${ip.slice(0,12)}…` : ip;
             return `<g class="node-ip-row" font-family="ui-monospace,monospace">
               <title>${family} ${esc(ip)}</title>
-              <rect x="${p.x+74}" y="${y}" width="18" height="13" rx="4" fill="color-mix(in srgb, ${color} 11%, var(--surface))"/>
-              <text x="${p.x+83}" y="${y+9.5}" font-size="8.8" font-weight="600" text-anchor="middle" fill="${color}">${family}</text>
-              <text class="mono node-ip-number" x="${p.x+96}" y="${y+10}" fill="${color}">${esc(address)}</text>
+              <rect x="${p.x+74}" y="${y}" width="16" height="13" rx="4" fill="color-mix(in srgb, ${color} 11%, var(--surface))"/>
+              <text x="${p.x+82}" y="${y+9.5}" font-size="8.8" font-weight="600" text-anchor="middle" fill="${color}">${family}</text>
+              <text class="mono node-ip-number" x="${p.x+93}" y="${y+10}" fill="${color}">${esc(address)}</text>
             </g>`;
           }).join('');
         } else {
@@ -2441,7 +2444,7 @@
           const extraIdx = subText.indexOf(' · ');
           const roleTxt = extraIdx >= 0 ? subText.slice(0, extraIdx) : (subText.startsWith(rolePart) ? rolePart : subText);
           const restTxt = extraIdx >= 0 ? subText.slice(extraIdx) : '';
-          subMarkup = `<text x="${p.x+77}" y="${p.y+47}" font-size="11.5"><tspan font-weight="600" fill="${nodeRoleColor(n)}">${esc(roleTxt)}</tspan>${restTxt ? `<tspan fill="var(--muted)">${esc(restTxt)}</tspan>` : ''}</text>`;
+          subMarkup = `<text x="${p.x+77}" y="${detailTop+11}" font-size="11.5"><tspan font-weight="600" fill="${nodeRoleColor(n)}">${esc(roleTxt)}</tspan>${restTxt ? `<tspan fill="var(--muted)">${esc(restTxt)}</tspan>` : ''}</text>`;
         }
         parts.push(`
           <g class="node-group ${isDragging ? 'dragging' : ''}" data-node="${esc(n.id)}" style="opacity:${isDim ? 0.24 : 1}">
@@ -2452,8 +2455,8 @@
             <rect x="${p.x+20}" y="${p.y+33}" width="16" height="6" rx="1.5" fill="none" stroke="var(--primary)" stroke-width="1.4"/>
             <circle cx="${p.x+23.5}" cy="${p.y+26}" r="1" fill="var(--primary)"/>
             <circle cx="${p.x+23.5}" cy="${p.y+36}" r="1" fill="var(--primary)"/>
-            <text x="${p.x+54}" y="${p.y+28}" font-size="13" font-weight="600" fill="var(--fg)">${esc(nameText)}</text>
-            ${flagSvg(n.flag, p.x+54, p.y+37)}
+            <text x="${p.x+54}" y="${nameBaseline}" font-size="13" font-weight="600" fill="var(--fg)">${esc(nameText)}</text>
+            ${flagSvg(n.flag, p.x+54, detailTop+1)}
             ${subMarkup}
             <circle cx="${p.x+p.w-16}" cy="${p.cy}" r="5" fill="${dc}" opacity="0.22"/>
             <circle cx="${p.x+p.w-16}" cy="${p.cy}" r="3.4" fill="${dc}"/>
