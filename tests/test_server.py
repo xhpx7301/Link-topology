@@ -188,13 +188,14 @@ class LinkTopologyTests(unittest.TestCase):
         self.assertTrue(any("探针节点失联告警" in d[0] for d in dispatched), dispatched)
 
         # Runner 'a' resumes pushing -> offline alert recovers
-        server.insert_samples([(now, "a-b", 1, 20.0, 3, 0), (now, "a-c", 1, 20.0, 3, 0)])
+        resumed = int(time.time()) + 1
+        server.insert_samples([(resumed, "a-b", 1, 20.0, 3, 0), (resumed, "a-c", 1, 20.0, 3, 0)])
         with server.HB_LOCK:
-            server.NODE_HEARTBEATS["a"] = {"lastConfigTs": now, "lastPushTs": now, "agent": "test"}
+            server.NODE_HEARTBEATS["a"] = {"lastConfigTs": resumed, "lastPushTs": resumed, "agent": "test"}
         server._evaluate_alerts()
-        server.insert_samples([(now + 1, "a-b", 1, 20.0, 3, 0)])
+        server.insert_samples([(resumed + 1, "a-b", 1, 20.0, 3, 0)])
         with server.HB_LOCK:
-            server.NODE_HEARTBEATS["a"] = {"lastConfigTs": now + 1, "lastPushTs": now + 1, "agent": "test"}
+            server.NODE_HEARTBEATS["a"] = {"lastConfigTs": resumed + 1, "lastPushTs": resumed + 1, "agent": "test"}
         server._evaluate_alerts()
         self.assertTrue(any("探针节点已恢复上报" in d[0] for d in dispatched), dispatched)
 
@@ -214,6 +215,7 @@ class LinkTopologyTests(unittest.TestCase):
                 "nodes": {
                     "n1": {"id": "n1", "name": "N1", "alertEnabled": True, "chains": ["all", "c1"]},
                     "n2": {"id": "n2", "name": "N2", "alertEnabled": True, "chains": ["all", "c1"]},
+                    "n3": {"id": "n3", "name": "N3", "alertEnabled": True, "chains": ["all", "c1"]},
                 },
                 "links": [],
                 "layout": {},
@@ -293,6 +295,31 @@ class LinkTopologyTests(unittest.TestCase):
             with urllib.request.urlopen(urllib.request.Request(tsv_url + "&schedule=1", headers=probe_headers), timeout=5) as resp:
                 self.assertEqual(resp.read().decode("utf-8"), "#interval_seconds\t45\n" + legacy_tsv)
             self.assertTrue(legacy_tsv.startswith("n1-n2\t"))
+
+            for dst in ("n2", "n3"):
+                st, _ = req_json("POST", "/api/topology/link/add", {
+                    "id": f"echo-{dst}", "src": "n1", "dst": dst, "chain": "c1",
+                    "probeHost": "127.0.0.1", "probePort": 18707, "probeMode": "echo",
+                })
+                self.assertEqual(st, 200)
+            report = {"node": "n1", "primary_link": "echo-n2", "backup_link": "echo-n3", "mode": "auto",
+                      "active": "primary", "decision": "hold", "primary_health": "up", "backup_health": "up"}
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                req_json("POST", "/api/probe/ix-failover", report)
+            self.assertEqual(ctx.exception.code, 401)
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                req_json("POST", "/api/probe/ix-failover", {**report, "backup_link": "n1-n2"}, probe_headers)
+            self.assertEqual(ctx.exception.code, 400)
+            for change in ({}, {"active": "backup", "primary_health": "down"},
+                           {"active": "backup", "primary_health": "down", "backup_health": "down", "decision": "both-down"}):
+                st, body = req_json("POST", "/api/probe/ix-failover", {**report, **change}, probe_headers)
+                self.assertEqual((st, body["ok"]), (200, True))
+            _, topology = req_json("GET", "/api/topology?range=30m")
+            current, = topology["ixFailover"]
+            self.assertEqual((current["active"], current["backup_name"], current["stale"]), ("backup", "N3", False))
+            self.assertNotIn("ixFailover", server.compute_topology_payload("30m", is_admin=False))
+            self.assertEqual([event["title"] for event in server.list_alert_events(2)],
+                             ["IX 主备线路均异常", "IX 已切到备线"])
 
             st, upd_res = req_json("POST", "/api/topology/link/update", {"id": "n1-n2", "new_id": "n1-n2-v2"})
             self.assertEqual((st, upd_res["id"]), (200, "n1-n2-v2"))

@@ -1,0 +1,15 @@
+[Unit]
+Description=Link Topology IX failover check
+After=network-online.target realm.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/link-ix-failover.py
+TimeoutStartSec=20s
+StateDirectory=link-ix-failover
+StateDirectoryMode=0700
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
