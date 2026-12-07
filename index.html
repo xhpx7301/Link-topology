@@ -281,7 +281,6 @@
     .dash-flow-slow { animation: dashFlow var(--dash-slow-dur, 5.5s) linear infinite; }
     @keyframes dashFlow { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 0; } }
     @keyframes popFade { from { opacity: 0; transform: translateY(-4px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
-    @keyframes panelFade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes drawerIn { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: translateX(0); } }
     @keyframes sheetIn { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: translateY(0); } }
     @media (prefers-reduced-motion: reduce) { .dash-flow, .dash-flow-slow, .cselect-menu, .theme-popover, .drawer, .admin-modal { animation: none; } }
@@ -562,7 +561,7 @@
     /* Admin Modal */
     .admin-backdrop { position: fixed; inset: 0; z-index: 30; background: rgba(2,6,23,0.58); display: flex; align-items: center; justify-content: center; padding: 18px; }
     .admin-modal {
-      width: 100%; max-width: 1560px; max-height: 88vh; background: var(--card); border: 1px solid var(--border);
+      width: 100%; max-width: 1560px; height: 88vh; height: 88dvh; max-height: 100%; background: var(--card); border: 1px solid var(--border);
       border-radius: 16px; box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden;
       animation: popFade 0.16s cubic-bezier(0.22, 1, 0.36, 1);
     }
@@ -571,12 +570,15 @@
       border-bottom: 1px solid var(--border); background: var(--surface);
     }
     .admin-head h2 { margin: 0; font-size: 16px; }
-    .admin-tabs { display: flex; flex-wrap: wrap; flex-shrink: 0; align-items: center; gap: 6px; padding: 10px 20px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 60%, var(--card)); }
+    .admin-tabs { display: flex; flex-shrink: 0; align-items: center; gap: 6px; padding: 10px 20px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 60%, var(--card)); overflow-x: auto; scrollbar-width: none; }
+    .admin-tabs::-webkit-scrollbar { display: none; }
+    .admin-tabs .tab-btn { flex-shrink: 0; font-weight: 600; transition-property: background, border-color, color; }
     .admin-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; padding: 12px 20px 0; }
     .admin-filters .input { flex: 0 1 240px; min-width: 0; }
     .admin-group-filter { flex: 0 1 180px; min-width: 135px; }
-    .admin-body { padding: 18px 20px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 16px; }
-    .admin-body.anim-in { animation: panelFade 0.15s ease; }
+    .admin-body { min-height: 0; padding: 18px 20px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; flex: 1; display: flex; flex-direction: column; gap: 16px; }
+    .admin-body > * { flex-shrink: 0; }
+    #appView.admin-open :is(.dash-flow, .dash-flow-slow, .pulse) { animation-play-state: paused; }
     .admin-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
     .tbl-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; }
     table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
@@ -613,11 +615,8 @@
     @media (max-width: 760px) {
       .tbl.chain-order-table :is(th, td) { padding: 8px; }
       .admin-backdrop { padding: 8px; }
-      .admin-modal { max-height: 100%; }
+      .admin-modal { height: 100%; }
       .admin-head, .admin-tabs, .admin-filters, .admin-body { padding-inline: 12px; }
-      .admin-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
-      .admin-tabs::-webkit-scrollbar { display: none; }
-      .admin-tabs .tab-btn { flex-shrink: 0; }
       .admin-filters .input { flex: 1 1 120px; }
       .admin-group-filter { flex-basis: 135px; }
       table.admin-data-table, .admin-data-table tbody { display: block; }
@@ -1035,13 +1034,13 @@
       drawerOpen: false,
       adminOpen: false,
       adminTab: 'nodes',
+      adminDashboardDirty: false,
       chainOrderDraft: null,
       chainOrderDrag: null,
       chainOrderSaving: false,
       adminFilters: { nodes: { query: '', group: 'all' }, links: { query: '', group: 'all' } },
       activeCmd: null,
-      eventsCache: null,
-      backupsCache: null,
+      adminLists: {},
       e2eSummary: '',
       upstreamSummary: '',
       layoutSaving: false,
@@ -1375,8 +1374,8 @@
         filters.query = '';
         filters.group = 'all';
       }
-      state.eventsCache = null;
-      state.backupsCache = null;
+      state.adminLists = {};
+      state.adminDashboardDirty = false;
       state.activeCmd = null;
       state.selectedNode = null;
       state.selectedLink = null;
@@ -1485,8 +1484,12 @@
         const mTxt = document.getElementById('mobileConnText');
         if (mDot) mDot.style.background = 'var(--ok)';
         if (mTxt) mTxt.textContent = '已连接';
-        renderAll();
-        if (state.adminOpen && !state.editingForm && !actionDialog.open && !state.chainOrderDrag && ['nodes', 'links', 'chains', 'ix'].includes(state.adminTab)) renderAdminBody(false);
+        if (state.adminOpen) {
+          state.adminDashboardDirty = true;
+          if (!state.editingForm && !actionDialog.open && !state.chainOrderDrag && ['nodes', 'links', 'chains', 'ix'].includes(state.adminTab)) renderAdminBody();
+        } else {
+          renderAll();
+        }
         const nodeEditForm = document.getElementById('nodeEditForm');
         if (state.drawerOpen && state.editingForm && nodeEditForm) updateNodeIpDisplay(nodeEditForm);
         if (state.drawerOpen && !state.editingForm && !actionDialog.open) {
@@ -3425,14 +3428,26 @@
 
     // ---- Built-in Admin Management Panel ----
     function openAdmin(tab = 'nodes') {
+      if (state.adminOpen) {
+        selectAdminTab(tab);
+        return;
+      }
       state.adminOpen = true;
       state.adminTab = tab;
+      document.getElementById('appView').classList.add('admin-open');
+      topoSvg.pauseAnimations?.();
       document.getElementById('adminBackdrop').classList.remove('hidden');
       renderAdminTabs();
       renderAdminBody();
+      document.getElementById('adminTabs').scrollLeft = 0;
+      document.getElementById('adminBody').scrollTop = 0;
     }
 
     function closeAdmin() {
+      if (!state.adminOpen) {
+        closeAllCustomSelects();
+        return;
+      }
       state.chainOrderDrag?.cancel();
       state.chainOrderDraft = null;
       state.adminOpen = false;
@@ -3440,6 +3455,21 @@
       closeAllCustomSelects();
       document.getElementById('adminBackdrop').classList.add('hidden');
       document.getElementById('adminBody').replaceChildren();
+      document.getElementById('appView').classList.remove('admin-open');
+      topoSvg.unpauseAnimations?.();
+      if (state.adminDashboardDirty) {
+        state.adminDashboardDirty = false;
+        if (state.isAdmin && state.data) renderAll();
+      }
+    }
+
+    function selectAdminTab(tab) {
+      if (state.adminTab === tab) return;
+      closeAllCustomSelects();
+      state.adminTab = tab;
+      renderAdminTabs();
+      renderAdminBody();
+      document.getElementById('adminBody').scrollTop = 0;
     }
 
     function renderAdminTabs() {
@@ -3518,7 +3548,7 @@
         ids.splice(index, 0, ids.splice(from, 1)[0]);
         state.chainOrderDraft = ids;
         row.querySelector('[data-order-chain]').focus({ preventScroll: true });
-        renderAdminBody(false);
+        renderAdminBody();
       };
 
       const clearMarker = drag => {
@@ -3611,7 +3641,7 @@
       if (!state.chainOrderDraft || state.chainOrderSaving || state.chainOrderDrag) return;
       const ids = getAdminChainOrder().map(chain => chain.id);
       state.chainOrderSaving = true;
-      renderAdminBody(false);
+      renderAdminBody();
       try {
         const result = await apiPost('/api/topology/chain/reorder', { ids });
         state.chainOrderDraft = null;
@@ -3626,11 +3656,43 @@
       } finally {
         await fetchData();
         state.chainOrderSaving = false;
-        if (state.adminOpen && state.adminTab === 'chains') renderAdminBody(false);
+        if (state.adminOpen && state.adminTab === 'chains') renderAdminBody();
       }
     }
 
-    function renderAdminBody(animate = true) {
+    function refreshAdminList(tab) {
+      delete state.adminLists[tab];
+      if (state.adminOpen && state.adminTab === tab) renderAdminBody();
+    }
+
+    function renderAdminList(tab, path, label, paint) {
+      const body = document.getElementById('adminBody');
+      const entry = state.adminLists[tab] ||= { data: null, updatedAt: 0, loading: false };
+      const cached = entry.data;
+      if (cached) paint(cached);
+      else body.innerHTML = `<div class="note-box" role="status">正在加载${label}…</div>`;
+      if (entry.loading || (cached && Date.now() - entry.updatedAt < 15000)) return;
+
+      const isVisible = () => state.adminOpen && state.adminTab === tab && state.adminLists[tab] === entry;
+      entry.loading = true;
+      fetch(path).then(r => {
+        if (r.status === 401) checkAuth();
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      }).then(data => {
+        const changed = JSON.stringify(data) !== JSON.stringify(cached);
+        entry.data = data;
+        entry.updatedAt = Date.now();
+        if (!isVisible() || !changed) return;
+        if (!cached || (!actionDialog.open && !body.contains(document.activeElement) && !body.querySelector('[data-admin-list-dirty]'))) paint(data);
+      }).catch(error => {
+        if (!isVisible() || entry.data) return;
+        body.innerHTML = `<div class="admin-bar"><span role="status">${label}加载失败（${esc(error.message)}）</span><button type="button" class="btn" data-retry-admin-list>重试</button></div>`;
+        body.querySelector('[data-retry-admin-list]').onclick = () => refreshAdminList(tab);
+      }).finally(() => { entry.loading = false; });
+    }
+
+    function renderAdminBody() {
       if (!state.adminOpen || !state.data) return;
       state.chainOrderDrag?.cancel();
       const body = document.getElementById('adminBody');
@@ -3641,11 +3703,6 @@
       const matchesNode = id => !query || Boolean(id && (
         id.toLowerCase().includes(query) || state.data.nodes[id]?.name?.toLowerCase().includes(query)
       ));
-      if (animate) {
-        body.classList.remove('anim-in');
-        void body.offsetWidth;
-        body.classList.add('anim-in');
-      }
       const nodes = Object.values(state.data.nodes);
       const realLinks = state.data.links.filter(l => !l.isMirror);
       const configuredLinks = [...realLinks, ...(state.data.pausedReverseLinks || [])];
@@ -3669,9 +3726,14 @@
           </div>` : '';
 
         const filteredNodes = nodes.filter(n => matchesNode(n.id) && (group === 'all' || n.chains?.includes(group)));
+        const taskCounts = new Map();
+        for (const link of realLinks) {
+          const runner = link.probeNode || link.src;
+          taskCounts.set(runner, (taskCounts.get(runner) || 0) + 1);
+        }
         const rows = filteredNodes.map(n => {
           const isTarget = n.kind === 'target';
-          const outCnt = realLinks.filter(l => (l.probeNode || l.src) === n.id).length;
+          const outCnt = taskCounts.get(n.id) || 0;
           const hb = hbs[n.id];
           const lastAny = hb ? Math.max(hb.lastConfigTs || 0, hb.lastPushTs || 0) : 0;
           const online = lastAny > 0 && (nowSec - lastAny) <= 300;
@@ -3723,7 +3785,7 @@
             const kind = button.dataset.copyCommand;
             if (active.kind !== kind) {
               active.kind = kind;
-              renderAdminBody(false);
+              renderAdminBody();
               body.querySelector(`[data-copy-command="${kind}"]`).focus();
             }
             copyText(active.commands[kind], kind === 'uninstall' ? '卸载命令已复制，请在对应 VPS 执行' : '安装命令已复制，请在对应 VPS 执行');
@@ -3858,7 +3920,7 @@
         document.getElementById('saveChainOrderBtn').onclick = saveChainOrder;
         document.getElementById('cancelChainOrderBtn').onclick = () => {
           state.chainOrderDraft = null;
-          renderAdminBody(false);
+          renderAdminBody();
         };
         document.getElementById('addChainForm').onsubmit = async e => {
           e.preventDefault();
@@ -4172,14 +4234,14 @@
           title: '清空 Telegram Bot Token', label: '清空 Token', danger: true, opener: clrTg,
           message: '清空后，需要重新配置 Token 才能发送 Telegram 通知。',
           run: () => apiPost('/api/admin/notifications', { clear_telegram_token: true }),
-          after: async () => { showToast('已清空 Telegram Token'); await fetchData(); renderAdminBody(false); },
+          after: async () => { showToast('已清空 Telegram Token'); await fetchData(); renderAdminBody(); },
         });
         const clrWc = document.getElementById('clearWcSecBtn');
         if (clrWc) clrWc.onclick = () => openActionDialog({
           title: '清空企业微信 Secret', label: '清空 Secret', danger: true, opener: clrWc,
           message: '清空后，需要重新配置 Secret 才能发送企业微信通知。',
           run: () => apiPost('/api/admin/notifications', { clear_wecom_secret: true }),
-          after: async () => { showToast('已清空企业微信 Secret'); await fetchData(); renderAdminBody(false); },
+          after: async () => { showToast('已清空企业微信 Secret'); await fetchData(); renderAdminBody(); },
         });
         document.getElementById('tgNotifyForm').onsubmit = async e => {
           e.preventDefault();
@@ -4192,7 +4254,7 @@
               telegram_api_base: fd.get('telegram_api_base'),
             });
             showToast('Telegram 推送配置已保存');
-            await fetchData(); renderAdminBody(false);
+            await fetchData(); renderAdminBody();
           } catch (err) { showToast(err.message, 'err'); }
         };
         document.getElementById('wecomNotifyForm').onsubmit = async e => {
@@ -4208,7 +4270,7 @@
               wecom_proxy_base: fd.get('wecom_proxy_base'),
             });
             showToast('企业微信推送配置已保存');
-            await fetchData(); renderAdminBody(false);
+            await fetchData(); renderAdminBody();
           } catch (err) { showToast(err.message, 'err'); }
         };
         const policyForm = document.getElementById('alertPolicyForm');
@@ -4256,7 +4318,7 @@
             showToast(result.changed ? `已更新 ${result.changed} 条链路的判定策略` : '所选链路已使用该策略');
             await fetchData();
             if (state.adminOpen && state.adminTab === 'notify') {
-              renderAdminBody(false);
+              renderAdminBody();
               document.getElementById('linkAlertPolicyDetails').open = true;
             }
           } catch (err) {
@@ -4288,7 +4350,7 @@
               domain: fd.get('domain'),
             });
             showToast('探测与通知策略已保存');
-            await fetchData(); renderAdminBody(false);
+            await fetchData(); renderAdminBody();
           } catch (err) { showToast(err.message, 'err'); }
         };
         thresholdForm.onsubmit = async e => {
@@ -4308,7 +4370,7 @@
               icmp_min_sent: Number(fd.get('icmp_min_sent')),
             });
             showToast('警告与异常判定参数已保存');
-            await fetchData(); renderAdminBody(false);
+            await fetchData(); renderAdminBody();
           } catch (err) { showToast(err.message, 'err'); }
         };
         return;
@@ -4347,20 +4409,15 @@
             </div>
             ${evs.length ? `<div class="tbl-wrap admin-data-wrap"><table class="tbl admin-data-table" role="table"><thead role="rowgroup"><tr role="row"><th scope="col">事件标题</th><th scope="col">级别</th><th scope="col">时间</th><th scope="col">持续时长</th><th scope="col">详情</th></tr></thead><tbody role="rowgroup">${rows}</tbody></table></div>` : `<div class="empty-box">暂无告警或系统事件记录</div>`}
           `;
-          document.getElementById('refreshEventsBtn').onclick = () => { state.eventsCache = null; renderAdminBody(false); };
+          document.getElementById('refreshEventsBtn').onclick = () => refreshAdminList('events');
           document.getElementById('clearEventsBtn').onclick = e => openActionDialog({
             title: '清空事件日志', label: '清空日志', danger: true, opener: e.currentTarget,
             message: '将删除全部历史事件记录，包括告警、恢复和备份事件。',
             run: () => apiPost('/api/admin/events/clear', {}),
-            after: () => { state.eventsCache = null; showToast('事件日志已清空'); renderAdminBody(false); },
+            after: () => { showToast('事件日志已清空'); refreshAdminList('events'); },
           });
         };
-        if (state.eventsCache) paintEvents(state.eventsCache);
-        else body.innerHTML = `<div class="note-box">正在加载事件日志…</div>`;
-        fetch('/api/admin/events?limit=120').then(r => r.json()).then(res => {
-          state.eventsCache = res;
-          paintEvents(res);
-        }).catch(e => { if (!state.eventsCache) body.innerHTML = `<div class="empty-box">加载失败: ${esc(e.message)}</div>`; });
+        renderAdminList('events', '/api/admin/events?limit=120', '事件日志', paintEvents);
         return;
       }
 
@@ -4385,7 +4442,7 @@
             </td>
           </tr>`).join('');
           body.innerHTML = `
-            <div class="settings-grid">
+            <div class="settings-grid" id="backupControls">
               <div class="panel-card">
                 <h4>手动立即备份</h4>
                 <div class="field-hint">使用 SQLite 在线热备（sqlite3.backup），安全打包 topology.json 与历史监控库。</div>
@@ -4418,6 +4475,7 @@
             <div style="font-size:13px;font-weight:600">服务端历史备份快照 (${baks.length})</div>
             ${baks.length ? `<div class="tbl-wrap admin-data-wrap"><table class="tbl admin-data-table" role="table"><thead role="rowgroup"><tr role="row"><th scope="col">备份归档</th><th scope="col">类型</th><th scope="col">大小</th><th scope="col">创建时间 (CST)</th><th scope="col">操作</th></tr></thead><tbody role="rowgroup">${rows}</tbody></table></div>` : `<div class="empty-box">尚无本地归档，点击上方「立即备份」生成首份快照</div>`}
           `;
+          document.getElementById('backupControls').oninput = e => { e.currentTarget.dataset.adminListDirty = '1'; };
           document.getElementById('runManualBackupBtn').onclick = async () => {
             const btn = document.getElementById('runManualBackupBtn');
             btn.disabled = true; btn.textContent = '备份中…';
@@ -4428,8 +4486,7 @@
               });
               const tgNote = r.backup?.telegram ? (r.backup.telegram.ok ? ' · 已推送至 Telegram' : ` · TG 推送失败(${r.backup.telegram.msg})`) : '';
               showToast(`备份完成：${r.backup.name}${tgNote}`);
-              state.backupsCache = null;
-              renderAdminBody(false);
+              refreshAdminList('backups');
             } catch (e) { showToast(e.message, 'err'); btn.disabled = false; btn.textContent = '立即备份'; }
           };
           document.getElementById('autoBackupForm').onsubmit = async e => {
@@ -4444,6 +4501,7 @@
                 telegram_push: Boolean(fd.get('telegram_push')),
               });
               showToast('自动备份策略已保存');
+              delete state.adminLists.backups;
             } catch (err) { showToast(err.message, 'err'); }
           };
           document.getElementById('exportTopoCfgBtn').onclick = async () => {
@@ -4488,16 +4546,11 @@
               title: '删除备份', label: '删除备份', danger: true, opener: b,
               message: `确定删除备份「${name}」吗？`,
               run: () => apiPost('/api/admin/backups/delete', { name }),
-              after: () => { state.backupsCache = null; showToast('备份已删除'); renderAdminBody(false); },
+              after: () => { showToast('备份已删除'); refreshAdminList('backups'); },
             });
           });
         };
-        if (state.backupsCache) paintBackups(state.backupsCache);
-        else body.innerHTML = `<div class="note-box">正在加载备份列表…</div>`;
-        fetch('/api/admin/backups').then(r => r.json()).then(res => {
-          state.backupsCache = res;
-          paintBackups(res);
-        }).catch(e => { if (!state.backupsCache) body.innerHTML = `<div class="empty-box">加载失败: ${esc(e.message)}</div>`; });
+        renderAdminList('backups', '/api/admin/backups', '备份列表', paintBackups);
         return;
       }
 
@@ -5164,7 +5217,10 @@
     window.addEventListener('resize', () => {
       if (!state.autoZoom || !state.data) return;
       clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => renderTopology(getVisibleLinks()), 120);
+      resizeTimer = setTimeout(() => {
+        if (state.adminOpen) state.adminDashboardDirty = true;
+        else renderTopology(getVisibleLinks());
+      }, 120);
     });
     document.getElementById('clearSelectionBtn').onclick = () => { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); };
     document.getElementById('detailSearch').oninput = e => {
@@ -5210,7 +5266,7 @@
       const filters = state.adminFilters[state.adminTab];
       if (!filters) return;
       filters[key] = value;
-      renderAdminBody(false);
+      renderAdminBody();
       document.getElementById('adminBody').scrollTop = 0;
     }
     const adminNodeSearch = document.getElementById('adminNodeSearch');
@@ -5218,7 +5274,7 @@
     adminNodeSearch.oninput = e => updateAdminFilter('query', e.target.value);
     document.getElementById('adminGroupFilter').onchange = e => updateAdminFilter('group', e.target.value);
     document.querySelectorAll('#adminTabs button').forEach(b => {
-      b.onclick = () => { closeAllCustomSelects(); state.adminTab = b.getAttribute('data-atab'); renderAdminTabs(); renderAdminBody(); };
+      b.onclick = () => selectAdminTab(b.getAttribute('data-atab'));
     });
 
     // Topology edit mode actions
