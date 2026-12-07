@@ -3538,9 +3538,9 @@
 
     function renderLinkProbePort(port = 443) {
       return `<div class="field">
-        <label for="linkProbePort">真实探测端口</label>
+        <label for="linkProbePort">被探测端口</label>
         <input id="linkProbePort" name="probePort" type="number" min="0" max="65535" class="input mono" value="${esc(port)}" aria-describedby="linkProbePortHint" required />
-        <div id="linkProbePortHint" class="field-hint">填探针访问被探测地址时使用的端口。经过端口转发时填公网映射端口。纯 ICMP 自动设为 0。</div>
+        <div id="linkProbePortHint" class="field-hint">填被探测服务的监听端口。端口转发时填外部端口。纯 ICMP 自动为 0。</div>
       </div>`;
     }
 
