@@ -484,7 +484,7 @@ def _normalize_topology(data: dict) -> dict:
         # Legacy test points shared the entrance column and its left edge.
         col = TEST_POINT_COLUMN if legacy_layout and kind == "target" and stored_col == 0 else stored_col
         ips = _display_ips(n["ips"]) if "ips" in n else _single_display_ip(_normalize_display_ip(n.get("ip")))
-        display_ips = _display_ips(n.get("displayIps")) if kind == "server" else {}
+        display_ips = _display_ips(n.get("displayIps"))
         node_obj = {
             "id": nid,
             "name": str(n.get("name", nid)).strip()[:40] or nid,
@@ -608,7 +608,7 @@ def _normalize_topology(data: dict) -> dict:
                     continue
                 break
         if n["targetHost"]:
-            n.update(_node_ip_fields(_single_display_ip(_mask_host_display(n["targetHost"])), {}))
+            n.update(_node_ip_fields(_single_display_ip(_mask_host_display(n["targetHost"])), n["displayIps"]))
 
     layouts: dict[str, dict] = {"layout": {}, "previousLayout": {}}
     for key, views in layouts.items():
@@ -3372,7 +3372,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         return
                 settings = None
                 display_ips = node["displayIps"]
-                if eff_kind == "server" and "displayIps" in body:
+                if "displayIps" in body:
                     try:
                         display_ips = _display_ips(body["displayIps"], strict=True)
                     except ValueError as exc:
@@ -3407,13 +3407,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 node["entry"] = bool(body.get("entry", node["entry"]))
                 if "alertEnabled" in body:
                     node["alertEnabled"] = bool(body["alertEnabled"])
+                ips = node["ips"]
                 if settings:
                     node.update(settings)
-                    node.update(_node_ip_fields(_single_display_ip(_mask_host_display(node["targetHost"])), {}))
+                    ips = _single_display_ip(_mask_host_display(node["targetHost"]))
                 elif eff_kind == "server":
                     for tk in TARGET_FIELDS:
                         node.pop(tk, None)
-                    node.update(_node_ip_fields(node["ips"] if old_kind == "server" else {}, display_ips))
+                    if old_kind == "target":
+                        ips = {}
+                node.update(_node_ip_fields(ips, display_ips))
                 if isinstance(body.get("chains"), list):
                     ch = [c for c in body["chains"] if c in valid_all]
                     if "all" not in ch:
@@ -3499,7 +3502,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ips = _single_display_ip(_mask_host_display(settings["targetHost"]))
                 if isinstance(body.get("bindNodes"), list):
                     bind_nodes = list(dict.fromkeys(str(dst_id).strip() for dst_id in body["bindNodes"]))
-            elif "displayIps" in body:
+            if "displayIps" in body:
                 try:
                     display_ips = _display_ips(body["displayIps"], strict=True)
                 except ValueError as exc:
