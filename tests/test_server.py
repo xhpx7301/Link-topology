@@ -1,5 +1,8 @@
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -44,6 +47,7 @@ class LinkTopologyTests(unittest.TestCase):
         self._td.cleanup()
 
     def test_alert_policy_defaults_and_latency_modes(self) -> None:
+        self.assertEqual(server.get_probe_interval({}), 30)
         p = server.get_alert_policy({})
         self.assertEqual(p["fail_streak"], 4)
         self.assertEqual(p["recover_streak"], 3)
@@ -197,6 +201,7 @@ class LinkTopologyTests(unittest.TestCase):
     def test_http_api_login_ratelimit_notifications_links_and_cleanup(self) -> None:
         cfg = {
             "session_secret": "test-secret-1234",
+            "push_token": "test-probe-token",
             "web_username": "admin",
             "web_password_salt": "salt",
             "web_password_hash": server.hash_password("secret123", "salt"),
@@ -237,6 +242,7 @@ class LinkTopologyTests(unittest.TestCase):
 
             # Notifications save & validation
             st, body = req_json("POST", "/api/admin/notifications", {
+                "probe_interval_seconds": 45,
                 "fail_streak": 4,
                 "node_offline_seconds": 360,
                 "latency_mode": "ratio_5m",
@@ -252,6 +258,7 @@ class LinkTopologyTests(unittest.TestCase):
             })
             self.assertEqual((st, body["ok"]), (200, True))
             _, topo_resp = req_json("GET", "/api/topology?range=30m")
+            self.assertEqual(topo_resp["probeIntervalSeconds"], 45)
             al = topo_resp["alertSettings"]
             self.assertEqual(al["fail_streak"], 4)
             self.assertEqual(al["node_offline_seconds"], 360)
@@ -262,6 +269,12 @@ class LinkTopologyTests(unittest.TestCase):
                 req_json("POST", "/api/admin/notifications", {"warn_fail_pct": 35, "err_fail_pct": 10})
             self.assertEqual(ctx.exception.code, 400)
 
+            for invalid_interval in (0, 20, 135, 30.5, True, "30"):
+                with self.subTest(interval=invalid_interval):
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        req_json("POST", "/api/admin/notifications", {"probe_interval_seconds": invalid_interval})
+                    self.assertEqual(ctx.exception.code, 400)
+
             # Link add defaults (50 / 100), rename preserving probeKey, and cleanup on delete
             st, add_res = req_json("POST", "/api/topology/link/add", {
                 "id": "n1-n2", "src": "n1", "dst": "n2", "chain": "c1", "probeHost": "1.1.1.1",
@@ -269,6 +282,17 @@ class LinkTopologyTests(unittest.TestCase):
             self.assertEqual((st, add_res["id"]), (200, "n1-n2"))
             added = next(l for l in server.TOPOLOGY_STATE["links"] if l["id"] == "n1-n2")
             self.assertEqual((added["warnMs"], added["errMs"]), (50, 100))
+
+            probe_headers = {"Authorization": "Bearer test-probe-token"}
+            _, probe_config = req_json("GET", "/api/probe/config?node=n1", headers=probe_headers)
+            self.assertEqual(probe_config["interval_seconds"], 45)
+            self.assertEqual(probe_config["targets"][0]["link_id"], "n1-n2")
+            tsv_url = f"http://127.0.0.1:{port}/api/probe/config?node=n1&format=tsv"
+            with urllib.request.urlopen(urllib.request.Request(tsv_url, headers=probe_headers), timeout=5) as resp:
+                legacy_tsv = resp.read().decode("utf-8")
+            with urllib.request.urlopen(urllib.request.Request(tsv_url + "&schedule=1", headers=probe_headers), timeout=5) as resp:
+                self.assertEqual(resp.read().decode("utf-8"), "#interval_seconds\t45\n" + legacy_tsv)
+            self.assertTrue(legacy_tsv.startswith("n1-n2\t"))
 
             st, upd_res = req_json("POST", "/api/topology/link/update", {"id": "n1-n2", "new_id": "n1-n2-v2"})
             self.assertEqual((st, upd_res["id"]), (200, "n1-n2-v2"))
@@ -311,12 +335,42 @@ class LinkTopologyTests(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "requires a POSIX shell")
+    def test_probe_runner_applies_cloud_interval_and_cron_rounding(self) -> None:
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        fake_date = bin_dir / "date"
+        fake_date.write_text('#!/bin/sh\nprintf "%s\\n" "$TEST_CLOCK"\n', encoding="ascii")
+        fake_date.chmod(0o755)
+        runner = ROOT / "probe" / "link-probe-run.sh"
+
+        def run_tick(cache: Path, tick: int, now: int, cloud_interval: int) -> None:
+            subprocess.run(["sh", str(runner), str(tick), "sh", "-c",
+                            'printf "%s\\n" "$TEST_CLOCK" >> "$TEST_ROUNDS"; '
+                            'printf "%s\\n" "$TEST_INTERVAL" > "$LINK_PROBE_INTERVAL_FILE"'], check=True, env={
+                **os.environ,
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                "LINK_PROBE_CACHE_DIR": str(cache),
+                "TEST_CLOCK": str(now),
+                "TEST_INTERVAL": str(cloud_interval),
+                "TEST_ROUNDS": str(cache / "rounds"),
+            })
+
+        for tick, times, expected in (
+            (15, (600, 615, 630, 645, 660, 675), ["600", "645"]),
+            (60, (600, 660, 720, 780), ["600", "720", "780"]),
+        ):
+            cache = self.tmp / f"tick-{tick}"
+            for now in times:
+                run_tick(cache, tick, now, 75 if tick == 60 and now == 600 else 45)
+            self.assertEqual((cache / "rounds").read_text(encoding="ascii").splitlines(), expected)
+
     def test_index_html_structure(self) -> None:
         html = (ROOT / "index.html").read_text(encoding="utf-8")
         scripts = re.findall(r"<script[^>]*>([\s\S]*?)</script>", html)
         self.assertTrue(scripts)
         for token in (
-            "alertPolicyForm", "alertThresholdForm", "node_offline_seconds",
+            "alertPolicyForm", "alertThresholdForm", "node_offline_seconds", "probe_interval_seconds", "latency-guide",
             "rel=\"icon\"", "ltLogoHdr", "ltLogoLogin",
             "rttColor", "portTone", "ipTone", "nodeRoleColor",
             "sheetIn", "@media (max-width: 640px)", "@media (max-width: 560px)",

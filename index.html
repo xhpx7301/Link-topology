@@ -672,6 +672,10 @@
     .panel-card h4 { margin: 0; font-size: 14px; }
     .alert-guide p { margin: 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
     .alert-guide strong { color: var(--fg); }
+    .latency-guide summary { cursor: pointer; color: var(--primary); font-weight: 600; }
+    .latency-guide dl { margin: 8px 0 0; }
+    .latency-guide dt { margin-top: 6px; color: var(--fg); font-weight: 600; }
+    .latency-guide dd { margin: 2px 0 0; }
 
     .action-dialog {
       width: min(440px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow-y: auto;
@@ -3453,7 +3457,7 @@
         echo: `一键部署 1B Echo 穿透测速服务端（:${echoPort}）`,
       };
       const notes = {
-        probe: '自动兼容 Debian/Ubuntu (systemd timer 30s) 与 Alpine/LXC (crond 60s，无 Python 自动切纯 sh 版)，空闲 0 MB 常驻。签名链接 10 分钟内有效，不含永久明文 Token。',
+        probe: '支持 systemd 定时器和 crond，无 Python 时自动使用纯 sh 版。探测间隔可在「通知设置」修改。签名链接 10 分钟内有效。',
         uninstall: '在对应 VPS 执行，移除探针脚本、配置与定时任务。签名链接 10 分钟内有效。',
         echo: '在中转落地机执行即可在指定端口启动双栈 1B Echo 应答服务。链接 10 分钟内有效。',
       };
@@ -3976,7 +3980,12 @@
 
           <div class="settings-grid">
             <form id="alertPolicyForm" class="panel-card">
-              <h4>触发策略与通知看板链接</h4>
+              <h4>探测与通知策略</h4>
+              <div class="field">
+                <label for="probeIntervalSeconds">探测间隔（秒）</label>
+                <input id="probeIntervalSeconds" name="probe_interval_seconds" type="number" min="15" max="120" step="15" class="input mono" value="${state.data.probeIntervalSeconds ?? 30}" aria-describedby="probeIntervalHint" required />
+                <div id="probeIntervalHint" class="field-hint">每隔多久探测一轮。可设 15～120 秒，每 15 秒一档，默认为 30 秒。cron 节点按整分钟向上取整。旧版探针需在「节点与一键部署」重新部署一次，之后会随配置同步自动应用。</div>
+              </div>
               <label class="switch-row" style="cursor:pointer">
                 <div><div style="font-size:13px;font-weight:500">启用全局告警通知</div><div class="field-hint">关闭后暂停自动异常/恢复推送（仍可手动点击上方测试按钮）</div></div>
                 <input type="checkbox" name="enabled" ${s.enabled !== false ? 'checked' : ''} />
@@ -3994,7 +4003,7 @@
                 <div class="field"><label>通知「看板」域名（可选）</label><input name="domain" class="input mono" value="${esc(state.data.domain || '')}" placeholder="如：link.example.com" /></div>
               </div>
               <div class="field-hint" style="margin-top:-6px">源节点超过失联秒数未上报任何数据时自动触发失联告警。</div>
-              <div style="display:flex;justify-content:flex-end;margin-top:auto"><button type="submit" class="btn solid">保存触发策略</button></div>
+              <div style="display:flex;justify-content:flex-end;margin-top:auto"><button type="submit" class="btn solid">保存探测与通知策略</button></div>
             </form>
 
             <form id="alertThresholdForm" class="panel-card">
@@ -4014,6 +4023,19 @@
                 </div>
                 <div class="field"><label>延迟判定最少样本数</label><input name="latency_min_samples" type="number" min="1" max="20" class="input mono" value="${s.latency_min_samples ?? 3}" /></div>
               </div>
+              <details class="field-hint latency-guide">
+                <summary>查看各延迟算法的说明</summary>
+                <dl>
+                  <dt>近 5 分钟中位数</dt>
+                  <dd>取排序居中的延迟。适合监测持续升高的延迟，单次尖峰通常影响较小。</dd>
+                  <dt>近 5 分钟超阈值占比</dt>
+                  <dd>分别统计达到警告和异常阈值的样本比例。占比设为 60% 时，10 个样本中至少 6 个达到相应阈值才触发。</dd>
+                  <dt>近 5 分钟 P75 分位数</dt>
+                  <dd>取排序后约 75% 位置的延迟。较容易发现反复出现的高延迟，样本少时也更容易受尖峰影响。</dd>
+                  <dt>近 90 秒均值</dt>
+                  <dd>用较短窗口内的平均延迟判定。反应较快，少数高延迟样本也可能拉高均值。</dd>
+                </dl>
+              </details>
               <div class="field" id="alertLatencyRatioRow" style="${s.latency_mode === 'ratio_5m' ? '' : 'display:none'}">
                 <label>超阈值样本占比 (%)</label>
                 <input name="latency_ratio_pct" type="number" min="10" max="100" step="1" class="input mono" value="${s.latency_ratio_pct ?? 60}" />
@@ -4103,6 +4125,7 @@
           try {
             await apiPost('/api/admin/notifications', {
               enabled: Boolean(fd.get('enabled')),
+              probe_interval_seconds: Number(fd.get('probe_interval_seconds')),
               fail_streak: Number(fd.get('fail_streak')),
               recover_streak: Number(fd.get('recover_streak')),
               cooldown_seconds: Number(fd.get('cooldown_seconds')),
@@ -4110,7 +4133,7 @@
               node_offline_seconds: Number(fd.get('node_offline_seconds')),
               domain: fd.get('domain'),
             });
-            showToast('告警触发策略已保存');
+            showToast('探测与通知策略已保存');
             await fetchData(); renderAdminBody(false);
           } catch (err) { showToast(err.message, 'err'); }
         };

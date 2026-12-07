@@ -4,6 +4,7 @@
   "listen_port": 18860,
   "trusted_proxy_cidrs": ["127.0.0.0/8", "::1/128"],
   "retention_days": 7,
+  "probe_interval_seconds": 30,
   "push_token": "REPLACE_WITH_RANDOM_HEX_TOKEN",
   "session_secret": "REPLACE_WITH_RANDOM_HEX_SECRET",
   "web_username": "admin",
