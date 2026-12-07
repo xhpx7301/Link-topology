@@ -1242,7 +1242,7 @@
     const ipTone = ip => (ip && (ip.includes(':') || ip === 'IPv6')) ? 'color-mix(in srgb, #8b5cf6 86%, var(--fg))' : 'var(--primary)';
     const nodeRoleColor = n => {
       const r = String(n?.role || '');
-      if (n?.kind === 'target' || r.includes('测速')) return 'var(--entry)';
+      if (n?.kind === 'target' || r.includes('监测') || r.includes('测速')) return 'var(--entry)';
       if (n?.entry || r.includes('入口') || r.includes('CDT')) return 'var(--primary)';
       if (r.includes('IX') || r.includes('中转') || r.includes('传输')) return 'color-mix(in srgb, var(--primary) 50%, var(--ok))';
       if (r.includes('落地')) return 'color-mix(in srgb, var(--ok) 72%, var(--fg))';
@@ -2611,7 +2611,7 @@
       const ip = sameKind ? node.ip : '';
       form.querySelector('#nodeIpDisplay').textContent = ip || '—';
       form.querySelector('#nodeIpHint').textContent = isTarget
-        ? '保存时根据填写的测速 IP 生成。'
+        ? '保存时根据填写的监测点 IP 生成。'
         : (ip ? '来自探针同步时的公网出口。' : '一键部署后，探针首次同步时自动填入。');
     }
 
@@ -2647,12 +2647,12 @@
           <label for="nodeKind">节点类型</label>
           <select name="kind" id="nodeKind" class="select">
             <option value="server" ${isTarget ? '' : 'selected'}>普通 VPS 节点</option>
-            <option value="target" ${isTarget ? 'selected' : ''}>国内 / 公共测速点</option>
+            <option value="target" ${isTarget ? 'selected' : ''}>国内 / 公共监测点</option>
           </select>
         </div>
         <div id="nodeTargetFields" class="form-grid ${isTarget ? '' : 'hidden'}">
           <div class="field">
-            <label for="nodeTargetHost">真实测速点 IP / 域名</label>
+            <label for="nodeTargetHost">真实监测点 IP / 域名</label>
             <input name="targetHost" id="nodeTargetHost" class="input mono" value="${esc(node?.targetHost || '')}" maxlength="128" placeholder="例如 203.0.113.8、[2001:db8::8] 或 ping.example.com" spellcheck="false" />
             <div class="field-hint">此地址仅用于探测。填写 IP 时会自动识别 IPv4 或 IPv6。</div>
           </div>
@@ -2680,7 +2680,7 @@
           <div class="field">
             <div id="nodeProbeVpsLabel">选择执行反向探测的 VPS（可选）</div>
             <div class="field-hint" id="nodeTargetChainHint"></div>
-            ${node ? '<div class="field-hint">取消勾选会暂停该 VPS 对当前测速点的链路。重新勾选可恢复原链路的配置和历史。</div>' : ''}
+            ${node ? '<div class="field-hint">取消勾选会暂停该 VPS 对当前监测点的链路。重新勾选可恢复原链路的配置和历史。</div>' : ''}
             ${vps.length ? `<div role="group" aria-labelledby="nodeProbeVpsLabel" style="display:flex;gap:8px;flex-wrap:wrap">${vps.map(n => `
               <label class="chain-chip probe-node-chip" title="${esc(n.id)}">
                 <input type="checkbox" name="bindNodes" value="${esc(n.id)}" ${active.has(n.id) ? 'checked' : ''} />${flagHtml(n.flag)}<span>${esc(n.name)}</span>
@@ -2702,7 +2702,7 @@
         const isIpv6 = host.includes(':');
         const isIpv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
         if (isNew && kind.value !== lastKind) {
-          if (role.value === (isTarget ? '落地' : '测速点')) role.value = isTarget ? '测速点' : '落地';
+          if (role.value === (isTarget ? '落地' : '监测点')) role.value = isTarget ? '监测点' : '落地';
           if (col.value === (isTarget ? '3' : String(TEST_POINT_COLUMN))) {
             col.value = isTarget ? String(TEST_POINT_COLUMN) : '3';
             col._syncCSelect?.();
@@ -2755,7 +2755,7 @@
 
     function renderNodeColumnOptions(selectedColumn) {
       const columns = [
-        [TEST_POINT_COLUMN, '测速点（入口前）'], [0, '第 1 列（入口）'], [1, '第 2 列（专线/传输）'],
+        [TEST_POINT_COLUMN, '监测点（入口前）'], [0, '第 1 列（入口）'], [1, '第 2 列（专线/传输）'],
         [2, '第 3 列（中转）'], [3, '第 4 列（落地）'], [4, '第 5 列（二次落地）'],
       ];
       return columns.map(([col, label]) => `<option value="${col}" ${selectedColumn === col ? 'selected' : ''}>${label}</option>`).join('');
@@ -2944,7 +2944,7 @@
             ...readNodeTargetFields(e.target, fd),
             bindNodes: fd.getAll('bindNodes'),
           });
-          showToast(res.createdLinks ? `测速点已创建，已生成 ${res.createdLinks} 条反向链路` : '节点已创建');
+          showToast(res.createdLinks ? `监测点已创建，已生成 ${res.createdLinks} 条反向链路` : '节点已创建');
           closeDrawer();
           await fetchData();
         } catch (err) { showToast(err.message, 'err'); }
@@ -3062,7 +3062,7 @@
         const address = probeHost.value.trim();
 
         addressHint.textContent = preset
-          ? `填写「${endpoint.name}」的测速地址。已保存 ${preset}，探测端口 ${endpoint.targetPort} 单独填写。`
+          ? `填写「${endpoint.name}」的探测地址。已保存 ${preset}，探测端口 ${endpoint.targetPort} 单独填写。`
           : `填写「${endpoint.name}」供探针访问的 IP 或域名，端口单独填写。`;
         routeHint.textContent = runner.kind === 'target'
           ? '请选择一台已部署探针的 VPS 发起探测。'
@@ -3070,7 +3070,7 @@
         const usingIpv6Preset = preset && !preset.includes(':') && endpoint.targetIpv6
           && (!address || address.toLowerCase() === preset.toLowerCase());
         familyHint.textContent = usingIpv6Preset && !probeIpv6.checked
-          ? '这个测速点配置为 IPv6。请开启「IPv6 探测」，让探针查询域名的 AAAA 记录。'
+          ? '这个监测点配置为 IPv6。请开启「IPv6 探测」，让探针查询域名的 AAAA 记录。'
           : '填写域名时，开启「IPv6 探测」使用 AAAA（IPv6），关闭时使用 A（IPv4）。';
       };
       for (const field of [src, dst, probeNode, probeIpv6]) field?.addEventListener('change', sync);
@@ -3670,7 +3670,7 @@
           return `<tr role="row">
             <td role="cell"><div class="admin-row-name">${flagHtml(n.flag)}<span>${esc(n.name)}</span></div></td>
             <td role="cell" data-label="节点 ID" class="mono" style="color:var(--muted)">${esc(n.id)}</td>
-            <td role="cell" data-label="角色">${isTarget ? `公共测速点 · ${n.targetHost ? (n.targetIpv6 ? 'IPv6' : 'IPv4') : '待配置'}` : esc(n.role)}</td>
+            <td role="cell" data-label="角色">${isTarget ? `公共监测点 · ${n.targetHost ? (n.targetIpv6 ? 'IPv6' : 'IPv4') : '待配置'}` : esc(n.role)}</td>
             <td role="cell" data-label="脱敏 IP" class="mono">${esc(n.ip || '-')}</td>
             <td role="cell" data-label="探针任务">${isTarget ? '—' : `${outCnt} 条任务`}</td>
             <td role="cell" data-label="探针状态">${stBadge} ${n.alertEnabled === false ? '<span class="mute-tag">静音</span>' : ''}</td>
