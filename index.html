@@ -3816,42 +3816,54 @@
             </form>
           </div>
 
-          <form id="alertPolicyForm" class="panel-card">
-            <h4>触发策略与通知看板链接</h4>
-            <label class="switch-row" style="cursor:pointer">
-              <div><div style="font-size:13px;font-weight:500">启用全局告警通知</div><div class="field-hint">关闭后暂停自动异常/恢复推送（仍可手动点击上方测试按钮）</div></div>
-              <input type="checkbox" name="enabled" ${s.enabled !== false ? 'checked' : ''} />
-            </label>
-            <div class="form-row2">
-              <div class="field"><label>防抖连错次数</label><input name="fail_streak" type="number" min="1" max="20" class="input mono" value="${s.fail_streak || 3}" /><div class="field-hint">仅在该链路收到新样本时累加，不会被其他节点上报加速</div></div>
-              <div class="field"><label>恢复确认次数</label><input name="recover_streak" type="number" min="1" max="20" class="input mono" value="${s.recover_streak || 3}" /></div>
-            </div>
-            <div class="form-row2">
-              <div class="field"><label>同告警冷却 (秒)</label><input name="cooldown_seconds" type="number" min="60" max="86400" class="input mono" value="${s.cooldown_seconds || 1800}" /></div>
-              <div class="field"><label>根因收敛最少链路数</label><input name="root_cause_min_links" type="number" min="2" max="20" class="input mono" value="${s.root_cause_min_links || 2}" /></div>
-            </div>
-            <div style="border-top:1px solid var(--border);margin:6px 0 4px;padding-top:12px">
-              <div style="font-size:13px;font-weight:600;margin-bottom:4px">警告与异常判定参数（近 5 分钟滑动窗口）</div>
-              <div class="field-hint" style="margin-bottom:10px">延迟默认采用 5 分钟中位数，避免单次高延迟毛刺或偶发 1 次超时直接误报。</div>
+          <div class="settings-grid">
+            <form id="alertPolicyForm" class="panel-card">
+              <h4>触发策略与通知看板链接</h4>
+              <label class="switch-row" style="cursor:pointer">
+                <div><div style="font-size:13px;font-weight:500">启用全局告警通知</div><div class="field-hint">关闭后暂停自动异常/恢复推送（仍可手动点击上方测试按钮）</div></div>
+                <input type="checkbox" name="enabled" ${s.enabled !== false ? 'checked' : ''} />
+              </label>
+              <div class="form-row2">
+                <div class="field"><label>防抖连错次数</label><input name="fail_streak" type="number" min="1" max="20" class="input mono" value="${s.fail_streak || 3}" /></div>
+                <div class="field"><label>恢复确认次数</label><input name="recover_streak" type="number" min="1" max="20" class="input mono" value="${s.recover_streak || 3}" /></div>
+              </div>
+              <div class="field-hint" style="margin-top:-6px">连错次数仅在该链路收到新样本时累加，不会被其他节点上报加速。</div>
+              <div class="form-row2">
+                <div class="field"><label>同告警冷却 (秒)</label><input name="cooldown_seconds" type="number" min="60" max="86400" class="input mono" value="${s.cooldown_seconds || 1800}" /></div>
+                <div class="field"><label>根因收敛最少链路数</label><input name="root_cause_min_links" type="number" min="2" max="20" class="input mono" value="${s.root_cause_min_links || 2}" /></div>
+              </div>
+              <div class="field">
+                <label>通知消息内「看板」跳转域名（可选）</label>
+                <input name="domain" class="input mono" value="${esc(state.data.domain || '')}" placeholder="如：link.example.com" />
+              </div>
+              <div style="display:flex;justify-content:flex-end;margin-top:auto"><button type="submit" class="btn solid">保存触发策略</button></div>
+            </form>
+
+            <form id="alertThresholdForm" class="panel-card">
+              <div>
+                <h4>警告与异常判定参数（近 5 分钟滑动窗口）</h4>
+                <div class="field-hint" style="margin-top:4px">延迟默认采用 5 分钟中位数，避免单次毛刺或偶发 1 次超时直接误报。</div>
+              </div>
               <div class="form-row2">
                 <div class="field">
                   <label>延迟抗波动算法</label>
                   <select name="latency_mode" id="alertLatencyModeSel" class="select">
-                    <option value="median_5m" ${(s.latency_mode || 'median_5m') === 'median_5m' ? 'selected' : ''}>近 5 分钟中位数（推荐抗毛刺）</option>
+                    <option value="median_5m" ${(s.latency_mode || 'median_5m') === 'median_5m' ? 'selected' : ''}>近 5 分钟中位数（推荐）</option>
                     <option value="ratio_5m" ${s.latency_mode === 'ratio_5m' ? 'selected' : ''}>近 5 分钟超阈值占比</option>
                     <option value="p75_5m" ${s.latency_mode === 'p75_5m' ? 'selected' : ''}>近 5 分钟 P75 分位数</option>
-                    <option value="avg_90s" ${s.latency_mode === 'avg_90s' ? 'selected' : ''}>近 90 秒算术平均（旧版口径）</option>
+                    <option value="avg_90s" ${s.latency_mode === 'avg_90s' ? 'selected' : ''}>近 90 秒均值（旧版）</option>
                   </select>
                 </div>
                 <div class="field"><label>延迟判定最少样本数</label><input name="latency_min_samples" type="number" min="1" max="20" class="input mono" value="${s.latency_min_samples ?? 3}" /></div>
               </div>
-              <div class="form-row2" id="alertLatencyRatioRow" style="${s.latency_mode === 'ratio_5m' ? '' : 'display:none'}">
-                <div class="field"><label>超阈值样本占比 (%)</label><input name="latency_ratio_pct" type="number" min="10" max="100" step="1" class="input mono" value="${s.latency_ratio_pct ?? 60}" /><div class="field-hint">近 5 分钟内超过告警/异常延迟的样本达到该比例时触发</div></div>
-                <div></div>
+              <div class="field" id="alertLatencyRatioRow" style="${s.latency_mode === 'ratio_5m' ? '' : 'display:none'}">
+                <label>超阈值样本占比 (%)</label>
+                <input name="latency_ratio_pct" type="number" min="10" max="100" step="1" class="input mono" value="${s.latency_ratio_pct ?? 60}" />
+                <div class="field-hint">近 5 分钟内超过告警/异常延迟的样本达到该比例时触发</div>
               </div>
               <div class="form-row2">
-                <div class="field"><label>连续探测失败判异常次数</label><input name="consec_fail_error" type="number" min="1" max="10" class="input mono" value="${s.consec_fail_error ?? 2}" /><div class="field-hint">最新连续失败达到此次数直接判异常（设 1 则单次超时即异常）</div></div>
-                <div class="field"><label>探测失败率生效最少样本</label><input name="fail_min_samples" type="number" min="1" max="30" class="input mono" value="${s.fail_min_samples ?? 4}" /></div>
+                <div class="field"><label>连败判异常次数</label><input name="consec_fail_error" type="number" min="1" max="10" class="input mono" value="${s.consec_fail_error ?? 2}" /></div>
+                <div class="field"><label>失败率生效最少样本</label><input name="fail_min_samples" type="number" min="1" max="30" class="input mono" value="${s.fail_min_samples ?? 4}" /></div>
               </div>
               <div class="form-row2">
                 <div class="field"><label>告警探测失败率 (%)</label><input name="warn_fail_pct" type="number" min="1" max="100" step="0.5" class="input mono" value="${s.warn_fail_pct ?? 5}" /></div>
@@ -3861,17 +3873,14 @@
                 <div class="field"><label>告警 ICMP 丢包率 (%)</label><input name="warn_icmp_pct" type="number" min="1" max="100" step="0.5" class="input mono" value="${s.warn_icmp_pct ?? 15}" /></div>
                 <div class="field"><label>异常 ICMP 丢包率 (%)</label><input name="err_icmp_pct" type="number" min="1" max="100" step="0.5" class="input mono" value="${s.err_icmp_pct ?? 30}" /></div>
               </div>
-              <div class="form-row2">
-                <div class="field"><label>ICMP 丢包生效最少发包数</label><input name="icmp_min_sent" type="number" min="3" max="100" class="input mono" value="${s.icmp_min_sent ?? 12}" /><div class="field-hint">探针单次默认发 3 个 ICMP 包，12 包约等于 4 轮探测</div></div>
-                <div></div>
+              <div class="field">
+                <label>ICMP 丢包生效最少发包数</label>
+                <input name="icmp_min_sent" type="number" min="3" max="100" class="input mono" value="${s.icmp_min_sent ?? 12}" />
+                <div class="field-hint">连败设 1 则单次超时即异常；ICMP 12 包约等于 4 轮探测</div>
               </div>
-            </div>
-            <div class="field">
-              <label>通知消息内「看板」跳转域名（可选）</label>
-              <input name="domain" class="input mono" value="${esc(state.data.domain || '')}" placeholder="如：link.example.com" />
-            </div>
-            <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn solid">保存触发策略</button></div>
-          </form>
+              <div style="display:flex;justify-content:flex-end;margin-top:auto"><button type="submit" class="btn solid">保存判定参数</button></div>
+            </form>
+          </div>
         `;
         document.getElementById('testAllNotifyBtn').onclick = e => runTest('all', e.currentTarget);
         document.getElementById('testTgBtn').onclick = e => runTest('telegram', e.currentTarget);
@@ -3921,7 +3930,8 @@
           } catch (err) { showToast(err.message, 'err'); }
         };
         const policyForm = document.getElementById('alertPolicyForm');
-        enhanceSelects(policyForm);
+        const thresholdForm = document.getElementById('alertThresholdForm');
+        enhanceSelects(thresholdForm);
         const latModeSel = document.getElementById('alertLatencyModeSel');
         const latRatioRow = document.getElementById('alertLatencyRatioRow');
         if (latModeSel && latRatioRow) {
@@ -3939,6 +3949,17 @@
               recover_streak: Number(fd.get('recover_streak')),
               cooldown_seconds: Number(fd.get('cooldown_seconds')),
               root_cause_min_links: Number(fd.get('root_cause_min_links')),
+              domain: fd.get('domain'),
+            });
+            showToast('告警触发策略已保存');
+            await fetchData(); renderAdminBody(false);
+          } catch (err) { showToast(err.message, 'err'); }
+        };
+        thresholdForm.onsubmit = async e => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            await apiPost('/api/admin/notifications', {
               latency_mode: fd.get('latency_mode'),
               latency_min_samples: Number(fd.get('latency_min_samples')),
               latency_ratio_pct: Number(fd.get('latency_ratio_pct')),
@@ -3949,9 +3970,8 @@
               warn_icmp_pct: Number(fd.get('warn_icmp_pct')),
               err_icmp_pct: Number(fd.get('err_icmp_pct')),
               icmp_min_sent: Number(fd.get('icmp_min_sent')),
-              domain: fd.get('domain'),
             });
-            showToast('告警触发策略已保存');
+            showToast('警告与异常判定参数已保存');
             await fetchData(); renderAdminBody(false);
           } catch (err) { showToast(err.message, 'err'); }
         };
