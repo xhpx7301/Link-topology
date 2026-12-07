@@ -3536,6 +3536,14 @@
       </div>`;
     }
 
+    function renderLinkProbePort(port = 443) {
+      return `<div class="field">
+        <label for="linkProbePort">真实探测端口</label>
+        <input id="linkProbePort" name="probePort" type="number" min="0" max="65535" class="input mono" value="${esc(port)}" aria-describedby="linkProbePortHint" required />
+        <div id="linkProbePortHint" class="field-hint">填探针访问被探测地址时使用的端口。经过端口转发时填公网映射端口。纯 ICMP 自动设为 0。</div>
+      </div>`;
+    }
+
     function setupLinkProbeFields(form, nodes) {
       const { src, dst, probeNode, probeHost, probeIpv6, probeMode, probePort, probeIcmp, method } = form.elements;
       const addressHint = form.querySelector('#probeHostHint');
@@ -3573,9 +3581,13 @@
         addressHint.textContent = preset
           ? `填写「${endpoint.name}」的探测地址。已保存 ${preset}，探测端口 ${endpoint.targetPort} 单独填写。`
           : `填写「${endpoint.name}」供探针访问的 IP 或域名，端口单独填写。`;
+        const port = probePort.valueAsNumber;
+        const host = family === 'IPv6' && !address.startsWith('[') ? `[${address}]` : address;
+        const dialTarget = address && !icmpOnly && Number.isInteger(port) && port >= 1 && port <= 65535
+          ? `${host}:${port}` : (address || endpoint.name);
         routeHint.textContent = runner.kind === 'target'
           ? '请选择一台已部署探针的 VPS 发起探测。'
-          : `实际探测方向：${runner.name} → ${address || endpoint.name}`;
+          : `实际探测方向：${runner.name} → ${dialTarget}`;
         familyHint.textContent = family
           ? `已识别为 ${family} 地址，探针使用该地址族。`
           : probeIpv6.checked
@@ -3584,7 +3596,7 @@
       };
       form.addEventListener('change', e => {
         if (e.target === probeIpv6) domainIpv6 = probeIpv6.checked;
-        if ([src, dst, probeNode, probeMode, probeIpv6].includes(e.target)) sync();
+        if ([src, dst, probeNode, probeMode, probePort, probeIpv6].includes(e.target)) sync();
       });
       probeHost.addEventListener('input', sync);
       sync();
@@ -3656,7 +3668,7 @@
               <input id="linkProbeHost" name="probeHost" class="input mono" value="${esc(l.probeHost || '')}" placeholder="如：198.51.100.10" aria-describedby="probeHostHint" />
               <div id="probeHostHint" class="field-hint link-probe-hint"></div>
             </div>
-            <div class="field"><label>真实探测端口（ICMP 模式填 0）</label><input name="probePort" type="number" min="0" max="65535" class="input mono" value="${l.probeMode==='icmp' ? 0 : (l.probePort ?? 443)}" required /></div>
+            ${renderLinkProbePort(l.probeMode === 'icmp' ? 0 : l.probePort ?? 443)}
           </div>
           <div class="form-row2">
             <div class="field">
@@ -3766,7 +3778,7 @@
               <input id="linkProbeHost" name="probeHost" class="input mono" placeholder="如：198.51.100.10 或 ddns.example.com" aria-describedby="probeHostHint" required />
               <div id="probeHostHint" class="field-hint link-probe-hint"></div>
             </div>
-            <div class="field"><label>探测端口（ICMP 模式填 0）</label><input name="probePort" id="addProbePort" type="number" min="0" max="65535" class="input mono" value="443" required /></div>
+            ${renderLinkProbePort()}
           </div>
           <div class="form-row2">
             <div class="field"><label>所属分组</label><select name="chain" class="select">${chainOpts}</select></div>
