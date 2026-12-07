@@ -231,7 +231,9 @@
       background: color-mix(in srgb, var(--err) 10%, var(--card));
     }
     .alert-item { display: flex; align-items: center; gap: 8px; line-height: 1.5; }
+    .ix-failover-strip { flex: 1 0 100%; min-width: 0; display: grid; gap: 6px; }
     .ix-failover-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 12px; }
+    .ix-failover-row .pill { padding: 3px 8px; }
 
     .canvas-card {
       border-radius: 16px; border: 1px solid var(--border); background: var(--card); overflow: hidden;
@@ -796,7 +798,6 @@
       </div>
 
       <div id="alertBanner" class="alert-banner hidden"></div>
-      <section id="ixFailoverPanel" class="panel-card hidden" aria-label="IX 主备切换"></section>
 
       <section id="canvasCard" class="canvas-card">
         <div id="editBar" class="edit-bar hidden">
@@ -825,6 +826,7 @@
             <button id="targetToggleBtn" class="btn">显示 IP 与端口</button>
             <span id="graphCount" class="pill mono" style="color:var(--muted)">节点 0 · 实测链路 0</span>
           </div>
+          <div id="ixFailoverPanel" class="ix-failover-strip hidden" role="group" aria-label="专线运行状态"></div>
         </div>
         <div class="dot-grid-wrap">
           <div id="canvasBgImg" class="canvas-bg-img hidden"></div>
@@ -4596,12 +4598,11 @@
 
     function renderIxFailover() {
       const panel = document.getElementById('ixFailoverPanel');
-      const groups = (state.data.ixFailover || []).filter(group => state.chain === 'all' || state.chain === group.chain);
+      const groups = state.chain === 'all' ? [] : (state.data.ixFailover || []).filter(group => group.chain === state.chain);
       panel.classList.toggle('hidden', !groups.length);
-      if (!groups.length) return;
       const statusText = { up: '可用', checking: '确认中', down: '异常' };
       const statusColor = { up: 'ok', checking: 'unknown', down: 'error' };
-      panel.innerHTML = `<h4>IX 主备切换</h4>${groups.map(group => {
+      panel.innerHTML = groups.map(group => {
         const leg = side => {
           const status = group.stale ? '' : group[`${side}_health`];
           return `<span class="pill" style="color:${stCol(statusColor[status])}">${side === 'primary' ? '主线' : '备线'} ${esc(group[`${side}_name`])} · ${statusText[status] || '未知'}</span>`;
@@ -4615,7 +4616,7 @@
         return `<div class="ix-failover-row"><strong>${esc(group.stale ? '当前线路未知' : active)}</strong>${leg('primary')}${leg('backup')}
           <span class="pill">${group.mode === 'auto' ? '自动切换' : '观察模式'}</span>
           ${guidance ? `<span class="field-hint">${guidance}</span>` : ''}</div>`;
-      }).join('')}`;
+      }).join('');
     }
 
     function renderAll() {
