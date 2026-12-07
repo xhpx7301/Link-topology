@@ -673,6 +673,11 @@
     .panel-card h4 { margin: 0; font-size: 14px; }
     .alert-guide p { margin: 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
     .alert-guide strong { color: var(--fg); }
+    .link-policy-panel > summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+    .link-policy-options { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+    .link-policy-list { display: grid; gap: 6px; max-height: 240px; overflow: auto; overscroll-behavior: contain; }
+    .link-policy-list .switch-row { cursor: pointer; }
+    .link-policy-list strong { font-size: 13px; overflow-wrap: anywhere; }
     .latency-guide summary { cursor: pointer; color: var(--primary); font-weight: 600; }
     .latency-guide dl { margin: 8px 0 0; }
     .latency-guide dt { margin-top: 6px; color: var(--fg); font-weight: 600; }
@@ -785,6 +790,7 @@
           <span class="pill"><span class="dot" style="background:var(--warn)"></span>告警 <strong id="cntWarn" class="mono" style="color:var(--warn)">0</strong></span>
           <span class="pill"><span class="dot" style="background:var(--err)"></span>异常 <strong id="cntErr" class="mono" style="color:var(--err)">0</strong></span>
           <span class="pill"><span class="dot" style="background:var(--muted)"></span>未知 <strong id="cntUnk" class="mono" style="color:var(--muted)">0</strong></span>
+          <span id="cntObservingPill" class="pill hidden"><span class="dot" style="background:var(--primary)"></span>仅监测 <strong id="cntObserving" class="mono" style="color:var(--primary)">0</strong></span>
           <span id="updateMeta" class="mono" style="color:var(--muted)"></span>
         </div>
       </div>
@@ -1222,11 +1228,15 @@
       return results;
     }
 
-    const stCol = s => s === 'error' ? 'var(--err)' : s === 'warning' ? 'var(--warn)' : s === 'ok' ? 'var(--ok)' : 'var(--muted)';
-    const stLbl = s => s === 'error' ? '异常' : s === 'warning' ? '告警' : s === 'ok' ? '正常' : '未知';
+    const stCol = s => ({ error: 'var(--err)', warning: 'var(--warn)', ok: 'var(--ok)', observing: 'var(--primary)' }[s] || 'var(--muted)');
+    const stLbl = s => ({ error: '异常', warning: '告警', ok: '正常', observing: '仅监测' }[s] || '未知');
+    const linkPolicyLabel = l => l.alertMode === 'observe' ? '仅监测' : l.alertMode === 'consecutive'
+      ? `连续失败 ${l.alertConsecutiveFailures ?? 4} 次` : '标准判定';
     const rttColor = l => {
-      if (!l || l.status === 'unknown') return 'var(--muted)';
-      if (l.status === 'error' || l.current === null) return 'var(--err)';
+      if (!l || l.status === 'unknown' || l.status === 'observing') return 'var(--muted)';
+      if (l.status === 'error') return 'var(--err)';
+      if (l.alertMode === 'consecutive') return l.current === null ? 'var(--muted)' : 'var(--ok)';
+      if (l.current === null) return 'var(--err)';
       if (l.status === 'warning') return 'var(--warn)';
       const cur = Number(l.current || 0), warn = Number(l.warnMs || 0);
       const ratio = warn > 0 ? cur / warn : 0;
@@ -1637,9 +1647,10 @@
 
     function computeNodeStatuses(activeNodes, links) {
       const map = {};
+      const evaluated = links.filter(l => l.alertMode !== 'observe');
       activeNodes.forEach(n => {
-        const rel = links.filter(l => l.src === n.id || l.dst === n.id);
-        const inb = links.filter(l => l.dst === n.id);
+        const rel = evaluated.filter(l => l.src === n.id || l.dst === n.id);
+        const inb = rel.filter(l => l.dst === n.id);
         if (!rel.length || rel.every(l => l.status === 'unknown')) map[n.id] = 'unknown';
         else if (inb.length > 0 && inb.every(l => l.status === 'error')) map[n.id] = 'error';
         else if (rel.some(l => l.status === 'error')) map[n.id] = n.entry ? 'warning' : 'error';
@@ -2202,9 +2213,10 @@
       const q = (state.detailQuery || '').trim().toLowerCase();
       let list = realLinks.filter(l => {
         if (state.chain === 'all' && state.detailChain !== 'all' && l.chain !== state.detailChain) return false;
-        if (state.detailFilter === 'abnormal' && l.status === 'ok') return false;
+        if (state.detailFilter === 'abnormal' && (l.status === 'ok' || l.alertMode === 'observe')) return false;
         if (state.detailFilter === 'loss' && !hasProbeLoss(l)) return false;
         if (state.detailFilter === 'muted' && l.alertEnabled !== false) return false;
+        if (state.detailFilter === 'observe' && l.alertMode !== 'observe') return false;
         if (q) {
           const s = nodes[l.src], d = nodes[l.dst];
           const hay = `${s?.name||''} ${d?.name||''} ${s?.id||''} ${d?.id||''} ${l.method||''} ${chainName(l.chain)} ${l.port||''}`.toLowerCase();
@@ -2255,14 +2267,16 @@
         ? realLinks.filter(l => l.chain === state.detailChain)
         : realLinks;
       const cntAll = scopedReal.length;
-      const cntAbn = scopedReal.filter(l => l.status !== 'ok').length;
+      const cntAbn = scopedReal.filter(l => l.status !== 'ok' && l.alertMode !== 'observe').length;
       const cntLoss = scopedReal.filter(hasProbeLoss).length;
       const cntMute = scopedReal.filter(l => l.alertEnabled === false).length;
+      const cntObserve = scopedReal.filter(l => l.alertMode === 'observe').length;
       const fDefs = [
         { id: 'all', label: '全部', cnt: cntAll },
         { id: 'abnormal', label: '异常 / 告警', cnt: cntAbn },
         { id: 'loss', label: '有丢包 / 失败', cnt: cntLoss },
         ...(cntMute > 0 || state.detailFilter === 'muted' ? [{ id: 'muted', label: '已静音', cnt: cntMute }] : []),
+        ...(cntObserve > 0 || state.detailFilter === 'observe' ? [{ id: 'observe', label: '仅监测', cnt: cntObserve }] : []),
       ];
       const fBox = document.getElementById('detailFilters');
       fBox.innerHTML = fDefs.map(f => `
@@ -2331,8 +2345,9 @@
       };
       const groupSummaryHtml = items => {
         const ok = items.filter(x => x.status === 'ok').length;
-        const bad = items.length - ok;
-        return `<span class="mono" style="font-size:11.5px;color:var(--muted)">${items.length} 条 · <span style="color:var(--ok)">正常 ${ok}</span>${bad ? ` · <span style="color:var(--warn)">异常/告警 ${bad}</span>` : ''}</span>`;
+        const observe = items.filter(x => x.alertMode === 'observe').length;
+        const bad = items.length - ok - observe;
+        return `<span class="mono" style="font-size:11.5px;color:var(--muted)">${items.length} 条 · <span style="color:var(--ok)">正常 ${ok}</span>${bad ? ` · <span style="color:var(--warn)">异常/告警 ${bad}</span>` : ''}${observe ? ` · 仅监测 ${observe}` : ''}</span>`;
       };
 
       const grid = document.getElementById('cardsGrid');
@@ -3004,7 +3019,7 @@
             <span class="pill" style="color:${col}"><span class="dot" style="background:${col}"></span>当前状态：${stLbl(l.status)}</span>
             ${l.alertEnabled === false ? '<span class="mute-tag">🔕 告警已静音</span>' : ''}
           </div>
-          <span style="color:var(--muted)">告警 ≥${l.warnMs}ms / 异常 ≥${l.errMs}ms</span>
+          <span style="color:var(--muted)">${l.alertMode ? linkPolicyLabel(l) : `告警 ≥${l.warnMs}ms / 异常 ≥${l.errMs}ms`}</span>
         </div>
         <div class="kpi-grid">
           <div class="kpi-box"><div class="k-lbl">${esc(l.method)} 耗时 (近 90s)</div><div class="k-val mono" style="color:${col}">${l.status==='unknown'?'--':(l.current===null?'超时':l.current+' ms')}</div><div class="k-sub">近 5 分钟失败率 ${l.recentFail.toFixed(2)}%</div></div>
@@ -3752,7 +3767,7 @@
             <td role="cell" data-label="分组">${esc(chainName(l.chain))}</td>
             <td role="cell" data-label="被探测地址" class="mono">${targetDisp}</td>
             <td role="cell" data-label="方式">${esc(l.method)} ${l.probeIpv6?'· v6':''} ${l.probeMode !== 'icmp' && l.probeIcmp === false ? '· ICMP 已关闭' : ''}</td>
-            <td role="cell" data-label="阈值 (警/异)" class="mono admin-link-threshold">${l.warnMs} / ${l.errMs} ms</td>
+            <td role="cell" data-label="判定策略" class="mono admin-link-threshold">${l.alertMode ? linkPolicyLabel(l) : `${l.warnMs} / ${l.errMs} ms`}</td>
             <td role="cell" data-label="状态"><span style="color:${col}">${status}</span> ${!l.probePaused && l.alertEnabled === false ? '<span class="mute-tag">静音</span>' : ''}</td>
             <td role="cell">
               <div class="admin-row-actions">
@@ -3770,7 +3785,7 @@
           </div>
           <div class="tbl-wrap admin-data-wrap">
             <table class="tbl admin-data-table" role="table">
-              <thead role="rowgroup"><tr role="row"><th scope="col">链路</th><th scope="col">分组</th><th scope="col">被探测地址</th><th scope="col">方式</th><th scope="col">阈值 (警/异)</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+              <thead role="rowgroup"><tr role="row"><th scope="col">链路</th><th scope="col">分组</th><th scope="col">被探测地址</th><th scope="col">方式</th><th scope="col">判定策略</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
               <tbody role="rowgroup">${rows || '<tr role="row"><td role="cell" colspan="7" style="text-align:center;color:var(--muted)">暂无匹配的链路</td></tr>'}</tbody>
             </table>
           </div>
@@ -3925,6 +3940,15 @@
       if (state.adminTab === 'notify') {
         const s = state.data.alertSettings || {};
         const ch = state.data.alertChannels || {};
+        const policyRows = configuredLinks.map(l => {
+          const src = state.data.nodes[l.src]?.name || l.src;
+          const dst = state.data.nodes[l.dst]?.name || l.dst;
+          return `<label class="switch-row" data-link-policy-row="${esc(l.id)}">
+            <div><strong>${esc(src)} → ${esc(dst)}</strong><div class="field-hint">${esc(chainName(l.chain))} · ${esc(l.method)}${l.probePaused ? ' · 已暂停' : ''}</div></div>
+            <span class="pill" style="margin-left:auto">${linkPolicyLabel(l)}</span>
+            <input type="checkbox" name="ids" value="${esc(l.id)}" />
+          </label>`;
+        }).join('');
         const runTest = async (channel, btnEl) => {
           const orig = btnEl.textContent;
           btnEl.disabled = true; btnEl.textContent = '发送中…';
@@ -4018,10 +4042,41 @@
 
           <section class="panel-card alert-guide" aria-labelledby="alertGuideTitle">
             <h4 id="alertGuideTitle">链路告警怎么触发</h4>
-            <p><strong>先判定链路状态。</strong> 延迟、探测失败率或 ICMP 丢包率达到对应阈值，就会判为警告或异常，异常优先。探测连续失败达到设定次数（默认 2 次）时，也会直接判为异常。</p>
+            <p><strong>标准判定。</strong> 延迟、探测失败率或 ICMP 丢包率达到对应阈值，就会判为警告或异常，异常优先。探测连续失败达到设定次数（默认 2 次）时，也会直接判为异常。</p>
             <p><strong>再确认是否推送。</strong> 同一链路每有一个新样本，若仍判为警告或异常就累计 1 次，判为正常则清零。达到「防抖连错次数」后首次推送。告警后，连续判为正常达到「恢复确认次数」就推送恢复。</p>
             <p><strong>按默认设置举例。</strong> 近 5 分钟 10 轮 TCP 探测中有 2 轮分散失败，失败率为 20%，达到 12% 的警告阈值。即使后续一轮探测成功，只要窗口内的失败率仍达标，防抖也会继续累计，满 4 次才首次推送。</p>
           </section>
+
+          <details id="linkAlertPolicyDetails" class="panel-card link-policy-panel">
+            <summary>链路判定策略</summary>
+            <form id="linkAlertPolicyForm" class="link-policy-options">
+              <div class="field-hint">跨境等波动频繁的链路可设为「仅连续失败」，连续失败达到选定次数时判为异常，推送沿用防抖。选择「仅监测」会保留探测记录，并排除链路告警和根因收敛。探针失联由探针上报单独判断。</div>
+              <div class="form-row2">
+                <div class="field">
+                  <label for="linkPolicyMode">应用判定方式</label>
+                  <select id="linkPolicyMode" name="mode" class="select">
+                    <option value="standard">标准判定</option>
+                    <option value="consecutive">仅连续失败</option>
+                    <option value="observe">仅监测（排除告警）</option>
+                  </select>
+                </div>
+                <div id="linkPolicyCountField" class="field hidden">
+                  <label for="linkPolicyCount">连续失败次数</label>
+                  <input id="linkPolicyCount" name="consecutiveFailures" type="number" min="1" max="10" value="4" class="input mono" required disabled />
+                </div>
+              </div>
+              <div class="field">
+                <label for="linkPolicySearch">搜索并勾选链路</label>
+                <input type="search" id="linkPolicySearch" class="input" placeholder="节点名称、分组或链路 ID" />
+              </div>
+              <div id="linkPolicyList" class="link-policy-list">${policyRows}</div>
+              <div id="linkPolicyEmpty" class="field-hint ${policyRows ? 'hidden' : ''}">没有匹配的链路</div>
+              <div style="display:flex;align-items:center;justify-content:flex-end;gap:12px">
+                <span id="linkPolicySelected" class="field-hint" role="status">已选 0 条</span>
+                <button type="submit" class="btn solid" disabled>应用到选中链路</button>
+              </div>
+            </form>
+          </details>
 
           <div class="settings-grid">
             <form id="alertPolicyForm" class="panel-card">
@@ -4054,7 +4109,7 @@
             <form id="alertThresholdForm" class="panel-card">
               <div>
                 <h4>警告与异常判定参数（近 5 分钟滑动窗口）</h4>
-                <div class="field-hint" style="margin-top:4px">延迟判定使用成功探测的延迟样本。每条链路的告警与异常延迟阈值可在「链路与探测目标」中设置。</div>
+                <div class="field-hint" style="margin-top:4px">这些参数用于标准判定。延迟判定使用成功探测的样本，链路的延迟阈值可在「链路与探测目标」中设置。</div>
               </div>
               <div class="form-row2">
                 <div class="field">
@@ -4156,6 +4211,58 @@
         };
         const policyForm = document.getElementById('alertPolicyForm');
         const thresholdForm = document.getElementById('alertThresholdForm');
+        const linkPolicyForm = document.getElementById('linkAlertPolicyForm');
+        const linkPolicyMode = document.getElementById('linkPolicyMode');
+        const linkPolicyCount = document.getElementById('linkPolicyCount');
+        const linkPolicyRows = [...linkPolicyForm.querySelectorAll('[data-link-policy-row]')];
+        const linkPolicySave = linkPolicyForm.querySelector('button[type="submit"]');
+        let savingLinkPolicy = false;
+        enhanceSelects(linkPolicyForm);
+        linkPolicyMode.onchange = () => {
+          const consecutive = linkPolicyMode.value === 'consecutive';
+          document.getElementById('linkPolicyCountField').classList.toggle('hidden', !consecutive);
+          linkPolicyCount.disabled = !consecutive;
+        };
+        document.getElementById('linkPolicySearch').oninput = e => {
+          const query = e.target.value.trim().toLowerCase();
+          let matches = 0;
+          for (const row of linkPolicyRows) {
+            const matched = `${row.dataset.linkPolicyRow} ${row.textContent}`.toLowerCase().includes(query);
+            row.classList.toggle('hidden', !matched);
+            if (matched) matches++;
+          }
+          document.getElementById('linkPolicyEmpty').classList.toggle('hidden', matches > 0);
+        };
+        const updateLinkSelection = () => {
+          const count = new FormData(linkPolicyForm).getAll('ids').length;
+          document.getElementById('linkPolicySelected').textContent = `已选 ${count} 条`;
+          linkPolicySave.disabled = savingLinkPolicy || !count;
+        };
+        document.getElementById('linkPolicyList').onchange = updateLinkSelection;
+        linkPolicyForm.onsubmit = async e => {
+          e.preventDefault();
+          const fd = new FormData(linkPolicyForm);
+          const ids = fd.getAll('ids');
+          if (!ids.length || savingLinkPolicy) return;
+          const mode = fd.get('mode');
+          savingLinkPolicy = true;
+          updateLinkSelection();
+          try {
+            const result = await apiPost('/api/topology/link/alert-policy', { ids, mode,
+              ...(mode === 'consecutive' ? { consecutiveFailures: Number(fd.get('consecutiveFailures')) } : {}),
+            });
+            showToast(result.changed ? `已更新 ${result.changed} 条链路的判定策略` : '所选链路已使用该策略');
+            await fetchData();
+            if (state.adminOpen && state.adminTab === 'notify') {
+              renderAdminBody(false);
+              document.getElementById('linkAlertPolicyDetails').open = true;
+            }
+          } catch (err) {
+            showToast(err.message, 'err');
+            savingLinkPolicy = false;
+            if (linkPolicyForm.isConnected) updateLinkSelection();
+          }
+        };
         enhanceSelects(thresholdForm);
         const latModeSel = document.getElementById('alertLatencyModeSel');
         const latRatioRow = document.getElementById('alertLatencyRatioRow');
@@ -4521,6 +4628,9 @@
       document.getElementById('cntWarn').textContent = realLinks.filter(l => l.status === 'warning').length;
       document.getElementById('cntErr').textContent = realLinks.filter(l => l.status === 'error').length;
       document.getElementById('cntUnk').textContent = realLinks.filter(l => l.status === 'unknown').length;
+      const observing = realLinks.filter(l => l.status === 'observing').length;
+      document.getElementById('cntObserving').textContent = observing;
+      document.getElementById('cntObservingPill').classList.toggle('hidden', !observing);
       document.getElementById('updateMeta').textContent = `更新于 ${state.data.now_cst} UTC+8`;
 
       const banner = document.getElementById('alertBanner');
