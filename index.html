@@ -256,7 +256,10 @@
     }
     .layout-settings-panel form { min-height: 0; margin-top: 10px; }
     .layout-settings-fields { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-    .layout-node-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+    .layout-node-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; }
+    .layout-node-picker .cselect-btn, .layout-node-picker > .btn { min-height: 36px; }
+    .layout-node-picker > .btn:disabled { opacity: .55; cursor: default; }
+    .layout-settings-fields .cselect-menu { position: static; margin-top: 6px; box-shadow: none; }
     .layout-settings-panel .form-footer { flex-shrink: 0; }
     .layout-settings-panel [role="status"]:empty { display: none; }
     @media (min-width: 900px) {
@@ -343,7 +346,9 @@
       cursor: pointer; text-align: left; transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
     .cselect.inline .cselect-btn { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
-    .cselect-btn:hover, .cselect.open .cselect-btn { border-color: var(--primary); }
+    .cselect-btn:hover:not(:disabled), .cselect.open .cselect-btn { border-color: var(--primary); }
+    .cselect-btn:disabled { opacity: .6; cursor: default; }
+    .layout-settings-fields .cselect-lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .cselect.open .cselect-btn { box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
     .cselect-btn svg { flex-shrink: 0; color: var(--muted); transition: transform 0.15s ease; }
     .cselect.open .cselect-btn svg { transform: rotate(180deg); color: var(--primary); }
@@ -354,6 +359,12 @@
       display: none; flex-direction: column; gap: 2px;
     }
     .cselect.open .cselect-menu { display: flex; animation: popFade 0.14s cubic-bezier(0.22, 1, 0.36, 1); }
+    .cselect-menu.searchable { gap: 4px; padding: 6px; max-height: none; overflow: visible; }
+    .cselect-results { max-height: min(184px, 24dvh); overflow-y: auto; }
+    .cselect-results .cselect-opt + .cselect-opt { margin-top: 2px; }
+    .cselect-results .cselect-opt span { overflow-wrap: anywhere; }
+    .cselect-results .cselect-opt small { display: block; margin-top: 2px; font-weight: 400; }
+    .cselect-empty { padding: 6px 10px; }
     .cselect-opt {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
       padding: 7px 10px; border-radius: 8px; border: none; background: transparent;
@@ -1509,9 +1520,14 @@
       }
     }
 
+    function setCustomSelectOpen(wrap, open) {
+      wrap.classList.toggle('open', open);
+      wrap.querySelector('.cselect-btn').setAttribute('aria-expanded', String(open));
+    }
+
     function closeAllCustomSelects(except = null) {
       document.querySelectorAll('.cselect.open').forEach(el => {
-        if (el !== except) el.classList.remove('open');
+        if (el !== except) setCustomSelectOpen(el, false);
       });
     }
 
@@ -1534,30 +1550,77 @@
         btn.type = 'button';
         btn.className = 'cselect-btn';
         btn.innerHTML = `<span class="cselect-lbl"></span>${chevSvg}`;
+        btn.setAttribute('aria-expanded', 'false');
+        const label = btn.querySelector('.cselect-lbl');
         const menu = document.createElement('div');
         menu.className = 'cselect-menu';
+        if (sel.id) {
+          menu.id = `${sel.id}Options`;
+          btn.setAttribute('aria-controls', menu.id);
+          const fieldLabel = sel.labels[0];
+          if (fieldLabel?.id) {
+            label.id = `${sel.id}Value`;
+            btn.setAttribute('aria-labelledby', `${fieldLabel.id} ${label.id}`);
+          }
+        }
+        const description = sel.getAttribute('aria-describedby');
+        if (description) btn.setAttribute('aria-describedby', description);
         wrap.appendChild(btn);
         wrap.appendChild(menu);
 
+        const searchable = sel.hasAttribute('data-search-options');
+        const results = searchable ? document.createElement('div') : menu;
+        let search, empty;
+        if (searchable) {
+          search = document.createElement('input');
+          search.type = 'search';
+          search.className = 'input';
+          search.placeholder = sel.dataset.searchOptions;
+          search.setAttribute('aria-label', search.placeholder);
+          search.autocomplete = 'off';
+          results.className = 'cselect-results';
+          empty = document.createElement('div');
+          empty.className = 'field-hint cselect-empty hidden';
+          empty.setAttribute('role', 'status');
+          menu.classList.add('searchable');
+          menu.append(search, results, empty);
+          menu.onclick = e => e.stopPropagation();
+        }
+        const searchKey = value => value.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+        const renderOptions = () => {
+          const query = search ? searchKey(search.value) : '';
+          const options = Array.from(sel.options, (option, index) => ({option, index}));
+          const visible = searchable ? options.filter(({option}) => !option.hidden &&
+            (searchKey(option.textContent).includes(query) || searchKey(option.value).includes(query))) : options;
+          results.innerHTML = visible.map(({option, index}) => `
+            <button type="button" class="cselect-opt ${index === sel.selectedIndex ? 'active' : ''}" data-cidx="${index}" ${option.disabled ? 'disabled' : ''}>
+              <span>${esc(option.textContent)}${searchable ? `<small class="field-hint">${esc(option.value)}</small>` : ''}</span>${index === sel.selectedIndex ? checkSvg : ''}
+            </button>`).join('');
+          if (empty) {
+            empty.classList.toggle('hidden', visible.length > 0);
+            empty.textContent = visible.length ? '' : '没有匹配的节点';
+          }
+        };
         const sync = () => {
           const curOpt = sel.options[sel.selectedIndex] || sel.options[0];
-          btn.querySelector('.cselect-lbl').textContent = curOpt ? curOpt.textContent : '';
-          menu.innerHTML = [...sel.options].map((o, idx) => `
-            <button type="button" class="cselect-opt ${idx === sel.selectedIndex ? 'active' : ''}" data-cidx="${idx}">
-              <span>${esc(o.textContent)}</span>${idx === sel.selectedIndex ? checkSvg : ''}
-            </button>`).join('');
-          menu.querySelectorAll('.cselect-opt').forEach(ob => {
-            ob.onclick = e => {
-              e.stopPropagation();
-              const idx = Number(ob.getAttribute('data-cidx'));
-              if (sel.selectedIndex !== idx) {
-                sel.selectedIndex = idx;
-                sel.dispatchEvent(new Event('change', { bubbles: true }));
-              }
-              sync();
-              wrap.classList.remove('open');
-            };
-          });
+          label.textContent = curOpt ? curOpt.textContent : '';
+          if (searchable && curOpt?.value) label.textContent += ` (${curOpt.value})`;
+          btn.disabled = sel.disabled;
+          if (btn.disabled) setCustomSelectOpen(wrap, false);
+          renderOptions();
+        };
+        results.onclick = e => {
+          const option = e.target.closest('.cselect-opt');
+          if (!option || option.disabled) return;
+          e.stopPropagation();
+          const index = Number(option.dataset.cidx);
+          if (sel.selectedIndex !== index) {
+            sel.selectedIndex = index;
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          sync();
+          setCustomSelectOpen(wrap, false);
+          btn.focus({preventScroll: true});
         };
         sel._syncCSelect = sync;
         sync();
@@ -1565,8 +1628,31 @@
           e.stopPropagation();
           const willOpen = !wrap.classList.contains('open');
           closeAllCustomSelects(wrap);
-          wrap.classList.toggle('open', willOpen);
+          setCustomSelectOpen(wrap, willOpen);
+          if (willOpen && search) {
+            search.value = '';
+            renderOptions();
+            results.scrollTop = 0;
+            search.focus();
+          }
         };
+        if (search) {
+          search.oninput = () => { renderOptions(); results.scrollTop = 0; };
+          search.onkeydown = e => {
+            if (e.isComposing || (e.key !== 'Enter' && e.key !== 'ArrowDown')) return;
+            e.preventDefault();
+            const first = results.querySelector('.cselect-opt:not(:disabled)');
+            if (e.key === 'Enter') first?.click();
+            else first?.focus();
+          };
+          results.onkeydown = e => {
+            if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+            e.preventDefault();
+            const option = e.target.closest('.cselect-opt');
+            const next = e.key === 'ArrowDown' ? option?.nextElementSibling : option?.previousElementSibling || search;
+            next?.focus();
+          };
+        }
       });
     }
 
@@ -5732,7 +5818,7 @@
     });
     window.addEventListener('keydown', e => {
       if (e.key === 'Escape' || e.key === 'Esc' || e.keyCode === 27) {
-        if (actionDialog.open) return;
+        if (actionDialog.open || e.isComposing) return;
         if (state.chainOrderDrag) {
           e.preventDefault();
           state.chainOrderDrag.cancel();
@@ -5743,9 +5829,9 @@
           closeMobileMenu();
           return;
         }
-        const hadOpenSel = document.querySelectorAll('.cselect.open').length > 0;
-        if (hadOpenSel || state.themePopOpen) {
+        if (document.querySelector('.cselect.open') || state.themePopOpen) {
           e.preventDefault();
+          document.activeElement?.closest('.cselect.open')?.querySelector('.cselect-btn')?.focus({preventScroll: true});
           closeAllCustomSelects();
           if (state.themePopOpen) { state.themePopOpen = false; renderThemePopover(); }
           return;
@@ -5960,7 +6046,7 @@
         <form class="form-grid" id="layoutSettingsForm">
           <div class="layout-settings-fields form-grid">
             <div class="field">
-              <label for="layoutStyle">整理方式</label>
+              <label id="layoutStyleLabel" for="layoutStyle">整理方式</label>
               <select name="style" id="layoutStyle" class="select" aria-describedby="layoutStyleHint">
                 ${Object.entries(layoutStyles).map(([id, mode]) =>
                   `<option value="${id}" ${saved.style === id ? 'selected' : ''}>${mode.name}</option>`).join('')}
@@ -5968,11 +6054,10 @@
               <div class="field-hint" id="layoutStyleHint"></div>
             </div>
             <div class="field">
-              <label for="priorityNodePicker">优先节点</label>
+              <label id="priorityNodeLabel" for="priorityNodePicker">优先节点</label>
               <div class="field-hint">同一列的优先节点按列表顺序排在最上方。</div>
-              <input type="search" class="input" id="priorityNodeSearch" placeholder="搜索节点名称或 ID" aria-label="搜索优先节点" aria-controls="priorityNodePicker" autocomplete="off" />
               <div class="layout-node-picker">
-                <select class="select" id="priorityNodePicker"></select>
+                <select class="select" id="priorityNodePicker" data-search-options="搜索节点名称或 ID"></select>
                 <button type="button" class="btn" id="addPriorityNode">添加</button>
               </div>
               <ol id="layoutPriority" class="layout-priority-list" aria-label="优先节点顺序"></ol>
@@ -5988,7 +6073,6 @@
           </div>
         </form>`;
       const form = panel.querySelector('#layoutSettingsForm');
-      const search = form.querySelector('#priorityNodeSearch');
       const picker = form.querySelector('#priorityNodePicker');
       const list = form.querySelector('#layoutPriority');
       const add = form.querySelector('#addPriorityNode');
@@ -6000,17 +6084,18 @@
       const renderStyle = () => {
         form.querySelector('#layoutStyleHint').textContent = layoutStyles[style.value].hint;
       };
-      const searchKey = value => value.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+      enhanceSelects(form);
+      const pickerButton = picker.parentElement.querySelector('.cselect-btn');
       const renderPicker = () => {
-        const query = searchKey(search.value);
         const available = activeNodes.filter(node => !priority.includes(node.id));
-        const matches = available.filter(node => searchKey(node.name).includes(query) || searchKey(node.id).includes(query));
         const selected = picker.value;
-        picker.replaceChildren(...(matches.length
-          ? matches.map(node => new Option(`${node.name} (${node.id})`, node.id))
-          : [new Option(available.length ? '没有匹配的节点' : '无更多可选节点', '')]));
-        if (matches.some(node => node.id === selected)) picker.value = selected;
-        picker.disabled = add.disabled = !matches.length;
+        const placeholder = new Option(available.length ? '选择节点' : '无更多可选节点', '');
+        placeholder.hidden = true;
+        picker.replaceChildren(placeholder, ...available.map(node => new Option(node.name, node.id)));
+        if (available.some(node => node.id === selected)) picker.value = selected;
+        picker.disabled = !available.length;
+        add.disabled = !picker.value;
+        picker._syncCSelect();
       };
       const renderPriority = () => {
         renderPicker();
@@ -6029,17 +6114,12 @@
       };
       panel.querySelector('#closeLayoutSettingsBtn').onclick = closeLayoutSettings;
       style.onchange = renderStyle;
-      search.addEventListener('input', renderPicker);
-      search.addEventListener('keydown', event => {
-        if (event.key !== 'Enter' || event.isComposing) return;
-        event.preventDefault();
-        if (!picker.disabled) picker.focus();
-      });
+      picker.onchange = () => { add.disabled = !picker.value; };
       add.onclick = () => {
         if (!picker.value) return;
         priority.push(picker.value);
         renderPriority();
-        if (add.disabled) search.focus();
+        (pickerButton.disabled ? list.lastElementChild.querySelector('[data-move="remove"]') : pickerButton).focus();
       };
       list.onclick = e => {
         const control = e.target.closest('[data-priority]');
@@ -6051,7 +6131,7 @@
         if (move !== 'remove') priority.splice(next, 0, id);
         renderPriority();
         const moved = list.children[next];
-        (moved?.querySelector(`[data-move="${move}"]:not(:disabled)`) || moved?.querySelector('[data-move="remove"]') || (add.disabled ? search : add)).focus();
+        (moved?.querySelector(`[data-move="${move}"]:not(:disabled)`) || moved?.querySelector('[data-move="remove"]') || pickerButton).focus();
       };
       form.querySelector('#previewArrangementBtn').onclick = () => {
         if (!reference || previousPreview !== state.draftLayout[chain]) reference = state.lastPositions;
@@ -6087,7 +6167,7 @@
       opener.setAttribute('aria-expanded', 'true');
       renderTopology(getVisibleLinks());
       revealLayoutCanvas();
-      style.focus({preventScroll: true});
+      style.parentElement.querySelector('.cselect-btn').focus({preventScroll: true});
     }
 
     function previewLayout(action, arrangement) {
