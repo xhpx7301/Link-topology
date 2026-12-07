@@ -450,6 +450,52 @@ class LinkTopologyTests(unittest.TestCase):
                 conn.close()
             self.assertIsNone(row)
 
+            # Dual-stack display survives updates, activity on either family, and reload.
+            server.record_probe_ip("flag-test", "192.0.*.*")
+            server.record_probe_ip("flag-test", "2001:0db8:*:*")
+            ip_update = {"id": "flag-test", "name": "Dual stack", "displayIps": {
+                "ipv4": "198.51.100.17", "ipv6": "[2001:db9::17]",
+            }}
+            self.assertEqual(req_json("POST", "/api/topology/node/update", ip_update)[0], 200)
+            server.record_probe_ip("flag-test", "203.0.*.*")
+            node = server.load_topology()["nodes"]["flag-test"]
+            self.assertEqual(node["ips"], {"ipv4": "203.0.*.*", "ipv6": "2001:0db8:*:*"})
+            self.assertEqual(node["displayIps"], {"ipv4": "198.51.*.*", "ipv6": "2001:0db9:*:*"})
+            with self.assertRaises(urllib.error.HTTPError) as bad_display:
+                req_json("POST", "/api/topology/node/update", {**ip_update, "displayIps": {"ipv6": "192.0.2.17"}})
+            self.assertEqual(bad_display.exception.code, 400)
+            public_node = server.compute_topology_payload("30m", is_admin=False)["nodes"]["flag-test"]
+            self.assertEqual(public_node["ip"], "")
+            self.assertNotIn("ips", public_node)
+            self.assertNotIn("displayIps", public_node)
+            self.assertEqual(req_json("POST", "/api/topology/node/update", {**ip_update, "displayIps": {}})[0], 200)
+            self.assertEqual(server.load_topology()["nodes"]["flag-test"]["ip"], "203.0.*.*")
+
+            # Endpoint edits keep the probe key and deliver the chosen address family to the new runner.
+            link_add = {"id": "dual-link", "src": "n1", "dst": "n2", "chain": "c1",
+                        "probeHost": "[2001:db8::8]", "probeIpv6": False}
+            self.assertEqual(req_json("POST", "/api/topology/link/add", link_add)[0], 200)
+            _, config = req_json("GET", "/api/probe/config?node=n1", headers=probe_headers)
+            literal = next(target for target in config["targets"] if target["link_id"] == "dual-link")
+            self.assertEqual((literal["host"], literal["ipv6"]), ("2001:db8::8", True))
+            for host, ipv6, expected in (("dual.example.net", True, True), ("dual.example.net", False, False),
+                                         ("192.0.2.8", True, False)):
+                update = {"id": "dual-link", "src": "n2", "dst": "n3", "probeNode": "",
+                          "probeHost": host, "probeIpv6": ipv6, "probeMode": "icmp", "probePort": 443}
+                self.assertEqual(req_json("POST", "/api/topology/link/update", update)[0], 200)
+                _, config = req_json("GET", "/api/probe/config?node=n2", headers=probe_headers)
+                moved, = config["targets"]
+                self.assertEqual((moved["link_id"], moved["host"], moved["ipv6"], moved["port"]),
+                                 ("dual-link", host, expected, 0))
+            _, old_config = req_json("GET", "/api/probe/config?node=n1", headers=probe_headers)
+            self.assertNotIn("dual-link", {target["link_id"] for target in old_config["targets"]})
+            saved = next(link for link in server.load_topology()["links"] if link["id"] == "dual-link")
+            self.assertEqual((saved["src"], saved["dst"], saved["port"]), ("n2", "n3", "ICMP"))
+            for change in ({"dst": "n2"}, {"probeHost": "dual.example.net:443"}, {"probeMode": "tcp", "probePort": 0}):
+                with self.assertRaises(urllib.error.HTTPError) as bad_link:
+                    req_json("POST", "/api/topology/link/update", {"id": "dual-link", **change})
+                self.assertEqual(bad_link.exception.code, 400)
+
             # Favicon endpoints should return 200 SVG
             for fav_path in ("/favicon.ico", "/favicon.svg"):
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}{fav_path}", timeout=5) as resp:
