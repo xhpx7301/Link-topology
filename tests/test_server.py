@@ -200,6 +200,58 @@ class LinkTopologyTests(unittest.TestCase):
         server._evaluate_alerts()
         self.assertTrue(any("探针节点已恢复上报" in d[0] for d in dispatched), dispatched)
 
+    def test_link_policy_controls_status_notifications_and_convergence(self) -> None:
+        now = int(time.time())
+        server.save_config({"alert": {"fail_streak": 1, "recover_streak": 1, "node_offline_seconds": 0}})
+        with server.TOPO_LOCK:
+            server._save_topology_unlocked(server._normalize_topology({
+                "nodes": {key: {"name": key} for key in ("a", "b", "c", "dst")},
+                "links": [
+                    {"id": "observed", "src": "a", "dst": "dst", "alertMode": "observe"},
+                    {"id": "standard", "src": "b", "dst": "dst"},
+                    {"id": "tolerant", "src": "c", "dst": "dst", "alertMode": "consecutive", "alertConsecutiveFailures": 3},
+                ],
+            }))
+        server.insert_samples([
+            (now - 90, "observed", 0, None, 3, 3), (now - 60, "observed", 0, None, 3, 3),
+            (now - 30, "observed", 0, None, 3, 3), (now, "observed", 0, None, 3, 3),
+            (now - 30, "standard", 0, None, 3, 3), (now, "standard", 0, None, 3, 3),
+            (now - 120, "tolerant", 1, 900.0, 3, 3), (now - 90, "tolerant", 1, 850.0, 3, 3),
+            (now - 60, "tolerant", 1, 800.0, 3, 3), (now - 30, "tolerant", 0, None, 3, 3),
+            (now, "tolerant", 0, None, 3, 3),
+        ])
+        payload = server.compute_topology_payload("30m", use_cache=False)
+        links = {link["id"]: link for link in payload["links"]}
+        self.assertEqual(links["observed"]["status"], "observing")
+        self.assertEqual(links["observed"]["recentFail"], 100)
+        self.assertEqual(links["tolerant"]["status"], "ok")
+        self.assertEqual(links["tolerant"]["recentIcmpLoss"], 100)
+        self.assertEqual([(a["type"], a["target"]) for a in payload["alerts"]], [("link", "standard")])
+        server.dispatch_alert = lambda *_args, **_kwargs: None
+        server._evaluate_alerts()
+        self.assertEqual([event["key"] for event in server.list_alert_events()], ["link:standard"])
+        server.insert_samples([(now + 1, "tolerant", 0, None, 3, 3)])
+        payload = server.compute_topology_payload("30m", use_cache=False)
+        self.assertEqual([(a["type"], a["target"]) for a in payload["alerts"]], [("root_cause", "dst")])
+        server._evaluate_alerts()
+        self.assertEqual([event["key"] for event in server.list_alert_events()], ["dst:dst", "link:standard"])
+
+        with server.TOPO_LOCK:
+            topology = server.TOPOLOGY_STATE
+            topology["links"][2].update(alertMode="observe", alertPolicyRev="a" * 16, alertPolicySince=now + 1)
+            server._save_topology_unlocked(topology)
+        server.insert_samples([(now + 2, "standard", 0, None, 3, 3)])
+        server._evaluate_alerts()
+        self.assertEqual([event["key"] for event in server.list_alert_events()], ["dst:dst", "link:standard"])
+        with server.TOPO_LOCK:
+            topology = server.TOPOLOGY_STATE
+            topology["links"][1].update(alertMode="consecutive", alertConsecutiveFailures=8,
+                                        alertPolicyRev="b" * 16, alertPolicySince=now + 2)
+            server._save_topology_unlocked(topology)
+        server.insert_samples([(now + 3, "standard", 1, 15.0, 3, 0)])
+        server._evaluate_alerts()
+        self.assertEqual([event["key"] for event in server.list_alert_events()], ["dst:dst", "link:standard"])
+
     def test_http_api_login_ratelimit_notifications_links_and_cleanup(self) -> None:
         cfg = {
             "session_secret": "test-secret-1234",
@@ -286,6 +338,23 @@ class LinkTopologyTests(unittest.TestCase):
             self.assertEqual((st, add_res["id"]), (200, "n1-n2"))
             added = next(l for l in server.TOPOLOGY_STATE["links"] if l["id"] == "n1-n2")
             self.assertEqual((added["warnMs"], added["errMs"]), (50, 100))
+
+            link_policy_path = "/api/topology/link/alert-policy"
+            for update, status in (
+                ({"ids": ["n1-n2", "missing"], "mode": "observe"}, 409),
+                ({"ids": ["n1-n2"], "mode": "consecutive", "consecutiveFailures": True}, 400),
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    req_json("POST", link_policy_path, update)
+                self.assertEqual(ctx.exception.code, status)
+            self.assertNotIn("alertMode", added)
+            update = {"ids": ["n1-n2"], "mode": "consecutive", "consecutiveFailures": 5}
+            self.assertEqual(req_json("POST", link_policy_path, update)[1]["changed"], 1)
+            self.assertEqual(req_json("POST", link_policy_path, update)[1]["changed"], 0)
+            saved, = server.load_topology()["links"]
+            self.assertEqual((saved["alertMode"], saved["alertConsecutiveFailures"]), ("consecutive", 5))
+            self.assertEqual(req_json("POST", link_policy_path, {"ids": ["n1-n2"], "mode": "observe"})[1]["changed"], 1)
+            self.assertEqual(req_json("POST", link_policy_path, {"ids": ["n1-n2"], "mode": "standard"})[1]["changed"], 1)
 
             probe_headers = {"Authorization": "Bearer test-probe-token"}
             _, probe_config = req_json("GET", "/api/probe/config?node=n1", headers=probe_headers)

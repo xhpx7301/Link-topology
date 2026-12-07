@@ -182,6 +182,8 @@ def _normalize_display_ip(value: object) -> str:
 TARGET_FIELDS = ("targetHost", "targetPort", "targetMode", "targetIpv6", "targetIcmp")
 ICMP_METHODS = {"ICMP", "ICMP6", "反向ICMP", "三网ICMP", "三网ICMP6"}
 TCP_METHODS = {"TCPing", "TCPing6", "三网TCPing", "三网TCPing6"}
+LINK_ALERT_MODES = ("standard", "consecutive", "observe")
+DEFAULT_LINK_OUTAGE_FAILURES = 4
 
 
 def _target_settings(data: dict, *, allow_empty: bool = False) -> dict:
@@ -496,6 +498,18 @@ def _normalize_topology(data: dict) -> dict:
                 item["probePaused"] = True
             if isinstance(l.get("probeKey"), str):
                 item["probeKey"] = l["probeKey"].strip()
+            mode = l.get("alertMode")
+            if mode in ("consecutive", "observe"):
+                item["alertMode"] = mode
+            if mode == "consecutive":
+                count = l.get("alertConsecutiveFailures")
+                item["alertConsecutiveFailures"] = count if type(count) is int and 1 <= count <= 10 else DEFAULT_LINK_OUTAGE_FAILURES
+            revision = l.get("alertPolicyRev")
+            if isinstance(revision, str) and re.fullmatch(r"[a-f0-9]{16}", revision):
+                item["alertPolicyRev"] = revision
+                since = l.get("alertPolicySince")
+                if type(since) is int and since > 0:
+                    item["alertPolicySince"] = since
         links.append(item)
 
     valid_real = {l["id"] for l in links if not l.get("mirror_of")}
@@ -699,7 +713,8 @@ def init_db() -> None:
                     last_alert_ts INTEGER NOT NULL DEFAULT 0,
                     last_level TEXT NOT NULL DEFAULT 'ok',
                     alert_started_ts INTEGER NOT NULL DEFAULT 0,
-                    last_sample_ts INTEGER NOT NULL DEFAULT 0
+                    last_sample_ts INTEGER NOT NULL DEFAULT 0,
+                    policy_revision TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS alert_events (
@@ -733,6 +748,10 @@ def init_db() -> None:
                 pass
             try:
                 conn.execute("ALTER TABLE alert_state ADD COLUMN last_sample_ts INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                conn.execute("ALTER TABLE alert_state ADD COLUMN policy_revision TEXT NOT NULL DEFAULT ''")
             except sqlite3.OperationalError:
                 pass
             conn.commit()
@@ -1071,6 +1090,12 @@ def classify_link(
 ) -> tuple[str, float | None, float | None]:
     if not has_data or is_stale:
         return "unknown", None, None
+    mode = meta.get("alertMode")
+    if mode == "observe":
+        return "observing", None, None
+    if mode == "consecutive":
+        required = meta.get("alertConsecutiveFailures", DEFAULT_LINK_OUTAGE_FAILURES)
+        return ("error" if consec_fail >= required else "ok"), None, None
     lat_lvl, eval_rtt, exceed_pct = _eval_latency(meta, current_rtt, recent_5m_ok_rtts, policy)
     eff_tcp_fail = recent_fail_pct if recent_total >= policy["fail_min_samples"] else 0.0
     eff_icmp_loss = recent_icmp_loss_pct if recent_icmp_sent >= policy["icmp_min_sent"] else 0.0
@@ -1359,7 +1384,8 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
             c = dict(l)
             c["isEcho"] = (l.get("probeMode") == "echo")
             c["isReverseSub"] = bool(l.get("probeNode") and l.get("probeNode") == l.get("dst"))
-            for secret_k in ("probeNode", "probeHost", "probePort", "probeMode", "probeIpv6", "probeIcmp", "probeKey"):
+            for secret_k in ("probeNode", "probeHost", "probePort", "probeMode", "probeIpv6", "probeIcmp", "probeKey",
+                             "alertPolicyRev", "alertPolicySince"):
                 c.pop(secret_k, None)
             c["port"] = ""
             c["note"] = ""
@@ -1654,7 +1680,7 @@ def _evaluate_alerts() -> None:
         chain_names = {c["id"]: c["name"] for c in payload.get("chains", [])}
         all_real = [l for l in payload["links"] if not l.get("isMirror")]
         alert_real = [l for l in all_real if _link_alert_enabled(l, nodes)]
-        real_links = [l for l in alert_real if l["status"] != "unknown"]
+        real_links = [l for l in alert_real if l["status"] in ("ok", "warning", "error")]
         now = int(time.time())
         ts_str = dt.datetime.fromtimestamp(now, CST).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
 
@@ -1717,9 +1743,15 @@ def _evaluate_alerts() -> None:
                             ("🕒", "恢复时间", ts_str, True),
                         ],
                     }
-        all_dsts = {l["dst"] for l in all_real}
-        for dst in all_dsts:
+        dst_policies: dict[str, list[tuple[str, int]]] = {}
+        for link in all_real:
+            policies = dst_policies.setdefault(link["dst"], [])
+            if link.get("alertPolicyRev"):
+                policies.append((link["alertPolicyRev"], link.get("alertPolicySince", 0)))
+        for dst, policies in dst_policies.items():
             dst_name = node_label(nodes, dst)
+            revision = ",".join(sorted(rev for rev, _ in policies))
+            policy_since = max((since for _, since in policies), default=0)
             dst_sample_ts = max((int(x.get("lastTs") or 0) for x in links_by_dst.get(dst, [])), default=0)
             if dst in converged_dsts:
                 items = err_by_dst[dst]
@@ -1737,6 +1769,8 @@ def _evaluate_alerts() -> None:
                 ]
                 candidates[f"dst:{dst}"] = {
                     "level": "error",
+                    "policy_revision": revision,
+                    "policy_since": policy_since,
                     "sample_ts": dst_sample_ts,
                     "title": f"🔥 节点故障收敛告警",
                     "fields": fields,
@@ -1751,6 +1785,8 @@ def _evaluate_alerts() -> None:
                 ]
                 candidates[f"dst:{dst}"] = {
                     "level": "ok",
+                    "policy_revision": revision,
+                    "policy_since": policy_since,
                     "sample_ts": dst_sample_ts,
                     "recover_title": f"✅ 节点已恢复连通",
                     "recover_fields": rec_fields,
@@ -1775,14 +1811,21 @@ def _evaluate_alerts() -> None:
             probe_disp = f"{l['method']} ({port_disp})"
             is_err = l["status"] == "error"
             loss_summary = f"TCP 失败 {l['recentFail']:.2f}% · {_recent_icmp_summary(l, 2)}"
+            consecutive_only = l.get("alertMode") == "consecutive"
+            latency_summary = rtt_s if consecutive_only else f"{lat_detail}（告警 ≥{l['warnMs']}ms · 异常 ≥{l['errMs']}ms）"
             fields = [
                 ("🔗", "异常链路" if is_err else "告警链路", f"{src_name} → {dst_name}", False),
                 ("📂", "所属分组", ch_label, False),
                 ("📡", "探测方式", probe_disp, True),
-                ("⏱️", "当前延迟", f"{lat_detail}（告警 ≥{l['warnMs']}ms · 异常 ≥{l['errMs']}ms）", False),
+                ("⏱️", "当前延迟", latency_summary, False),
+            ]
+            if consecutive_only:
+                required = l.get("alertConsecutiveFailures", DEFAULT_LINK_OUTAGE_FAILURES)
+                fields.append(("🎯", "异常判定", f"连续失败 {l['consecFail']} 次，阈值 {required} 次", True))
+            fields.extend([
                 ("📉", "近 5 分钟", loss_summary, True),
                 ("🕒", "触发时间", ts_str, True),
-            ]
+            ])
             rec_fields = [
                 ("🔗", "恢复链路", f"{src_name} → {dst_name}", False),
                 ("📂", "所属分组", ch_label, False),
@@ -1792,6 +1835,8 @@ def _evaluate_alerts() -> None:
             ]
             candidates[key] = {
                 "level": eff_level,
+                "policy_revision": l.get("alertPolicyRev", ""),
+                "policy_since": l.get("alertPolicySince", 0),
                 "sample_ts": int(l.get("lastTs") or 0),
                 "title": "🚨 链路异常告警" if is_err else "⚠️ 链路延迟告警",
                 "fields": fields,
@@ -1808,12 +1853,13 @@ def _evaluate_alerts() -> None:
                     if lvl == "suppressed":
                         continue
                     sample_ts = int(info.get("sample_ts") or 0)
+                    revision = info.get("policy_revision", "")
                     row = conn.execute(
-                        "SELECT status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts, last_sample_ts FROM alert_state WHERE key = ?",
+                        "SELECT status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts, last_sample_ts, policy_revision FROM alert_state WHERE key = ?",
                         (key,),
                     ).fetchone()
                     status, bad_s, ok_s, last_ts, last_lvl, started_ts, prev_sample_ts = (
-                        row if row else ("ok", 0, 0, 0, "ok", 0, 0)
+                        row[:-1] if row and row[-1] == revision else ("ok", 0, 0, 0, "ok", 0, info.get("policy_since", 0))
                     )
                     if sample_ts <= prev_sample_ts:
                         continue
@@ -1856,8 +1902,8 @@ def _evaluate_alerts() -> None:
 
                     conn.execute(
                         """
-                        INSERT INTO alert_state(key, status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts, last_sample_ts)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO alert_state(key, status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts, last_sample_ts, policy_revision)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(key) DO UPDATE SET
                             status=excluded.status,
                             bad_streak=excluded.bad_streak,
@@ -1865,9 +1911,10 @@ def _evaluate_alerts() -> None:
                             last_alert_ts=excluded.last_alert_ts,
                             last_level=excluded.last_level,
                             alert_started_ts=excluded.alert_started_ts,
-                            last_sample_ts=excluded.last_sample_ts
+                            last_sample_ts=excluded.last_sample_ts,
+                            policy_revision=excluded.policy_revision
                         """,
-                        (key, status, bad_s, ok_s, last_ts, last_lvl, started_ts, sample_ts),
+                        (key, status, bad_s, ok_s, last_ts, last_lvl, started_ts, sample_ts, revision),
                     )
                 conn.commit()
             finally:
@@ -3433,6 +3480,47 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     LATEST_SAMPLE_CACHE.pop(pk, None)
             _delete_alert_state_keys([f"dst:{nid}", f"probe:{nid}"] + [f"link:{pk}" for pk in removed_probe_keys])
             self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/topology/link/alert-policy":
+            if not self._require_auth():
+                return
+            body = self._read_json()
+            if not isinstance(body, dict):
+                self._send_json(400, {"error": "请提供链路判定设置"})
+                return
+            ids, mode = body.get("ids"), body.get("mode")
+            if not isinstance(ids, list) or not ids or not all(isinstance(lid, str) and lid for lid in ids) or mode not in LINK_ALERT_MODES:
+                self._send_json(400, {"error": "请选择链路和有效的判定方式"})
+                return
+            count = body.get("consecutiveFailures", DEFAULT_LINK_OUTAGE_FAILURES)
+            if mode == "consecutive" and (type(count) is not int or not 1 <= count <= 10):
+                self._send_json(400, {"error": "连续失败次数须为 1–10 的整数"})
+                return
+            selected = set(ids)
+            changed = 0
+            with ALERT_LOCK, TOPO_LOCK:
+                topology = copy.deepcopy(TOPOLOGY_STATE)
+                links = [l for l in topology["links"] if l["id"] in selected and not l.get("mirror_of")]
+                if len(links) != len(selected):
+                    self._send_json(409, {"error": "部分链路已变更，请刷新后重新选择"})
+                    return
+                since = int(time.time())
+                for link in links:
+                    if link.get("alertMode", "standard") == mode and (mode != "consecutive" or link.get("alertConsecutiveFailures") == count):
+                        continue
+                    link.pop("alertMode", None)
+                    link.pop("alertConsecutiveFailures", None)
+                    if mode != "standard":
+                        link["alertMode"] = mode
+                    if mode == "consecutive":
+                        link["alertConsecutiveFailures"] = count
+                    link["alertPolicyRev"] = secrets.token_hex(8)
+                    link["alertPolicySince"] = since
+                    changed += 1
+                if changed:
+                    _save_topology_unlocked(topology)
+            self._send_json(200, {"ok": True, "changed": changed})
             return
 
         if path == "/api/topology/link/update":

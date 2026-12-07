@@ -72,6 +72,8 @@ DOMAIN="link.example.com" bash <(curl -fsSL https://raw.githubusercontent.com/xh
 
 「**探测与通知策略**」可将探测间隔设为 15～120 秒，每 15 秒一档。`systemd` 节点按设定间隔探测，`cron` 节点向上取整到 60 或 120 秒。已有旧版探针需通过「节点与一键部署」重新部署一次，之后会在每次同步配置时更新后续探测间隔。
 
+在「**通知设置 → 链路判定策略**」可为指定链路批量应用标准判定、仅连续失败或仅监测。仅连续失败可为选中的链路设定独立次数，达到次数才判为异常。仅监测保留探测记录，并排除这些链路的状态告警、推送和根因收敛。探针失联仍按探针上报判断。
+
 ## IX 主备切换
 
 支持使用 Realm 的 Linux 前置。把 `scripts/link-ix-failover.py` 放到 `/usr/local/sbin/`，将同名的 `.service` 和 `.timer` 放到 `/etc/systemd/system/`。按 `scripts/link-ix-failover.example.json` 在 `/etc/link-ix-failover.json` 配置实际对端、探测链路 ID 和端口。状态使用本机 `/etc/link-probe.json` 内的探针凭据上报。启用 `link-ix-failover.timer` 后，已登录的看板会显示实际线路与两条支路状态，切换和双线故障会记入事件日志。
