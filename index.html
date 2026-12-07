@@ -5970,6 +5970,7 @@
             <div class="field">
               <label for="priorityNodePicker">优先节点</label>
               <div class="field-hint">同一列的优先节点按列表顺序排在最上方。</div>
+              <input type="search" class="input" id="priorityNodeSearch" placeholder="搜索节点名称或 ID" aria-label="搜索优先节点" aria-controls="priorityNodePicker" autocomplete="off" />
               <div class="layout-node-picker">
                 <select class="select" id="priorityNodePicker"></select>
                 <button type="button" class="btn" id="addPriorityNode">添加</button>
@@ -5987,6 +5988,7 @@
           </div>
         </form>`;
       const form = panel.querySelector('#layoutSettingsForm');
+      const search = form.querySelector('#priorityNodeSearch');
       const picker = form.querySelector('#priorityNodePicker');
       const list = form.querySelector('#layoutPriority');
       const add = form.querySelector('#addPriorityNode');
@@ -5998,12 +6000,20 @@
       const renderStyle = () => {
         form.querySelector('#layoutStyleHint').textContent = layoutStyles[style.value].hint;
       };
-      const renderPriority = () => {
+      const searchKey = value => value.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+      const renderPicker = () => {
+        const query = searchKey(search.value);
         const available = activeNodes.filter(node => !priority.includes(node.id));
-        picker.innerHTML = available.length
-          ? available.map(node => `<option value="${esc(node.id)}">${esc(node.name)} (${esc(node.id)})</option>`).join('')
-          : '<option value="">无更多可选节点</option>';
-        picker.disabled = add.disabled = !available.length;
+        const matches = available.filter(node => searchKey(node.name).includes(query) || searchKey(node.id).includes(query));
+        const selected = picker.value;
+        picker.replaceChildren(...(matches.length
+          ? matches.map(node => new Option(`${node.name} (${node.id})`, node.id))
+          : [new Option(available.length ? '没有匹配的节点' : '无更多可选节点', '')]));
+        if (matches.some(node => node.id === selected)) picker.value = selected;
+        picker.disabled = add.disabled = !matches.length;
+      };
+      const renderPriority = () => {
+        renderPicker();
         list.innerHTML = priority.map((id, i) => {
           const name = esc(nodes[id].name);
           return `<li class="layout-priority-item">
@@ -6019,10 +6029,17 @@
       };
       panel.querySelector('#closeLayoutSettingsBtn').onclick = closeLayoutSettings;
       style.onchange = renderStyle;
+      search.addEventListener('input', renderPicker);
+      search.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' || event.isComposing) return;
+        event.preventDefault();
+        if (!picker.disabled) picker.focus();
+      });
       add.onclick = () => {
         if (!picker.value) return;
         priority.push(picker.value);
         renderPriority();
+        if (add.disabled) search.focus();
       };
       list.onclick = e => {
         const control = e.target.closest('[data-priority]');
@@ -6034,7 +6051,7 @@
         if (move !== 'remove') priority.splice(next, 0, id);
         renderPriority();
         const moved = list.children[next];
-        (moved?.querySelector(`[data-move="${move}"]:not(:disabled)`) || moved?.querySelector('[data-move="remove"]') || add).focus();
+        (moved?.querySelector(`[data-move="${move}"]:not(:disabled)`) || moved?.querySelector('[data-move="remove"]') || (add.disabled ? search : add)).focus();
       };
       form.querySelector('#previewArrangementBtn').onclick = () => {
         if (!reference || previousPreview !== state.draftLayout[chain]) reference = state.lastPositions;
