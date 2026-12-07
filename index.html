@@ -2150,13 +2150,18 @@
         }
       }
 
+      const arrowGap = 10, arrowApproach = 18;
+      const arrowStyles = [
+        ['ok', 'muted', 0.85], ['act', 'primary', 1], ['warn', 'warn', 1],
+        ['err', 'err', 1], ['ent', 'entry', 1],
+      ];
       const parts = [`
         <defs>
-          <marker id="ar-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--muted)" opacity="0.85"/></marker>
-          <marker id="ar-act" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--primary)"/></marker>
-          <marker id="ar-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--warn)"/></marker>
-          <marker id="ar-err" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--err)"/></marker>
-          <marker id="ar-ent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--entry)"/></marker>
+          <path id="ar-shape" d="M 0 0 L 10 4 L 0 8 L 2.5 4 Z"/>
+          ${arrowStyles.map(([id, color, alpha]) => `
+            <marker id="ar-${id}" viewBox="0 0 10 8" refX="10" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+              <use href="#ar-shape" fill="var(--${color})" opacity="${alpha}"/>
+            </marker>`).join('')}
         </defs>
       `];
 
@@ -2164,7 +2169,7 @@
       activeNodes.filter(n => n.entry).forEach(n => {
         const p = positions[n.id];
         const op = (hasFocus && !focusNodes.has(n.id)) ? 0.18 : 0.9;
-        parts.push(`<g style="opacity:${op}"><circle cx="${p.x-52}" cy="${p.cy}" r="4.5" fill="none" stroke="var(--entry)" stroke-width="1.6"/><line x1="${p.x-45}" y1="${p.cy}" x2="${p.x-9}" y2="${p.cy}" stroke="var(--entry)" stroke-width="1.6" stroke-dasharray="4 4" class="${animOn ? 'dash-flow-slow' : ''}" marker-end="url(#ar-ent)"/></g>`);
+        parts.push(`<g style="opacity:${op}"><circle cx="${p.x-52}" cy="${p.cy}" r="4.5" fill="none" stroke="var(--entry)" stroke-width="1.6"/><line x1="${p.x-45}" y1="${p.cy}" x2="${p.x-arrowGap}" y2="${p.cy}" stroke="var(--entry)" stroke-width="1.6" stroke-dasharray="4 4" class="${animOn ? 'dash-flow-slow' : ''}" marker-end="url(#ar-ent)"/></g>`);
       });
 
       const inSrcsByDst = new Map();
@@ -2180,8 +2185,22 @@
       links.forEach((l, idx) => {
         const s = positions[l.src], d = positions[l.dst];
         if (!s || !d) return;
-        const x1 = s.x + s.w, y1 = s.cy, x2 = d.x - 6, y2 = d.cy;
-        const dx = Math.max(40, Math.abs(x2 - x1) * 0.48);
+        const horizontalSpace = Math.abs(d.cx - s.cx) - (s.w + d.w) / 2;
+        const verticalSpace = Math.abs(d.cy - s.cy) - (s.h + d.h) / 2;
+        const vertical = horizontalSpace < arrowGap + arrowApproach && verticalSpace > Math.max(0, horizontalSpace);
+        const sourceCenter = vertical ? s.cy : s.cx;
+        const targetCenter = vertical ? d.cy : d.cx;
+        const direction = targetCenter < sourceCenter ? -1 : 1;
+        const space = vertical ? verticalSpace : horizontalSpace;
+        const gap = space > 0 ? Math.min(arrowGap, space / 2) : arrowGap;
+        const start = sourceCenter + direction * (vertical ? s.h : s.w) / 2;
+        const end = targetCenter - direction * ((vertical ? d.h : d.w) / 2 + gap);
+        const sourceCross = vertical ? s.cx : s.cy;
+        const targetCross = vertical ? d.cx : d.cy;
+        // Leave a straight approach so the full arrowhead follows the line into the card.
+        const approach = end - direction * Math.min(arrowApproach, Math.max(3, direction * (end - start) - 2));
+        const coords = (along, cross) => vertical ? [cross, along] : [along, cross];
+        const point = (along, cross) => coords(along, cross).join(' ');
         const peers = inSrcsByDst.get(l.dst) || [l.src];
         const lane = peers.indexOf(l.src);
         let t = 0.50;
@@ -2191,29 +2210,30 @@
 
         let pathD, sampleAt;
         if (state.smooth) {
-          const cx1 = x1 + dx, cy1 = y1, cx2 = x2 - dx, cy2 = y2;
-          pathD = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
+          const bend = (approach - start) * 0.48;
+          const c1 = start + bend, c2 = approach - bend;
+          pathD = `M ${point(start, sourceCross)} C ${point(c1, sourceCross)}, ${point(c2, targetCross)}, ${point(approach, targetCross)} L ${point(end, targetCross)}`;
           sampleAt = tau => {
             const u = 1 - tau;
-            return [
-              u*u*u*x1 + 3*u*u*tau*cx1 + 3*u*tau*tau*cx2 + tau*tau*tau*x2,
-              u*u*u*y1 + 3*u*u*tau*cy1 + 3*u*tau*tau*cy2 + tau*tau*tau*y2,
-            ];
+            return coords(
+              u*u*u*start + 3*u*u*tau*c1 + 3*u*tau*tau*c2 + tau*tau*tau*approach,
+              (u*u*u + 3*u*u*tau)*sourceCross + (3*u*tau*tau + tau*tau*tau)*targetCross,
+            );
           };
         } else {
-          const midX = x1 + (x2 - x1) * t;
-          pathD = `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}`;
-          const l1 = Math.abs(midX - x1), l2 = Math.abs(y2 - y1), l3 = Math.abs(x2 - midX);
+          const mid = start + (approach - start) * t;
+          pathD = `M ${point(start, sourceCross)} L ${point(mid, sourceCross)} L ${point(mid, targetCross)} L ${point(end, targetCross)}`;
+          const l1 = Math.abs(mid - start), l2 = Math.abs(targetCross - sourceCross), l3 = Math.abs(end - mid);
           const totalL = Math.max(1, l1 + l2 + l3);
           sampleAt = tau => {
             const dist = tau * totalL;
-            if (dist <= l1) return [x1 + (midX - x1) * (l1 ? dist / l1 : 0), y1];
-            if (dist <= l1 + l2) return [midX, y1 + (y2 - y1) * (l2 ? (dist - l1) / l2 : 0)];
-            return [midX + (x2 - midX) * (l3 ? (dist - l1 - l2) / l3 : 0), y2];
+            if (dist <= l1) return coords(start + Math.sign(mid - start) * dist, sourceCross);
+            if (dist <= l1 + l2) return coords(mid, sourceCross + Math.sign(targetCross - sourceCross) * (dist - l1));
+            return coords(mid + Math.sign(end - mid) * (dist - l1 - l2), targetCross);
           };
         }
         const [mx0, my0] = sampleAt(t);
-        const segLen = Math.hypot(x2 - x1, y2 - y1);
+        const segLen = Math.hypot(end - start, targetCross - sourceCross);
         const isFoc = focusLinks.has(l.id), isDim = hasFocus && !isFoc;
         let stroke = 'color-mix(in srgb, var(--muted) 55%, transparent)', marker = 'url(#ar-ok)', sw = 1.6, dash = l.isMirror ? '5 4' : '';
         if (l.status === 'error') { stroke = 'var(--err)'; marker = 'url(#ar-err)'; sw = isFoc ? 2.8 : 2.1; dash = '6 4'; }
