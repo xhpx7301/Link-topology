@@ -2389,6 +2389,7 @@
           }).join('')}
         </div>`;
 
+      hideFormDialog();
       const drawer = sideDrawer;
       drawer.innerHTML = `
         <div class="drawer-head">
@@ -2408,11 +2409,11 @@
         ${mkList('入站关联链路', inL, 'in')}
         <div class="note-box"><strong style="color:var(--fg)">云端同步探针：</strong>上游节点自动拉取后台最新探测目标（0 MB 空闲常驻），通过 HTTPS 推送至主控端保存 7 天历史。</div>
       `;
-      document.getElementById('closeDrawerBtn').onclick = closeDrawer;
+      drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
       if (state.isAdmin) {
-        document.getElementById('editNodeBtn').onclick = () => openNodeEditDrawer(nodeId);
+        drawer.querySelector('#editNodeBtn').onclick = () => openNodeEditDrawer(nodeId);
       }
-      const deployBtn = document.getElementById('nodeDeployBtn');
+      const deployBtn = drawer.querySelector('#nodeDeployBtn');
       if (deployBtn) {
         deployBtn.onclick = () => {
           closeDrawer();
@@ -2613,6 +2614,7 @@
     function openNodeEditDrawer(nodeId) {
       const n = state.data.nodes[nodeId];
       if (!n) return;
+      hideSideDrawer();
       state.editingForm = true; state.drawerOpen = true;
       let chosenFlag = n.flag || 'HK';
       const drawer = document.getElementById('detailDrawer');
@@ -2668,15 +2670,15 @@
           </div>
         </form>
       `;
-      document.getElementById('closeDrawerBtn').onclick = closeDrawer;
-      document.getElementById('cancelEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openNodeDrawer(nodeId, getVisibleLinks());
+      drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
+      drawer.querySelector('#cancelEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openNodeDrawer(nodeId, getVisibleLinks());
       drawer.querySelectorAll('#flagPicker .flag-opt').forEach(btn => {
         btn.onclick = () => {
           chosenFlag = btn.getAttribute('data-flag');
           drawer.querySelectorAll('#flagPicker .flag-opt').forEach(x => x.classList.toggle('active', x === btn));
         };
       });
-      document.getElementById('delNodeBtn').onclick = e => openNodeDeleteDialog(nodeId, e.currentTarget);
+      drawer.querySelector('#delNodeBtn').onclick = e => openNodeDeleteDialog(nodeId, e.currentTarget);
       document.getElementById('nodeEditForm').onsubmit = async e => {
         e.preventDefault();
         const fd = new FormData(e.target);
@@ -2717,6 +2719,7 @@
     }
 
     function openAddNodeDrawer() {
+      hideSideDrawer();
       state.editingForm = true; state.drawerOpen = true;
       let chosenFlag = 'HK';
       const defaultChain = state.chain === 'all' ? (getChains()[0]?.id || '') : state.chain;
@@ -2762,8 +2765,8 @@
           </div>
         </form>
       `;
-      document.getElementById('closeDrawerBtn').onclick = closeDrawer;
-      document.getElementById('cancelAddBtn').onclick = closeDrawer;
+      drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
+      drawer.querySelector('#cancelAddBtn').onclick = closeDrawer;
       drawer.querySelectorAll('#flagPicker .flag-opt').forEach(btn => {
         btn.onclick = () => {
           chosenFlag = btn.getAttribute('data-flag');
@@ -2824,6 +2827,7 @@
 
       const fmtVal = v => v === null || v === undefined ? '--' : `${v} ms`;
       const icmp = icmpMetric(l);
+      hideFormDialog();
       const editTarget = l.isMirror && l.mirror_of ? (state.data.links.find(x => x.id === l.mirror_of) || l) : l;
       const drawer = sideDrawer;
       drawer.innerHTML = `
@@ -2864,10 +2868,10 @@
         </div>
         ${(state.isAdmin || l.note) ? `<div class="note-box"><strong style="color:var(--fg)">链路说明：</strong>${esc(l.note || '无')}</div>` : ''}
       `;
-      document.getElementById('closeDrawerBtn').onclick = closeDrawer;
+      drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
       if (state.isAdmin) {
-        document.getElementById('editLinkBtn').onclick = () => openLinkEditDrawer(editTarget);
-        document.getElementById('copyLinkBtn').onclick = () => openAddLinkDrawer(editTarget);
+        drawer.querySelector('#editLinkBtn').onclick = () => openLinkEditDrawer(editTarget);
+        drawer.querySelector('#copyLinkBtn').onclick = () => openAddLinkDrawer(editTarget);
       }
       showSideDrawer(`link:${l.id}`);
     }
@@ -2938,6 +2942,7 @@
     function openLinkEditDrawer(l) {
       const nodes = state.data.nodes, s = nodes[l.src], d = nodes[l.dst];
       if (!s || !d) return;
+      hideSideDrawer();
       state.editingForm = true; state.drawerOpen = true;
       const chainOpts = getChains().map(c => `<option value="${esc(c.id)}" ${l.chain===c.id?'selected':''}>${esc(c.name)}</option>`).join('');
       const currentRunner = l.probeNode || (s.kind === 'target' ? s.id : '');
@@ -3013,10 +3018,10 @@
           </div>
         </form>
       `;
-      document.getElementById('closeDrawerBtn').onclick = closeDrawer;
-      document.getElementById('copyLinkBtn').onclick = () => openAddLinkDrawer(l);
-      document.getElementById('cancelLinkEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openLinkDrawer(l);
-      document.getElementById('delLinkBtn').onclick = e => openLinkDeleteDialog(l, e.currentTarget, true);
+      drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
+      drawer.querySelector('#copyLinkBtn').onclick = () => openAddLinkDrawer(l);
+      drawer.querySelector('#cancelLinkEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openLinkDrawer(l);
+      drawer.querySelector('#delLinkBtn').onclick = e => openLinkDeleteDialog(l, e.currentTarget, true);
       const form = document.getElementById('linkEditForm');
       setupLinkProbeHints(form, nodes, l.src, l.dst);
       form.onsubmit = async e => {
@@ -3075,6 +3080,7 @@
       const nodes = state.data.nodes;
       const nodesArr = Object.values(nodes);
       if (nodesArr.length < 2) { showToast('至少需要 2 个节点才能创建链路', 'err'); return; }
+      hideSideDrawer();
       state.editingForm = true; state.drawerOpen = true;
       const defaultChain = state.chain === 'all' ? (getChains()[0]?.id || '') : state.chain;
       const opts = nodesArr.map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.id)})</option>`).join('');
@@ -3166,8 +3172,8 @@
         document.getElementById('addMethodLbl').value = m === 'echo' ? '穿透测速' : m === 'icmp' ? '反向ICMP' : 'TCPing';
         if (m === 'icmp') document.getElementById('addProbePort').value = 0;
       };
-      document.getElementById('closeDrawerBtn').onclick = closeDrawer;
-      document.getElementById('cancelAddLinkBtn').onclick = closeDrawer;
+      drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
+      drawer.querySelector('#cancelAddLinkBtn').onclick = closeDrawer;
       form.onsubmit = async e => {
         e.preventDefault();
         const fd = new FormData(e.target);
@@ -3226,7 +3232,7 @@
       content.querySelector('h3').id = 'detailDialogTitle';
       if (detailDialog.dataset.view !== view) content.scrollTop = 0;
       detailDialog.dataset.view = view;
-      const closeButton = document.getElementById('closeDrawerBtn');
+      const closeButton = content.querySelector('#closeDrawerBtn');
       closeButton.autofocus = true;
       if (!detailDialog.open) {
         detailDialog.append(document.getElementById('toast'));
