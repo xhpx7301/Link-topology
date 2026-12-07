@@ -89,6 +89,8 @@ CFG_LOCK = threading.Lock()
 HB_LOCK = threading.Lock()
 BACKUP_LOCK = threading.Lock()
 WECOM_TOKEN_LOCK = threading.Lock()
+LATEST_LOCK = threading.Lock()
+LOGIN_LOCK = threading.Lock()
 
 CONFIG_CACHE: dict = {}
 TOPOLOGY_STATE: dict = {
@@ -100,6 +102,9 @@ TOPOLOGY_STATE: dict = {
     "previousLayout": {},
 }
 NODE_HEARTBEATS: dict[str, dict] = {}
+LATEST_SAMPLE_CACHE: dict[str, dict] = {}
+LATEST_CACHE_READY = False
+LOGIN_FAILURES: dict[str, list[int]] = {}
 WECOM_TOKEN_CACHE: dict[str, tuple[str, float]] = {}
 CACHE_LOCK = threading.Lock()
 PAYLOAD_CACHE: dict[tuple[str, bool], tuple[float, dict]] = {}
@@ -416,6 +421,7 @@ def _normalize_topology(data: dict) -> dict:
             "ip": _normalize_display_ip(n.get("ip")),
             "col": col,
             "entry": bool(n.get("entry", stored_col == 0)),
+            "alertEnabled": bool(n.get("alertEnabled", True)),
             "chains": chains_clean,
         }
         if kind == "target":
@@ -712,8 +718,22 @@ def init_db() -> None:
             except sqlite3.OperationalError:
                 pass
             conn.commit()
+            latest_rows = conn.execute(
+                """
+                SELECT s.link_id, s.ts, s.ok, s.rtt_ms
+                FROM samples s
+                INNER JOIN (SELECT link_id, MAX(ts) AS mts FROM samples GROUP BY link_id) m
+                  ON s.link_id = m.link_id AND s.ts = m.mts
+                """
+            ).fetchall()
         finally:
             conn.close()
+    global LATEST_CACHE_READY
+    with LATEST_LOCK:
+        LATEST_SAMPLE_CACHE.clear()
+        for lid, ts, ok, rtt_ms in latest_rows:
+            LATEST_SAMPLE_CACHE[lid] = {"ts": ts, "ok": ok, "rtt_ms": rtt_ms}
+        LATEST_CACHE_READY = True
 
 
 def log_alert_event(level: str, event_key: str, title: str, detail: str, duration_sec: int = 0) -> None:
@@ -771,6 +791,46 @@ def prune_old_samples() -> None:
             conn.close()
 
 
+def _ensure_latest_cache() -> dict[str, dict]:
+    global LATEST_CACHE_READY
+    with LATEST_LOCK:
+        if LATEST_CACHE_READY:
+            return dict(LATEST_SAMPLE_CACHE)
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            latest_rows = conn.execute(
+                """
+                SELECT s.link_id, s.ts, s.ok, s.rtt_ms
+                FROM samples s
+                INNER JOIN (SELECT link_id, MAX(ts) AS mts FROM samples GROUP BY link_id) m
+                  ON s.link_id = m.link_id AND s.ts = m.mts
+                """
+            ).fetchall()
+        finally:
+            conn.close()
+    with LATEST_LOCK:
+        if not LATEST_CACHE_READY:
+            LATEST_SAMPLE_CACHE.clear()
+            for lid, ts, ok, rtt_ms in latest_rows:
+                LATEST_SAMPLE_CACHE[lid] = {"ts": ts, "ok": ok, "rtt_ms": rtt_ms}
+            LATEST_CACHE_READY = True
+        return dict(LATEST_SAMPLE_CACHE)
+
+
+def _delete_alert_state_keys(keys: list[str]) -> None:
+    clean = [k for k in keys if k]
+    if not clean:
+        return
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            conn.executemany("DELETE FROM alert_state WHERE key = ?", [(k,) for k in clean])
+            conn.commit()
+        finally:
+            conn.close()
+
+
 def insert_samples(rows: list[tuple]) -> None:
     with DB_LOCK:
         conn = db_connect()
@@ -782,6 +842,11 @@ def insert_samples(rows: list[tuple]) -> None:
             conn.commit()
         finally:
             conn.close()
+    with LATEST_LOCK:
+        for ts, link_id, ok, rtt_ms, _, _ in rows:
+            prev = LATEST_SAMPLE_CACHE.get(link_id)
+            if prev is None or ts >= prev["ts"]:
+                LATEST_SAMPLE_CACHE[link_id] = {"ts": ts, "ok": ok, "rtt_ms": rtt_ms}
     invalidate_payload_cache()
 
 
@@ -798,18 +863,21 @@ def get_alert_policy(cfg: dict) -> dict:
     latency_mode = str(acfg.get("latency_mode", "median_5m") or "median_5m")
     if latency_mode not in LATENCY_MODE_LABELS:
         latency_mode = "median_5m"
-    warn_fail_pct = round(max(1.0, min(100.0, float(acfg.get("warn_fail_pct", 5.0)))), 2)
-    err_fail_pct = round(max(warn_fail_pct, min(100.0, float(acfg.get("err_fail_pct", 20.0)))), 2)
+    warn_fail_pct = round(max(1.0, min(100.0, float(acfg.get("warn_fail_pct", 12.0)))), 2)
+    err_fail_pct = round(max(warn_fail_pct, min(100.0, float(acfg.get("err_fail_pct", 30.0)))), 2)
     warn_icmp_pct = round(max(1.0, min(100.0, float(acfg.get("warn_icmp_pct", 15.0)))), 2)
     err_icmp_pct = round(max(warn_icmp_pct, min(100.0, float(acfg.get("err_icmp_pct", 30.0)))), 2)
+    raw_offline = int(acfg.get("node_offline_seconds", 300))
+    node_offline_seconds = 0 if raw_offline <= 0 else max(60, min(86400, raw_offline))
     return {
         "enabled": bool(acfg.get("enabled", True)),
         "wecom": bool(acfg.get("wecom", False)),
         "telegram": bool(acfg.get("telegram", False)),
-        "fail_streak": max(1, min(20, int(acfg.get("fail_streak", 3)))),
+        "fail_streak": max(1, min(20, int(acfg.get("fail_streak", 4)))),
         "recover_streak": max(1, min(20, int(acfg.get("recover_streak", 3)))),
         "cooldown_seconds": max(60, min(86400, int(acfg.get("cooldown_seconds", 1800)))),
         "root_cause_min_links": max(2, min(20, int(acfg.get("root_cause_min_links", 2)))),
+        "node_offline_seconds": node_offline_seconds,
         "latency_mode": latency_mode,
         "latency_min_samples": max(1, min(20, int(acfg.get("latency_min_samples", 3)))),
         "latency_ratio_pct": round(max(10.0, min(100.0, float(acfg.get("latency_ratio_pct", 60.0)))), 2),
@@ -821,6 +889,15 @@ def get_alert_policy(cfg: dict) -> dict:
         "warn_icmp_pct": warn_icmp_pct,
         "err_icmp_pct": err_icmp_pct,
     }
+
+
+def _link_alert_enabled(link: dict, nodes: dict[str, dict]) -> bool:
+    if not link.get("alertEnabled", True):
+        return False
+    for nid in (link.get("src"), link.get("dst"), link.get("probeNode")):
+        if nid and nid in nodes and not nodes[nid].get("alertEnabled", True):
+            return False
+    return True
 
 
 def _eval_latency(
@@ -937,20 +1014,13 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
     recent_5m = now - 300
     recent_90s = now - 90
 
+    latest_map = _ensure_latest_cache()
     with DB_LOCK:
         conn = db_connect()
         try:
             rows = conn.execute(
                 "SELECT ts, link_id, ok, rtt_ms, icmp_sent, icmp_lost FROM samples WHERE ts >= ? ORDER BY ts ASC",
                 (since,),
-            ).fetchall()
-            latest_rows = conn.execute(
-                """
-                SELECT s.link_id, s.ts, s.ok, s.rtt_ms
-                FROM samples s
-                INNER JOIN (SELECT link_id, MAX(ts) AS mts FROM samples GROUP BY link_id) m
-                  ON s.link_id = m.link_id AND s.ts = m.mts
-                """
             ).fetchall()
         finally:
             conn.close()
@@ -959,8 +1029,6 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
     for r in rows:
         if r[1] in by_link:
             by_link[r[1]].append(r)
-
-    latest_map = {r[0]: {"ts": r[1], "ok": r[2], "rtt_ms": r[3]} for r in latest_rows}
 
     computed: dict[str, dict] = {}
     for meta in real_links:
@@ -1086,13 +1154,43 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         elif meta["id"] in computed:
             out_links.append({**computed[meta["id"]], "isMirror": False})
 
-    err_by_dst: dict[str, list[dict]] = {}
+    # Merge probe heartbeats with latest DB push timestamps per executing probe node
+    with HB_LOCK:
+        hb_copy = copy.deepcopy(NODE_HEARTBEATS)
     for l in computed.values():
-        if l["status"] == "error" and l.get("alertEnabled", True):
+        owner = l.get("probeNode") or l["src"]
+        if l["lastTs"]:
+            ent = hb_copy.setdefault(owner, {"lastConfigTs": 0, "lastPushTs": 0, "agent": ""})
+            if l["lastTs"] > ent.get("lastPushTs", 0):
+                ent["lastPushTs"] = l["lastTs"]
+
+    err_by_dst: dict[str, list[dict]] = {}
+    runner_links: dict[str, list[dict]] = {}
+    for l in computed.values():
+        eff_alert = _link_alert_enabled(l, nodes)
+        if l["status"] == "error" and eff_alert:
             err_by_dst.setdefault(l["dst"], []).append(l)
+        if eff_alert:
+            runner = l.get("probeNode") or l["src"]
+            if runner in nodes and nodes[runner].get("kind") != "target":
+                runner_links.setdefault(runner, []).append(l)
 
     min_rc = policy["root_cause_min_links"]
     active_alerts = []
+    node_offline_sec = policy["node_offline_seconds"]
+    if node_offline_sec > 0:
+        for runner, r_links in runner_links.items():
+            last_push = max(
+                int(hb_copy.get(runner, {}).get("lastPushTs") or 0),
+                max((int(x.get("lastTs") or 0) for x in r_links), default=0),
+            )
+            if last_push > 0 and (now - last_push) >= node_offline_sec:
+                active_alerts.append({
+                    "level": "error",
+                    "type": "node_offline",
+                    "target": runner,
+                    "message": f"探针节点 {node_label(nodes, runner)} 已失联（{_fmt_duration(now - last_push)} 未上报数据）",
+                })
     converged_dsts = set()
     for dst, items in err_by_dst.items():
         if len(items) >= min_rc:
@@ -1106,7 +1204,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
                 "message": f"根因收敛：{len(items)} 条上游链路（{srcs}）同时指向 {dst_name} 异常，疑似目标节点不可达",
             })
     for l in computed.values():
-        if l["status"] in ("error", "warning") and l.get("alertEnabled", True) and l["dst"] not in converged_dsts:
+        if l["status"] in ("error", "warning") and _link_alert_enabled(l, nodes) and l["dst"] not in converged_dsts:
             rtt_s = "超时" if l["current"] is None else f"{l['current']} ms"
             src_name = node_label(nodes, l["src"])
             dst_name = node_label(nodes, l["dst"])
@@ -1169,16 +1267,6 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
             if generation == PAYLOAD_GENERATION:
                 PAYLOAD_CACHE[cache_key] = (time.monotonic(), res_ro)
         return res_ro
-
-    # Merge probe heartbeats with latest DB push timestamps per executing probe node
-    with HB_LOCK:
-        hb_copy = copy.deepcopy(NODE_HEARTBEATS)
-    for l in computed.values():
-        owner = l.get("probeNode") or l["src"]
-        if l["lastTs"]:
-            ent = hb_copy.setdefault(owner, {"lastConfigTs": 0, "lastPushTs": 0, "agent": ""})
-            if l["lastTs"] > ent.get("lastPushTs", 0):
-                ent["lastPushTs"] = l["lastTs"]
 
     acfg = cfg.get("alert", {})
     safe_alert_settings = dict(policy)
@@ -1441,27 +1529,79 @@ def _evaluate_alerts() -> None:
         recover_streak_req = policy["recover_streak"]
         cooldown = policy["cooldown_seconds"]
         min_rc = policy["root_cause_min_links"]
+        node_offline_sec = policy["node_offline_seconds"]
         domain = str(cfg.get("domain", "")).strip()
         dash_url = (domain if domain.startswith(("http://", "https://")) else f"https://{domain}") if domain else ""
 
         payload = compute_topology_payload("30m", is_admin=True, use_cache=False)
         nodes = payload["nodes"]
+        hb_map = payload.get("heartbeats") or {}
         chain_names = {c["id"]: c["name"] for c in payload.get("chains", [])}
         all_real = [l for l in payload["links"] if not l.get("isMirror")]
-        real_links = [l for l in all_real if l["status"] != "unknown" and l.get("alertEnabled", True)]
+        alert_real = [l for l in all_real if _link_alert_enabled(l, nodes)]
+        real_links = [l for l in alert_real if l["status"] != "unknown"]
         now = int(time.time())
         ts_str = dt.datetime.fromtimestamp(now, CST).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
 
         err_by_dst: dict[str, list[dict]] = {}
         links_by_dst: dict[str, list[dict]] = {}
+        runner_links: dict[str, list[dict]] = {}
         for l in real_links:
             links_by_dst.setdefault(l["dst"], []).append(l)
             if l["status"] == "error":
                 err_by_dst.setdefault(l["dst"], []).append(l)
+        for l in alert_real:
+            runner = l.get("probeNode") or l["src"]
+            if runner in nodes and nodes[runner].get("kind") != "target":
+                runner_links.setdefault(runner, []).append(l)
 
         converged_dsts = {dst for dst, arr in err_by_dst.items() if len(arr) >= min_rc}
 
         candidates: dict[str, dict] = {}
+        if node_offline_sec > 0:
+            for runner, r_links in runner_links.items():
+                last_push = max(
+                    int(hb_map.get(runner, {}).get("lastPushTs") or 0),
+                    max((int(x.get("lastTs") or 0) for x in r_links), default=0),
+                )
+                if last_push <= 0:
+                    continue
+                runner_name = node_label(nodes, runner)
+                offline_age = now - last_push
+                if offline_age >= node_offline_sec:
+                    last_push_str = dt.datetime.fromtimestamp(last_push, CST).strftime("%m/%d %H:%M:%S")
+                    candidates[f"probe:{runner}"] = {
+                        "level": "error",
+                        "sample_ts": max(last_push, now - (now % 30)),
+                        "req_fail": 1,
+                        "req_recover": min(2, recover_streak_req),
+                        "title": "🔌 探针节点失联告警",
+                        "fields": [
+                            ("🖥️", "失联节点", runner_name, False),
+                            ("⏱️", "已失联时长", _fmt_duration(offline_age), True),
+                            ("📡", "最后上报", last_push_str, True),
+                            ("🕒", "触发时间", ts_str, True),
+                        ],
+                        "recover_title": "✅ 探针节点已恢复上报",
+                        "recover_fields": [
+                            ("🖥️", "恢复节点", runner_name, False),
+                            ("📡", "当前状态", "探针心跳与样本上报已恢复", False),
+                            ("🕒", "恢复时间", ts_str, True),
+                        ],
+                    }
+                else:
+                    candidates[f"probe:{runner}"] = {
+                        "level": "ok",
+                        "sample_ts": last_push,
+                        "req_fail": 1,
+                        "req_recover": min(2, recover_streak_req),
+                        "recover_title": "✅ 探针节点已恢复上报",
+                        "recover_fields": [
+                            ("🖥️", "恢复节点", runner_name, False),
+                            ("📡", "当前状态", "探针心跳与样本上报已恢复", False),
+                            ("🕒", "恢复时间", ts_str, True),
+                        ],
+                    }
         all_dsts = {l["dst"] for l in all_real}
         for dst in all_dsts:
             dst_name = node_label(nodes, dst)
@@ -1566,8 +1706,9 @@ def _evaluate_alerts() -> None:
                     if lvl in ("warning", "error"):
                         bad_s += 1
                         ok_s = 0
+                        req_fail = int(info.get("req_fail", fail_streak_req))
                         should_notify = False
-                        if status == "ok" and bad_s >= fail_streak_req:
+                        if status == "ok" and bad_s >= req_fail:
                             status = "alerting"
                             started_ts = now
                             should_notify = True
@@ -1586,7 +1727,8 @@ def _evaluate_alerts() -> None:
                         bad_s = 0
                         if status == "alerting":
                             ok_s += 1
-                            if ok_s >= recover_streak_req:
+                            req_recover = int(info.get("req_recover", recover_streak_req))
+                            if ok_s >= req_recover:
                                 dur = max(0, now - started_ts) if started_ts else 0
                                 status = "ok"
                                 ok_s = 0
@@ -2023,7 +2165,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         proto = self.headers.get("X-Forwarded-Proto") or "https"
         return f"{proto}://{host}"
 
-    def _masked_probe_ip(self) -> str:
+    def _extract_client_ip(self):
         cidrs = get_config().get("trusted_proxy_cidrs", DEFAULT_TRUSTED_PROXY_CIDRS)
         proxies = []
         if isinstance(cidrs, (list, tuple)):
@@ -2040,14 +2182,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 address = ipaddress.ip_address(hop.strip())
             except ValueError:
-                return ""
+                return None
             if address.version == 6 and address.ipv4_mapped:
                 address = address.ipv4_mapped
             if any(address in proxy for proxy in proxies):
                 continue
-            if address.is_global and not address.is_multicast:
-                return _mask_host_display(str(address))
-            break
+            return address
+        return None
+
+    def _client_ip_key(self) -> str:
+        address = self._extract_client_ip()
+        return str(address) if address else str(self.client_address[0])
+
+    def _masked_probe_ip(self) -> str:
+        address = self._extract_client_ip()
+        if address and address.is_global and not address.is_multicast:
+            return _mask_host_display(str(address))
         return ""
 
     def do_GET(self) -> None:
@@ -2279,15 +2429,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = parsed.path
 
         if path == "/api/login":
+            client_ip = self._client_ip_key()
+            now_ts = int(time.time())
+            with LOGIN_LOCK:
+                attempts = [t for t in LOGIN_FAILURES.get(client_ip, []) if (now_ts - t) < 600]
+                if attempts:
+                    LOGIN_FAILURES[client_ip] = attempts
+                else:
+                    LOGIN_FAILURES.pop(client_ip, None)
+                if len(attempts) >= 8:
+                    self._send_json(429, {"ok": False, "error": "登录失败次数过多，请 10 分钟后再试"})
+                    return
             cfg = get_config()
             body = self._read_json() or {}
             username = str(body.get("username", "admin")).strip()
             password = str(body.get("password", ""))
             expected_user = str(cfg.get("web_username", "admin")).strip() or "admin"
             if not hmac.compare_digest(username, expected_user) or not verify_password(password, cfg):
+                with LOGIN_LOCK:
+                    arr = [t for t in LOGIN_FAILURES.get(client_ip, []) if (now_ts - t) < 600]
+                    arr.append(now_ts)
+                    LOGIN_FAILURES[client_ip] = arr
                 time.sleep(0.4)
                 self._send_json(401, {"ok": False, "error": "用户名或密码错误"})
                 return
+            with LOGIN_LOCK:
+                LOGIN_FAILURES.pop(client_ip, None)
             tok = make_session_cookie(cfg)
             cookie = f"lm_session={tok}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age={86400*30}"
             self._send_json(200, {"ok": True}, {"Set-Cookie": cookie})
@@ -2408,6 +2575,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     acfg["cooldown_seconds"] = max(60, min(86400, int(body["cooldown_seconds"])))
                 if "root_cause_min_links" in body:
                     acfg["root_cause_min_links"] = max(2, min(20, int(body["root_cause_min_links"])))
+                if "node_offline_seconds" in body:
+                    raw_off = int(body["node_offline_seconds"])
+                    acfg["node_offline_seconds"] = 0 if raw_off <= 0 else max(60, min(86400, raw_off))
                 if "latency_mode" in body:
                     lm = str(body["latency_mode"]).strip()
                     if lm not in LATENCY_MODE_LABELS:
@@ -2867,6 +3037,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         cmap.pop(nid, None)
                 node["col"] = col
                 node["entry"] = bool(body.get("entry", node["entry"]))
+                if "alertEnabled" in body:
+                    node["alertEnabled"] = bool(body["alertEnabled"])
                 if settings:
                     node.update(settings)
                     node["ip"] = _mask_host_display(node["targetHost"])
@@ -2921,6 +3093,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     conn = db_connect()
                     try:
                         conn.execute("UPDATE alert_state SET key = ? WHERE key = ?", (f"dst:{new_id}", f"dst:{nid}"))
+                        conn.execute("UPDATE alert_state SET key = ? WHERE key = ?", (f"probe:{new_id}", f"probe:{nid}"))
                         conn.commit()
                     finally:
                         conn.close()
@@ -2981,6 +3154,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "ip": _mask_host_display(settings["targetHost"]) if kind == "target" else "",
                     "col": col,
                     "entry": bool(body.get("entry", col == 0)),
+                    "alertEnabled": bool(body.get("alertEnabled", True)),
                     "chains": chains,
                     **settings,
                 }
@@ -3005,7 +3179,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self._send_json(404, {"ok": False, "error": "节点不存在"})
                     return
                 del TOPOLOGY_STATE["nodes"][nid]
-                removed_lids = {l["id"] for l in TOPOLOGY_STATE["links"] if l["src"] == nid or l["dst"] == nid}
+                removed_links = [l for l in TOPOLOGY_STATE["links"] if l["src"] == nid or l["dst"] == nid]
+                removed_lids = {l["id"] for l in removed_links}
+                removed_probe_keys = [_link_probe_key(l) for l in removed_links if not l.get("mirror_of")]
                 TOPOLOGY_STATE["links"] = [
                     l for l in TOPOLOGY_STATE["links"]
                     if l["id"] not in removed_lids and l.get("mirror_of") not in removed_lids
@@ -3013,6 +3189,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for cmap in _layout_maps(TOPOLOGY_STATE):
                     cmap.pop(nid, None)
                 _save_topology_unlocked()
+            with HB_LOCK:
+                NODE_HEARTBEATS.pop(nid, None)
+            with LATEST_LOCK:
+                for pk in removed_probe_keys:
+                    LATEST_SAMPLE_CACHE.pop(pk, None)
+            _delete_alert_state_keys([f"dst:{nid}", f"probe:{nid}"] + [f"link:{pk}" for pk in removed_probe_keys])
             self._send_json(200, {"ok": True})
             return
 
@@ -3185,15 +3367,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = self._read_json() or {}
             lid = str(body.get("id", "")).strip()
             with TOPO_LOCK:
-                before = len(TOPOLOGY_STATE["links"])
+                removed_links = [l for l in TOPOLOGY_STATE["links"] if l["id"] == lid]
+                if not removed_links:
+                    self._send_json(404, {"ok": False, "error": "链路不存在"})
+                    return
                 TOPOLOGY_STATE["links"] = [
                     l for l in TOPOLOGY_STATE["links"]
                     if l["id"] != lid and l.get("mirror_of") != lid
                 ]
-                if len(TOPOLOGY_STATE["links"]) == before:
-                    self._send_json(404, {"ok": False, "error": "链路不存在"})
-                    return
                 _save_topology_unlocked()
+            removed_probe_keys = [_link_probe_key(l) for l in removed_links if not l.get("mirror_of")]
+            with LATEST_LOCK:
+                for pk in removed_probe_keys:
+                    LATEST_SAMPLE_CACHE.pop(pk, None)
+            _delete_alert_state_keys([f"link:{pk}" for pk in removed_probe_keys])
             self._send_json(200, {"ok": True})
             return
 
@@ -3247,6 +3434,15 @@ def prune_loop() -> None:
             print(f"[prune] error: {exc}", flush=True)
 
 
+def alert_watchdog_loop() -> None:
+    while True:
+        time.sleep(30)
+        try:
+            _evaluate_alerts()
+        except Exception as exc:
+            print(f"[alert-watchdog] error: {exc}", flush=True)
+
+
 def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "--test-alert":
         cfg = load_config()
@@ -3264,6 +3460,7 @@ def main() -> None:
     init_db()
     threading.Thread(target=prune_loop, daemon=True).start()
     threading.Thread(target=backup_loop, daemon=True).start()
+    threading.Thread(target=alert_watchdog_loop, daemon=True).start()
     listen_host = cfg.get("listen_host", "127.0.0.1")
     listen_port = int(cfg.get("listen_port", 18860))
     server = ThreadedHTTPServer((listen_host, listen_port), Handler)

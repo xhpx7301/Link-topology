@@ -2394,7 +2394,7 @@
       drawer.innerHTML = `
         <div class="drawer-head">
           <div style="min-width:0">
-            <h3>${flagHtml(n.flag)}<span>${esc(n.name)}</span></h3>
+            <h3>${flagHtml(n.flag)}<span>${esc(n.name)}</span>${n.alertEnabled === false ? '<span class="mute-tag">🔕 已静音</span>' : ''}</h3>
             <p>${esc(n.role)}${n.sub ? ' · ' + esc(n.sub) : ''}</p>
             ${state.isAdmin ? `<p class="mono">IP ${esc(n.ip || '-')} · ID ${esc(n.id)}</p>` : ''}
           </div>
@@ -2661,6 +2661,10 @@
             <div><div style="font-size:13px;font-weight:500">显示左侧入口流量箭头</div><div class="field-hint">入口机开启后在节点左侧绘制虚线入站箭头</div></div>
             <input type="checkbox" name="entry" ${n.entry ? 'checked' : ''} />
           </label>
+          <label class="switch-row" style="cursor:pointer">
+            <div><div style="font-size:13px;font-weight:500">启用节点告警</div><div class="field-hint">关闭后静音该节点关联链路与节点失联通知</div></div>
+            <input type="checkbox" name="alertEnabled" ${n.alertEnabled !== false ? 'checked' : ''} />
+          </label>
           <div class="form-footer">
             <button type="button" id="delNodeBtn" class="btn danger">删除节点</button>
             <div class="right">
@@ -2689,7 +2693,7 @@
           const res = await apiPost('/api/topology/node/update', {
             id: nodeId, new_id: newId, name: fd.get('name'), flag: chosenFlag, role: fd.get('role'),
             sub: fd.get('sub'), col: Number(fd.get('col')),
-            entry: Boolean(fd.get('entry')), chains,
+            entry: Boolean(fd.get('entry')), alertEnabled: Boolean(fd.get('alertEnabled')), chains,
             ...readNodeTargetFields(e.target, fd),
             ...(fd.get('kind') === 'target' ? { reverseProbeChanges: readReverseProbeChanges(e.target) } : {}),
           });
@@ -2757,6 +2761,10 @@
             <div><div style="font-size:13px;font-weight:500">显示入口流量箭头</div><div class="field-hint">仅入口机建议开启</div></div>
             <input type="checkbox" name="entry" />
           </label>
+          <label class="switch-row" style="cursor:pointer">
+            <div><div style="font-size:13px;font-weight:500">启用节点告警</div><div class="field-hint">关闭后静音该节点关联链路与节点失联通知</div></div>
+            <input type="checkbox" name="alertEnabled" checked />
+          </label>
           <div class="form-footer">
             <div class="right">
               <button type="button" id="cancelAddBtn" class="btn">取消</button>
@@ -2782,7 +2790,7 @@
           const res = await apiPost('/api/topology/node/add', {
             id: String(fd.get('id')).trim().toLowerCase(), name: fd.get('name'), flag: chosenFlag,
             role: fd.get('role'), sub: fd.get('sub'),
-            col: Number(fd.get('col')), entry: Boolean(fd.get('entry')), chains,
+            col: Number(fd.get('col')), entry: Boolean(fd.get('entry')), alertEnabled: Boolean(fd.get('alertEnabled')), chains,
             ...readNodeTargetFields(e.target, fd),
             bindNodes: fd.getAll('bindNodes'),
           });
@@ -3515,7 +3523,7 @@
             <td role="cell" data-label="角色">${isTarget ? `公共测速点 · ${n.targetHost ? (n.targetIpv6 ? 'IPv6' : 'IPv4') : '待配置'}` : esc(n.role)}</td>
             <td role="cell" data-label="脱敏 IP" class="mono">${esc(n.ip || '-')}</td>
             <td role="cell" data-label="探针任务">${isTarget ? '—' : `${outCnt} 条任务`}</td>
-            <td role="cell" data-label="探针状态">${stBadge}</td>
+            <td role="cell" data-label="探针状态">${stBadge} ${n.alertEnabled === false ? '<span class="mute-tag">静音</span>' : ''}</td>
             <td role="cell">
               <div class="admin-row-actions">
                 ${isTarget ? '' : `<button class="btn sm solid" data-deploy="${esc(n.id)}">一键部署</button>`}
@@ -3824,7 +3832,7 @@
                 <input type="checkbox" name="enabled" ${s.enabled !== false ? 'checked' : ''} />
               </label>
               <div class="form-row2">
-                <div class="field"><label>防抖连错次数</label><input name="fail_streak" type="number" min="1" max="20" class="input mono" value="${s.fail_streak || 3}" /></div>
+                <div class="field"><label>防抖连错次数</label><input name="fail_streak" type="number" min="1" max="20" class="input mono" value="${s.fail_streak || 4}" /></div>
                 <div class="field"><label>恢复确认次数</label><input name="recover_streak" type="number" min="1" max="20" class="input mono" value="${s.recover_streak || 3}" /></div>
               </div>
               <div class="field-hint" style="margin-top:-6px">连错次数仅在该链路收到新样本时累加，不会被其他节点上报加速。</div>
@@ -3832,10 +3840,11 @@
                 <div class="field"><label>同告警冷却 (秒)</label><input name="cooldown_seconds" type="number" min="60" max="86400" class="input mono" value="${s.cooldown_seconds || 1800}" /></div>
                 <div class="field"><label>根因收敛最少链路数</label><input name="root_cause_min_links" type="number" min="2" max="20" class="input mono" value="${s.root_cause_min_links || 2}" /></div>
               </div>
-              <div class="field">
-                <label>通知消息内「看板」跳转域名（可选）</label>
-                <input name="domain" class="input mono" value="${esc(state.data.domain || '')}" placeholder="如：link.example.com" />
+              <div class="form-row2">
+                <div class="field"><label>探针失联告警 (秒，0 关闭)</label><input name="node_offline_seconds" type="number" min="0" max="86400" class="input mono" value="${s.node_offline_seconds ?? 300}" /></div>
+                <div class="field"><label>通知「看板」域名（可选）</label><input name="domain" class="input mono" value="${esc(state.data.domain || '')}" placeholder="如：link.example.com" /></div>
               </div>
+              <div class="field-hint" style="margin-top:-6px">源节点超过失联秒数未上报任何数据时自动触发失联告警。</div>
               <div style="display:flex;justify-content:flex-end;margin-top:auto"><button type="submit" class="btn solid">保存触发策略</button></div>
             </form>
 
@@ -3866,8 +3875,8 @@
                 <div class="field"><label>失败率生效最少样本</label><input name="fail_min_samples" type="number" min="1" max="30" class="input mono" value="${s.fail_min_samples ?? 4}" /></div>
               </div>
               <div class="form-row2">
-                <div class="field"><label>告警探测失败率 (%)</label><input name="warn_fail_pct" type="number" min="1" max="100" step="0.5" class="input mono" value="${s.warn_fail_pct ?? 5}" /></div>
-                <div class="field"><label>异常探测失败率 (%)</label><input name="err_fail_pct" type="number" min="1" max="100" step="0.5" class="input mono" value="${s.err_fail_pct ?? 20}" /></div>
+                <div class="field"><label>告警探测失败率 (%)</label><input name="warn_fail_pct" type="number" min="1" max="100" step="0.5" class="input mono" value="${s.warn_fail_pct ?? 12}" /></div>
+                <div class="field"><label>异常探测失败率 (%)</label><input name="err_fail_pct" type="number" min="1" max="100" step="0.5" class="input mono" value="${s.err_fail_pct ?? 30}" /></div>
               </div>
               <div class="form-row2">
                 <div class="field"><label>告警 ICMP 丢包率 (%)</label><input name="warn_icmp_pct" type="number" min="1" max="100" step="0.5" class="input mono" value="${s.warn_icmp_pct ?? 15}" /></div>
@@ -3949,6 +3958,7 @@
               recover_streak: Number(fd.get('recover_streak')),
               cooldown_seconds: Number(fd.get('cooldown_seconds')),
               root_cause_min_links: Number(fd.get('root_cause_min_links')),
+              node_offline_seconds: Number(fd.get('node_offline_seconds')),
               domain: fd.get('domain'),
             });
             showToast('告警触发策略已保存');

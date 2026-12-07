@@ -1,0 +1,324 @@
+import json
+import re
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import server  # noqa: E402
+
+
+class LinkTopologyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        self._orig = {
+            "DATA_DIR": server.DATA_DIR,
+            "DB_PATH": server.DB_PATH,
+            "CONFIG_PATH": server.CONFIG_PATH,
+            "TOPOLOGY_PATH": server.TOPOLOGY_PATH,
+            "dispatch_alert": server.dispatch_alert,
+        }
+        server.DATA_DIR = self.tmp
+        server.DB_PATH = self.tmp / "monitor.db"
+        server.CONFIG_PATH = self.tmp / "config.json"
+        server.TOPOLOGY_PATH = self.tmp / "topology.json"
+        server.init_db()
+        with server.HB_LOCK:
+            server.NODE_HEARTBEATS.clear()
+        with server.LOGIN_LOCK:
+            server.LOGIN_FAILURES.clear()
+
+    def tearDown(self) -> None:
+        server.dispatch_alert = self._orig["dispatch_alert"]
+        server.DATA_DIR = self._orig["DATA_DIR"]
+        server.DB_PATH = self._orig["DB_PATH"]
+        server.CONFIG_PATH = self._orig["CONFIG_PATH"]
+        server.TOPOLOGY_PATH = self._orig["TOPOLOGY_PATH"]
+        self._td.cleanup()
+
+    def test_alert_policy_defaults_and_latency_modes(self) -> None:
+        p = server.get_alert_policy({})
+        self.assertEqual(p["fail_streak"], 4)
+        self.assertEqual(p["recover_streak"], 3)
+        self.assertEqual(p["node_offline_seconds"], 300)
+        self.assertEqual(p["latency_mode"], "median_5m")
+        self.assertEqual(p["latency_min_samples"], 3)
+        self.assertEqual(p["consec_fail_error"], 2)
+        self.assertEqual(p["warn_fail_pct"], 12.0)
+        self.assertEqual(p["err_fail_pct"], 30.0)
+        self.assertEqual(p["warn_icmp_pct"], 15.0)
+        self.assertEqual(p["err_icmp_pct"], 30.0)
+
+        meta = {"warnMs": 50, "errMs": 100}
+        # Single extreme spike is ignored by 5m median
+        lvl, eval_rtt, _ = server._eval_latency(meta, 270.0, [30.0, 31.0, 32.0, 30.0, 500.0], p)
+        self.assertEqual((lvl, eval_rtt), ("ok", 31.0))
+
+        # Fewer than min_samples does not alert on startup spike
+        lvl, eval_rtt, _ = server._eval_latency(meta, 500.0, [30.0, 500.0], p)
+        self.assertEqual((lvl, eval_rtt), ("ok", None))
+
+        # Sustained high latency triggers warning / error
+        lvl, eval_rtt, _ = server._eval_latency(meta, 65.0, [30.0, 60.0, 65.0, 70.0], p)
+        self.assertEqual((lvl, eval_rtt), ("warning", 62.5))
+        lvl, eval_rtt, _ = server._eval_latency(meta, 120.0, [30.0, 110.0, 120.0, 130.0], p)
+        self.assertEqual((lvl, eval_rtt), ("error", 115.0))
+
+        # p75_5m & ratio_5m & avg_90s
+        p75 = server.get_alert_policy({"alert": {"latency_mode": "p75_5m"}})
+        self.assertEqual(server._eval_latency(meta, 60.0, [30.0, 31.0, 32.0, 80.0], p75)[:2], ("warning", 80.0))
+
+        prat = server.get_alert_policy({"alert": {"latency_mode": "ratio_5m", "latency_ratio_pct": 60}})
+        self.assertEqual(server._eval_latency(meta, 60.0, [30.0, 31.0, 60.0, 65.0, 70.0], prat)[0], "warning")
+        self.assertEqual(server._eval_latency(meta, 40.0, [30.0, 31.0, 32.0, 65.0, 70.0], prat)[0], "ok")
+
+        p90 = server.get_alert_policy({"alert": {"latency_mode": "avg_90s", "latency_min_samples": 1}})
+        self.assertEqual(server._eval_latency(meta, 80.0, [80.0], p90)[:2], ("warning", 80.0))
+
+    def test_classify_link_thresholds(self) -> None:
+        meta = {"warnMs": 50, "errMs": 100}
+        p = server.get_alert_policy({})
+        # 1 isolated failure out of 10 (10%) stays ok under default warn_fail_pct=12 & consec_fail_error=2
+        st, _, _ = server.classify_link(meta, None, [30.0] * 9, 1, 10.0, 10, 0.0, 30, False, True, p)
+        self.assertEqual(st, "ok")
+        # 2 failures out of 10 (20%) with consec_fail=1 -> warning
+        st, _, _ = server.classify_link(meta, None, [30.0] * 8, 1, 20.0, 10, 0.0, 30, False, True, p)
+        self.assertEqual(st, "warning")
+        # 2 consecutive failures -> error
+        st, _, _ = server.classify_link(meta, None, [30.0] * 8, 2, 20.0, 10, 0.0, 30, False, True, p)
+        self.assertEqual(st, "error")
+
+    def test_sample_ts_dedup_node_mute_and_offline_alert(self) -> None:
+        now = int(time.time())
+        cfg = {
+            "alert": {
+                "enabled": True,
+                "fail_streak": 3,
+                "recover_streak": 2,
+                "cooldown_seconds": 1800,
+                "root_cause_min_links": 2,
+                "node_offline_seconds": 300,
+                "latency_mode": "median_5m",
+                "latency_min_samples": 3,
+                "consec_fail_error": 2,
+            }
+        }
+        topo = {
+            "chains": [{"id": "c1", "name": "C1"}],
+            "nodes": {
+                "a": {"id": "a", "name": "NodeA", "alertEnabled": True, "chains": ["all", "c1"]},
+                "b": {"id": "b", "name": "NodeB", "alertEnabled": True, "chains": ["all", "c1"]},
+                "c": {"id": "c", "name": "NodeC", "alertEnabled": True, "chains": ["all", "c1"]},
+                "m": {"id": "m", "name": "MutedNode", "alertEnabled": False, "chains": ["all", "c1"]},
+            },
+            "links": [
+                {"id": "a-b", "src": "a", "dst": "b", "chain": "c1", "method": "TCPing", "port": "443", "warnMs": 50, "errMs": 100, "staleSec": 180, "alertEnabled": True},
+                {"id": "a-c", "src": "a", "dst": "c", "chain": "c1", "method": "TCPing", "port": "443", "warnMs": 50, "errMs": 100, "staleSec": 180, "alertEnabled": True},
+                {"id": "m-c", "src": "m", "dst": "c", "chain": "c1", "method": "TCPing", "port": "443", "warnMs": 50, "errMs": 100, "staleSec": 180, "alertEnabled": True},
+            ],
+            "layout": {},
+            "previousLayout": {},
+        }
+        with server.CFG_LOCK:
+            server.CONFIG_CACHE = cfg
+        with server.TOPO_LOCK:
+            server.TOPOLOGY_STATE = topo
+        server.invalidate_payload_cache()
+
+        dispatched = []
+        server.dispatch_alert = lambda title, fields, **kw: dispatched.append((title, fields, kw)) or {}
+
+        # High latency on a-b and muted m-c; normal on a-c
+        server.insert_samples([
+            (now - 90, "a-b", 1, 120.0, 3, 0),
+            (now - 60, "a-b", 1, 125.0, 3, 0),
+            (now - 30, "a-b", 1, 130.0, 3, 0),
+            (now - 90, "m-c", 1, 200.0, 3, 0),
+            (now - 60, "m-c", 1, 200.0, 3, 0),
+            (now - 30, "m-c", 1, 200.0, 3, 0),
+            (now - 30, "a-c", 1, 20.0, 3, 0),
+        ])
+        server._evaluate_alerts()
+        # 5 more pushes only on a-c must NOT advance a-b's bad_streak
+        for i in range(1, 6):
+            server.insert_samples([(now - 25 + i, "a-c", 1, 20.0, 3, 0)])
+            server._evaluate_alerts()
+
+        conn = server.db_connect()
+        try:
+            row = conn.execute("SELECT status, bad_streak, last_sample_ts FROM alert_state WHERE key = 'link:a-b'").fetchone()
+            muted_row = conn.execute("SELECT * FROM alert_state WHERE key = 'link:m-c'").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row, ("ok", 1, now - 30))
+        self.assertIsNone(muted_row)
+        self.assertEqual(len(dispatched), 0)
+
+        # 2 more samples on a-b reach fail_streak=3 -> fires link alert
+        server.insert_samples([(now - 10, "a-b", 1, 135.0, 3, 0)])
+        server._evaluate_alerts()
+        server.insert_samples([(now - 5, "a-b", 1, 140.0, 3, 0)])
+        server._evaluate_alerts()
+        self.assertEqual(len(dispatched), 1)
+        self.assertIn("链路异常告警", dispatched[0][0])
+
+        # Node offline alert: simulate runner 'a' last pushed 400s ago
+        with server.LATEST_LOCK:
+            for k in ("a-b", "a-c"):
+                server.LATEST_SAMPLE_CACHE[k] = {"ts": now - 400, "ok": 1, "rtt_ms": 20.0}
+        with server.HB_LOCK:
+            server.NODE_HEARTBEATS["a"] = {"lastConfigTs": now - 400, "lastPushTs": now - 400, "agent": "test"}
+        with server.DB_LOCK:
+            conn = server.db_connect()
+            conn.execute("UPDATE alert_state SET last_sample_ts = ? WHERE key = 'probe:a'", (now - 400,))
+            conn.commit()
+            conn.close()
+        server._evaluate_alerts()
+        self.assertTrue(any("探针节点失联告警" in d[0] for d in dispatched), dispatched)
+
+        # Runner 'a' resumes pushing -> offline alert recovers
+        server.insert_samples([(now, "a-b", 1, 20.0, 3, 0), (now, "a-c", 1, 20.0, 3, 0)])
+        with server.HB_LOCK:
+            server.NODE_HEARTBEATS["a"] = {"lastConfigTs": now, "lastPushTs": now, "agent": "test"}
+        server._evaluate_alerts()
+        server.insert_samples([(now + 1, "a-b", 1, 20.0, 3, 0)])
+        with server.HB_LOCK:
+            server.NODE_HEARTBEATS["a"] = {"lastConfigTs": now + 1, "lastPushTs": now + 1, "agent": "test"}
+        server._evaluate_alerts()
+        self.assertTrue(any("探针节点已恢复上报" in d[0] for d in dispatched), dispatched)
+
+    def test_http_api_login_ratelimit_notifications_links_and_cleanup(self) -> None:
+        cfg = {
+            "session_secret": "test-secret-1234",
+            "web_username": "admin",
+            "web_password_salt": "salt",
+            "web_password_hash": server.hash_password("secret123", "salt"),
+            "alert": {"enabled": True},
+        }
+        server.save_config(cfg)
+        with server.TOPO_LOCK:
+            server.TOPOLOGY_STATE = {
+                "chains": [{"id": "c1", "name": "C1"}],
+                "nodes": {
+                    "n1": {"id": "n1", "name": "N1", "alertEnabled": True, "chains": ["all", "c1"]},
+                    "n2": {"id": "n2", "name": "N2", "alertEnabled": True, "chains": ["all", "c1"]},
+                },
+                "links": [],
+                "layout": {},
+                "previousLayout": {},
+            }
+        server.invalidate_payload_cache()
+
+        httpd = server.ThreadedHTTPServer(("127.0.0.1", 0), server.Handler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            cookie = "lm_session=" + server.make_session_cookie(cfg)
+
+            def req_json(method, path, data=None, headers=None):
+                hdrs = {"Cookie": cookie}
+                if headers:
+                    hdrs.update(headers)
+                raw = None
+                if data is not None:
+                    raw = json.dumps(data).encode("utf-8")
+                    hdrs["Content-Type"] = "application/json"
+                req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=raw, method=method, headers=hdrs)
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+
+            # Notifications save & validation
+            st, body = req_json("POST", "/api/admin/notifications", {
+                "fail_streak": 4,
+                "node_offline_seconds": 360,
+                "latency_mode": "ratio_5m",
+                "latency_min_samples": 4,
+                "latency_ratio_pct": 70,
+                "consec_fail_error": 3,
+                "fail_min_samples": 5,
+                "warn_fail_pct": 12,
+                "err_fail_pct": 30,
+                "warn_icmp_pct": 15,
+                "err_icmp_pct": 30,
+                "icmp_min_sent": 12,
+            })
+            self.assertEqual((st, body["ok"]), (200, True))
+            _, topo_resp = req_json("GET", "/api/topology?range=30m")
+            al = topo_resp["alertSettings"]
+            self.assertEqual(al["fail_streak"], 4)
+            self.assertEqual(al["node_offline_seconds"], 360)
+            self.assertEqual(al["latency_mode"], "ratio_5m")
+            self.assertEqual(al["warn_fail_pct"], 12.0)
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                req_json("POST", "/api/admin/notifications", {"warn_fail_pct": 35, "err_fail_pct": 10})
+            self.assertEqual(ctx.exception.code, 400)
+
+            # Link add defaults (50 / 100), rename preserving probeKey, and cleanup on delete
+            st, add_res = req_json("POST", "/api/topology/link/add", {
+                "id": "n1-n2", "src": "n1", "dst": "n2", "chain": "c1", "probeHost": "1.1.1.1",
+            })
+            self.assertEqual((st, add_res["id"]), (200, "n1-n2"))
+            added = next(l for l in server.TOPOLOGY_STATE["links"] if l["id"] == "n1-n2")
+            self.assertEqual((added["warnMs"], added["errMs"]), (50, 100))
+
+            st, upd_res = req_json("POST", "/api/topology/link/update", {"id": "n1-n2", "new_id": "n1-n2-v2"})
+            self.assertEqual((st, upd_res["id"]), (200, "n1-n2-v2"))
+            renamed = next(l for l in server.TOPOLOGY_STATE["links"] if l["id"] == "n1-n2-v2")
+            self.assertEqual(renamed.get("probeKey"), "n1-n2")
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                req_json("POST", "/api/topology/link/add", {"id": "n1-n2", "src": "n1", "dst": "n2", "chain": "c1", "probeHost": "1.1.1.1"})
+            self.assertEqual(ctx2.exception.code, 409)
+
+            # Insert alert_state for link:n1-n2 and delete link -> alert_state must be cleaned
+            with server.DB_LOCK:
+                conn = server.db_connect()
+                conn.execute("INSERT INTO alert_state(key, status) VALUES ('link:n1-n2', 'alerting')")
+                conn.commit()
+                conn.close()
+            st, _ = req_json("POST", "/api/topology/link/delete", {"id": "n1-n2-v2"})
+            self.assertEqual(st, 200)
+            with server.DB_LOCK:
+                conn = server.db_connect()
+                row = conn.execute("SELECT * FROM alert_state WHERE key = 'link:n1-n2'").fetchone()
+                conn.close()
+            self.assertIsNone(row)
+
+            # Login rate limiting (8 failures -> 429)
+            for _ in range(8):
+                with self.assertRaises(urllib.error.HTTPError) as ctx_pw:
+                    req_json("POST", "/api/login", {"username": "admin", "password": "wrong"}, headers={"Cookie": ""})
+                self.assertEqual(ctx_pw.exception.code, 401)
+            with self.assertRaises(urllib.error.HTTPError) as ctx_rl:
+                req_json("POST", "/api/login", {"username": "admin", "password": "wrong"}, headers={"Cookie": ""})
+            self.assertEqual(ctx_rl.exception.code, 429)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_index_html_structure(self) -> None:
+        html = (ROOT / "index.html").read_text(encoding="utf-8")
+        scripts = re.findall(r"<script[^>]*>([\s\S]*?)</script>", html)
+        self.assertTrue(scripts)
+        for token in (
+            "alertPolicyForm", "alertThresholdForm", "node_offline_seconds",
+            "sideDetailDrawer", "detailDialog", "loginFormTemplate",
+            "editLinkId", "copyLinkBtn", "data-copy-link",
+            "showSideDrawer(`node:${nodeId}`)", "showSideDrawer(`link:${l.id}`)",
+            "showDrawer('edit-node')", "showDrawer('add-node')",
+            "showDrawer('edit-link')", "showDrawer('add-link')",
+        ):
+            self.assertIn(token, html)
+
+
+if __name__ == "__main__":
+    unittest.main()
