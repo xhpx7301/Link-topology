@@ -544,13 +544,26 @@
       border-color: var(--primary); color: var(--primary); font-weight: 600;
       background: color-mix(in srgb, var(--primary) 14%, var(--surface));
     }
-    .flag-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+    .region-flag-symbols { position: absolute; width: 0; height: 0; overflow: hidden; }
+    .region-flag { display: inline-block; flex-shrink: 0; overflow: hidden; border-radius: 2px; vertical-align: -1px; }
+    .flag-picker { display: grid; gap: 8px; }
+    .flag-picker-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .flag-picker-bar .input { flex: 1 1 180px; min-width: 0; }
+    .flag-picker-results { height: 164px; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+    .flag-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
     .flag-opt {
-      display: flex; align-items: center; justify-content: center; gap: 5px;
-      padding: 6px 4px; border-radius: 8px; border: 1px solid var(--border);
-      background: var(--surface); color: var(--fg); font-size: 11px; cursor: pointer;
+      position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 34px;
+      padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--fg); font-size: 12px; cursor: pointer;
     }
-    .flag-opt.active { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 16%, var(--surface)); color: var(--primary); font-weight: 600; }
+    .flag-opt:hover, .flag-opt:has(input:checked) { border-color: var(--primary); }
+    .flag-opt:has(input:checked) { background: color-mix(in srgb, var(--primary) 16%, var(--surface)); color: var(--primary); font-weight: 600; }
+    .flag-opt:has(input:focus-visible) { outline: 2px solid var(--primary); outline-offset: -2px; }
+    .flag-opt input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
+    .flag-opt .region-flag { width: 24px; height: 16px; box-shadow: 0 0 0 1px var(--border); }
+    .flag-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .flag-code { flex-shrink: 0; margin-left: auto; color: var(--muted); font-size: 11px; }
+    .flag-picker-empty { text-align: center; padding: 18px 8px; }
     .form-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
     .form-footer .right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
     .code-box {
@@ -613,6 +626,7 @@
     .chain-order-before > td { box-shadow: inset 0 2px var(--primary); }
     .chain-order-after > td { box-shadow: inset 0 -2px var(--primary); }
     @media (max-width: 760px) {
+      .flag-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       .tbl.chain-order-table :is(th, td) { padding: 8px; }
       .admin-backdrop { padding: 8px; }
       .admin-modal { height: 100%; }
@@ -660,7 +674,7 @@
     }
     @media (max-width: 560px) {
       .form-row2 { grid-template-columns: 1fr; }
-      .flag-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .flag-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .detail-modal { width: calc(100% - 16px); max-height: calc(100dvh - 16px); border-radius: 14px; }
     }
     .cmd-box {
@@ -709,6 +723,384 @@
   </style>
 </head>
 <body>
+  <!-- Flag graphics and catalog adapted from MiSub. See the MIT notice in LICENSE. -->
+  <svg id="regionFlagSymbols" class="region-flag-symbols" width="0" height="0" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="flag-HK" viewBox="0 0 24 16" data-label="香港" data-search="hk 香港 hong kong hk hkg hongkong hong kong 港">
+        <rect width="24" height="16" fill="#DE2910"/>
+        <g transform="translate(12 8)" fill="#FFFFFF">
+          <ellipse cx="0" cy="-3.2" rx="1.25" ry="2.4" transform="rotate(0)"/>
+          <ellipse cx="0" cy="-3.2" rx="1.25" ry="2.4" transform="rotate(72)"/>
+          <ellipse cx="0" cy="-3.2" rx="1.25" ry="2.4" transform="rotate(144)"/>
+          <ellipse cx="0" cy="-3.2" rx="1.25" ry="2.4" transform="rotate(216)"/>
+          <ellipse cx="0" cy="-3.2" rx="1.25" ry="2.4" transform="rotate(288)"/>
+          <circle cx="0" cy="0" r="1.15" fill="#DE2910"/>
+        </g>
+      </symbol>
+      <symbol id="flag-TW" viewBox="0 0 24 16" data-label="台湾" data-search="tw 台湾 taiwan tw twn taiwan taipei 台">
+        <rect width="24" height="16" fill="#FE0000"/>
+        <rect width="12" height="8.5" fill="#000095"/>
+        <circle cx="6" cy="4.25" r="2.2" fill="#FFFFFF"/>
+        <circle cx="6" cy="4.25" r="1.45" fill="#000095"/>
+        <circle cx="6" cy="4.25" r="1.15" fill="#FFFFFF"/>
+      </symbol>
+      <symbol id="flag-JP" viewBox="0 0 24 16" data-label="日本" data-search="jp 日本 japan jp jpn japan tokyo osaka 日">
+        <rect width="24" height="16" fill="#FFFFFF"/>
+        <circle cx="12" cy="8" r="4.6" fill="#BC002D"/>
+      </symbol>
+      <symbol id="flag-SG" viewBox="0 0 24 16" data-label="新加坡" data-search="sg 新加坡 singapore sg sgp singapore 狮城 坡">
+        <rect width="24" height="8" fill="#EF3340"/>
+        <rect y="8" width="24" height="8" fill="#FFFFFF"/>
+        <circle cx="5.6" cy="4" r="2.6" fill="#FFFFFF"/>
+        <circle cx="6.5" cy="4" r="2.2" fill="#EF3340"/>
+        <circle cx="8.2" cy="2.6" r="0.55" fill="#FFFFFF"/>
+        <circle cx="9.7" cy="3.6" r="0.55" fill="#FFFFFF"/>
+        <circle cx="9.2" cy="5.3" r="0.55" fill="#FFFFFF"/>
+        <circle cx="7.4" cy="5.3" r="0.55" fill="#FFFFFF"/>
+        <circle cx="6.9" cy="3.6" r="0.55" fill="#FFFFFF"/>
+      </symbol>
+      <symbol id="flag-US" viewBox="0 0 24 16" data-label="美国" data-search="us 美国 united states us usa america united states 美">
+        <rect width="24" height="16" fill="#FFFFFF"/>
+        <rect y="0" width="24" height="1.35" fill="#B22234"/>
+        <rect y="2.45" width="24" height="1.35" fill="#B22234"/>
+        <rect y="4.9" width="24" height="1.35" fill="#B22234"/>
+        <rect y="7.35" width="24" height="1.35" fill="#B22234"/>
+        <rect y="9.8" width="24" height="1.35" fill="#B22234"/>
+        <rect y="12.25" width="24" height="1.35" fill="#B22234"/>
+        <rect y="14.65" width="24" height="1.35" fill="#B22234"/>
+        <rect width="11" height="8.7" fill="#3C3B6E"/>
+        <g fill="#FFFFFF">
+          <circle cx="2" cy="1.8" r="0.55"/>
+          <circle cx="4.5" cy="1.8" r="0.55"/>
+          <circle cx="7" cy="1.8" r="0.55"/>
+          <circle cx="9.3" cy="1.8" r="0.55"/>
+          <circle cx="3.2" cy="3.5" r="0.55"/>
+          <circle cx="5.7" cy="3.5" r="0.55"/>
+          <circle cx="8.2" cy="3.5" r="0.55"/>
+          <circle cx="2" cy="5.2" r="0.55"/>
+          <circle cx="4.5" cy="5.2" r="0.55"/>
+          <circle cx="7" cy="5.2" r="0.55"/>
+          <circle cx="9.3" cy="5.2" r="0.55"/>
+          <circle cx="3.2" cy="6.9" r="0.55"/>
+          <circle cx="5.7" cy="6.9" r="0.55"/>
+          <circle cx="8.2" cy="6.9" r="0.55"/>
+        </g>
+      </symbol>
+      <symbol id="flag-KR" viewBox="0 0 24 16" data-label="韩国" data-search="kr 韩国 south korea kr kor korea seoul 韩">
+        <rect width="24" height="16" fill="#FFFFFF"/>
+        <circle cx="12" cy="8" r="3.6" fill="#CD2E3A"/>
+        <path d="M8.4 8a3.6 3.6 0 0 0 7.2 0a1.8 1.8 0 0 1-3.6 0a1.8 1.8 0 0 0-3.6 0z" fill="#0047A0"/>
+        <g stroke="#111827" stroke-width="0.9" stroke-linecap="round">
+          <line x1="4.5" y1="4.8" x2="6.8" y2="2.8"/>
+          <line x1="5.6" y1="5.8" x2="7.9" y2="3.8"/>
+          <line x1="17.2" y1="2.8" x2="19.5" y2="4.8"/>
+          <line x1="16.1" y1="3.8" x2="18.4" y2="5.8"/>
+          <line x1="4.5" y1="11.2" x2="6.8" y2="13.2"/>
+          <line x1="5.6" y1="10.2" x2="7.9" y2="12.2"/>
+          <line x1="17.2" y1="13.2" x2="19.5" y2="11.2"/>
+          <line x1="16.1" y1="12.2" x2="18.4" y2="10.2"/>
+        </g>
+      </symbol>
+      <symbol id="flag-GB" viewBox="0 0 24 16" data-label="英国" data-search="gb 英国 united kingdom gb uk britain london united kingdom 英">
+        <rect width="24" height="16" fill="#012169"/>
+        <path d="M0 0L24 16M24 0L0 16" stroke="#FFFFFF" stroke-width="3.2"/>
+        <path d="M0 0L24 16M24 0L0 16" stroke="#C8102E" stroke-width="1.4"/>
+        <path d="M12 0V16M0 8H24" stroke="#FFFFFF" stroke-width="4.6"/>
+        <path d="M12 0V16M0 8H24" stroke="#C8102E" stroke-width="2.6"/>
+      </symbol>
+      <symbol id="flag-DE" viewBox="0 0 24 16" data-label="德国" data-search="de 德国 germany de deu germany frankfurt 德">
+        <rect x="0" y="0" width="24" height="5.34" fill="#111827"/>
+        <rect x="0" y="5.34" width="24" height="5.33" fill="#DD0000"/>
+        <rect x="0" y="10.67" width="24" height="5.33" fill="#FFCE00"/>
+      </symbol>
+      <symbol id="flag-FR" viewBox="0 0 24 16" data-label="法国" data-search="fr 法国 france fr fra france paris 法">
+        <rect x="0" y="0" width="8" height="16" fill="#002395"/>
+        <rect x="8" y="0" width="8" height="16" fill="#FFFFFF"/>
+        <rect x="16" y="0" width="8" height="16" fill="#ED2939"/>
+      </symbol>
+      <symbol id="flag-CA" viewBox="0 0 24 16" data-label="加拿大" data-search="ca 加拿大 canada ca can canada toronto vancouver 加">
+        <rect width="24" height="16" fill="#FFFFFF"/>
+        <rect width="6" height="16" fill="#D80621"/>
+        <rect x="18" width="6" height="16" fill="#D80621"/>
+        <path d="M12 3.4l.9 2.2 1.8-.8-.6 2.1 1.7.4-1.3 1.4.4 1.3-2.3-.3v2.5h-1.2V9.7l-2.3.3.4-1.3-1.3-1.4 1.7-.4-.6-2.1 1.8.8z" fill="#D80621"/>
+      </symbol>
+      <symbol id="flag-AU" viewBox="0 0 24 16" data-label="澳大利亚" data-search="au 澳大利亚 australia au aus australia sydney 澳洲 澳">
+        <rect width="24" height="16" fill="#012169"/>
+        <path d="M0 0L11 7.5M11 0L0 7.5" stroke="#FFFFFF" stroke-width="1.5"/>
+        <path d="M0 0L11 7.5M11 0L0 7.5" stroke="#C8102E" stroke-width="0.65"/>
+        <path d="M5.5 0V7.5M0 3.75H11" stroke="#FFFFFF" stroke-width="2.2"/>
+        <path d="M5.5 0V7.5M0 3.75H11" stroke="#C8102E" stroke-width="1.2"/>
+        <circle cx="5.5" cy="12" r="1.4" fill="#FFFFFF"/>
+        <circle cx="17.8" cy="4.2" r="0.8" fill="#FFFFFF"/>
+        <circle cx="20.6" cy="7" r="0.8" fill="#FFFFFF"/>
+        <circle cx="15.4" cy="7.6" r="0.8" fill="#FFFFFF"/>
+        <circle cx="18" cy="12.2" r="0.85" fill="#FFFFFF"/>
+        <circle cx="19.4" cy="9.6" r="0.55" fill="#FFFFFF"/>
+      </symbol>
+      <symbol id="flag-NL" viewBox="0 0 24 16" data-label="荷兰" data-search="nl 荷兰 netherlands nl nld netherlands amsterdam">
+        <rect x="0" y="0" width="24" height="5.34" fill="#AE1C28"/>
+        <rect x="0" y="5.34" width="24" height="5.33" fill="#FFFFFF"/>
+        <rect x="0" y="10.67" width="24" height="5.33" fill="#21468B"/>
+      </symbol>
+      <symbol id="flag-CN" viewBox="0 0 24 16" data-label="中国大陆" data-search="cn 中国大陆 china cn chn china 中国 国内 大陆">
+        <rect width="24" height="16" fill="#DE2910"/>
+        <polygon points="4.6,2.2 5.3,4.2 7.4,4.2 5.7,5.4 6.3,7.4 4.6,6.2 2.9,7.4 3.5,5.4 1.8,4.2 3.9,4.2" fill="#FFDE00"/>
+        <circle cx="9.2" cy="2.5" r="0.65" fill="#FFDE00"/>
+        <circle cx="10.4" cy="4.1" r="0.65" fill="#FFDE00"/>
+        <circle cx="10.4" cy="6.2" r="0.65" fill="#FFDE00"/>
+        <circle cx="9.1" cy="7.8" r="0.65" fill="#FFDE00"/>
+      </symbol>
+      <symbol id="flag-MO" viewBox="0 0 24 16" data-label="澳门" data-search="mo 澳门 macau mo mac macau macao">
+        <rect width="24" height="16" fill="#00785E"/>
+        <circle cx="12" cy="3.1" r="0.95" fill="#FFDE00"/>
+        <circle cx="9.2" cy="4.1" r="0.65" fill="#FFDE00"/>
+        <circle cx="14.8" cy="4.1" r="0.65" fill="#FFDE00"/>
+        <path d="M12 6.2c-1.5 1.4-2.1 2.8-1.4 4.1h2.8c.7-1.3.1-2.7-1.4-4.1z" fill="#FFFFFF"/>
+        <path d="M8.1 8.8c1.1-.1 2.1.6 2.5 1.5H7.7c-.4-.7-.2-1.4.4-1.5zm7.8 0c-1.1-.1-2.1.6-2.5 1.5h2.9c.4-.7.2-1.4-.4-1.5z" fill="#FFFFFF"/>
+        <rect x="7" y="11.5" width="10" height="0.9" rx="0.45" fill="#FFFFFF"/>
+        <rect x="8.8" y="13.1" width="6.4" height="0.8" rx="0.4" fill="#FFFFFF"/>
+      </symbol>
+      <symbol id="flag-RU" viewBox="0 0 24 16" data-label="俄罗斯" data-search="ru 俄罗斯 russia ru rus russia moscow 俄">
+        <rect x="0" y="0" width="24" height="5.34" fill="#FFFFFF"/>
+        <rect x="0" y="5.34" width="24" height="5.33" fill="#0039A6"/>
+        <rect x="0" y="10.67" width="24" height="5.33" fill="#D52B1E"/>
+      </symbol>
+      <symbol id="flag-IN" viewBox="0 0 24 16" data-label="印度" data-search="in 印度 india in ind india mumbai">
+        <rect width="24" height="5.34" fill="#FF9933"/>
+        <rect y="5.34" width="24" height="5.33" fill="#FFFFFF"/>
+        <rect y="10.67" width="24" height="5.33" fill="#138808"/>
+        <circle cx="12" cy="8" r="1.9" fill="none" stroke="#000080" stroke-width="0.7"/>
+        <circle cx="12" cy="8" r="0.5" fill="#000080"/>
+      </symbol>
+      <symbol id="flag-TR" viewBox="0 0 24 16" data-label="土耳其" data-search="tr 土耳其 turkey tr tur turkey turkiye istanbul 土">
+        <rect width="24" height="16" fill="#E30A17"/>
+        <circle cx="9.6" cy="8" r="3.8" fill="#FFFFFF"/>
+        <circle cx="10.8" cy="8" r="3" fill="#E30A17"/>
+        <polygon points="14.8,6.1 15.3,7.5 16.8,7.5 15.6,8.4 16.1,9.8 14.8,8.9 13.5,9.8 14,8.4 12.8,7.5 14.3,7.5" fill="#FFFFFF"/>
+      </symbol>
+      <symbol id="flag-AR" viewBox="0 0 24 16" data-label="阿根廷" data-search="ar 阿根廷 argentina ar arg argentina">
+        <rect width="24" height="5.34" fill="#74ACDF"/>
+        <rect y="5.34" width="24" height="5.33" fill="#FFFFFF"/>
+        <rect y="10.67" width="24" height="5.33" fill="#74ACDF"/>
+        <circle cx="12" cy="8" r="1.7" fill="#F6B40E"/>
+      </symbol>
+      <symbol id="flag-BR" viewBox="0 0 24 16" data-label="巴西" data-search="br 巴西 brazil br bra brazil">
+        <rect width="24" height="16" fill="#009B3A"/>
+        <polygon points="12,2.2 21.5,8 12,13.8 2.5,8" fill="#FEDF00"/>
+        <circle cx="12" cy="8" r="3.1" fill="#002776"/>
+        <path d="M9.1 7.6c2-.7 4-.4 5.8.7" fill="none" stroke="#FFFFFF" stroke-width="0.75"/>
+      </symbol>
+      <symbol id="flag-MY" viewBox="0 0 24 16" data-label="马来西亚" data-search="my 马来西亚 malaysia my mys malaysia 大马">
+        <rect width="24" height="16" fill="#FFFFFF"/>
+        <rect y="0" width="24" height="1.35" fill="#CC0001"/>
+        <rect y="2.45" width="24" height="1.35" fill="#CC0001"/>
+        <rect y="4.9" width="24" height="1.35" fill="#CC0001"/>
+        <rect y="7.35" width="24" height="1.35" fill="#CC0001"/>
+        <rect y="9.8" width="24" height="1.35" fill="#CC0001"/>
+        <rect y="12.25" width="24" height="1.35" fill="#CC0001"/>
+        <rect y="14.65" width="24" height="1.35" fill="#CC0001"/>
+        <rect width="12" height="8.7" fill="#010066"/>
+        <circle cx="5.2" cy="4.35" r="2.6" fill="#FFCC00"/>
+        <circle cx="6.2" cy="4.35" r="2.1" fill="#010066"/>
+        <circle cx="8.6" cy="4.35" r="1.2" fill="#FFCC00"/>
+      </symbol>
+      <symbol id="flag-TH" viewBox="0 0 24 16" data-label="泰国" data-search="th 泰国 thailand th tha thailand bangkok 泰">
+        <rect x="0" y="0" width="24" height="2.67" fill="#A51931"/>
+        <rect x="0" y="2.67" width="24" height="2.67" fill="#F4F5F8"/>
+        <rect x="0" y="5.34" width="24" height="5.32" fill="#2D2A4A"/>
+        <rect x="0" y="10.66" width="24" height="2.67" fill="#F4F5F8"/>
+        <rect x="0" y="13.33" width="24" height="2.67" fill="#A51931"/>
+      </symbol>
+      <symbol id="flag-VN" viewBox="0 0 24 16" data-label="越南" data-search="vn 越南 vietnam vn vnm vietnam">
+        <rect width="24" height="16" fill="#DA251D"/>
+        <polygon points="12,3.4 13.1,6.8 16.7,6.8 13.8,8.9 14.9,12.3 12,10.2 9.1,12.3 10.2,8.9 7.3,6.8 10.9,6.8" fill="#FFFF00"/>
+      </symbol>
+      <symbol id="flag-PH" viewBox="0 0 24 16" data-label="菲律宾" data-search="ph 菲律宾 philippines ph phl philippines manila">
+        <rect width="24" height="8" fill="#0038A8"/>
+        <rect y="8" width="24" height="8" fill="#CE1126"/>
+        <polygon points="0,0 10.5,8 0,16" fill="#FFFFFF"/>
+        <circle cx="3.8" cy="8" r="1.8" fill="#FCD116"/>
+      </symbol>
+      <symbol id="flag-ID" viewBox="0 0 24 16" data-label="印尼" data-search="id 印尼 indonesia id idn indonesia jakarta 印度尼西亚">
+        <rect x="0" y="0" width="24" height="8" fill="#CE1126"/>
+        <rect x="0" y="8" width="24" height="8" fill="#FFFFFF"/>
+      </symbol>
+      <symbol id="flag-CH" viewBox="0 0 24 16" data-label="瑞士" data-search="ch 瑞士 switzerland ch che switzerland zurich">
+        <rect width="24" height="16" fill="#D52B1E"/>
+        <rect x="10.2" y="3.5" width="3.6" height="9" fill="#FFFFFF"/>
+        <rect x="7.5" y="6.2" width="9" height="3.6" fill="#FFFFFF"/>
+      </symbol>
+      <symbol id="flag-SE" viewBox="0 0 24 16" data-label="瑞典" data-search="se 瑞典 sweden se swe sweden stockholm">
+        <rect width="24" height="16" fill="#006AA7"/>
+        <rect x="7" y="0" width="3" height="16" fill="#FECC02"/>
+        <rect x="0" y="6.5" width="24" height="3" fill="#FECC02"/>
+      </symbol>
+      <symbol id="flag-IT" viewBox="0 0 24 16" data-label="意大利" data-search="it 意大利 italy it ita italy milan">
+        <rect x="0" y="0" width="8" height="16" fill="#009246"/>
+        <rect x="8" y="0" width="8" height="16" fill="#FFFFFF"/>
+        <rect x="16" y="0" width="8" height="16" fill="#CE2B37"/>
+      </symbol>
+      <symbol id="flag-ES" viewBox="0 0 24 16" data-label="西班牙" data-search="es 西班牙 spain es esp spain madrid">
+        <rect width="24" height="4" fill="#AA151B"/>
+        <rect y="4" width="24" height="8" fill="#F1BF00"/>
+        <rect y="12" width="24" height="4" fill="#AA151B"/>
+        <rect x="6" y="6" width="2.6" height="4" rx="0.6" fill="#AA151B"/>
+      </symbol>
+      <symbol id="flag-PL" viewBox="0 0 24 16" data-label="波兰" data-search="pl 波兰 poland pl pol poland warsaw">
+        <rect x="0" y="0" width="24" height="8" fill="#FFFFFF"/>
+        <rect x="0" y="8" width="24" height="8" fill="#DC143C"/>
+      </symbol>
+      <symbol id="flag-IE" viewBox="0 0 24 16" data-label="爱尔兰" data-search="ie 爱尔兰 ireland ie irl ireland dublin">
+        <rect x="0" y="0" width="8" height="16" fill="#169B62"/>
+        <rect x="8" y="0" width="8" height="16" fill="#FFFFFF"/>
+        <rect x="16" y="0" width="8" height="16" fill="#FF883E"/>
+      </symbol>
+      <symbol id="flag-FI" viewBox="0 0 24 16" data-label="芬兰" data-search="fi 芬兰 finland fi fin finland helsinki">
+        <rect width="24" height="16" fill="#FFFFFF"/>
+        <rect x="7" y="0" width="3" height="16" fill="#003580"/>
+        <rect x="0" y="6.5" width="24" height="3" fill="#003580"/>
+      </symbol>
+      <symbol id="flag-NO" viewBox="0 0 24 16" data-label="挪威" data-search="no 挪威 norway no nor norway oslo">
+        <rect width="24" height="16" fill="#BA0C2F"/>
+        <rect x="6.5" y="0" width="4.2" height="16" fill="#FFFFFF"/>
+        <rect x="0" y="5.9" width="24" height="4.2" fill="#FFFFFF"/>
+        <rect x="7.5" y="0" width="2.2" height="16" fill="#00205B"/>
+        <rect x="0" y="6.9" width="24" height="2.2" fill="#00205B"/>
+      </symbol>
+      <symbol id="flag-DK" viewBox="0 0 24 16" data-label="丹麦" data-search="dk 丹麦 denmark dk dnk denmark">
+        <rect width="24" height="16" fill="#C60C30"/>
+        <rect x="7" y="0" width="3" height="16" fill="#FFFFFF"/>
+        <rect x="0" y="6.5" width="24" height="3" fill="#FFFFFF"/>
+      </symbol>
+      <symbol id="flag-AT" viewBox="0 0 24 16" data-label="奥地利" data-search="at 奥地利 austria at aut austria vienna">
+        <rect x="0" y="0" width="24" height="5.34" fill="#ED2939"/>
+        <rect x="0" y="5.34" width="24" height="5.33" fill="#FFFFFF"/>
+        <rect x="0" y="10.67" width="24" height="5.33" fill="#ED2939"/>
+      </symbol>
+      <symbol id="flag-BE" viewBox="0 0 24 16" data-label="比利时" data-search="be 比利时 belgium be bel belgium">
+        <rect x="0" y="0" width="8" height="16" fill="#111827"/>
+        <rect x="8" y="0" width="8" height="16" fill="#FAE042"/>
+        <rect x="16" y="0" width="8" height="16" fill="#ED2939"/>
+      </symbol>
+      <symbol id="flag-UA" viewBox="0 0 24 16" data-label="乌克兰" data-search="ua 乌克兰 ukraine ua ukr ukraine">
+        <rect x="0" y="0" width="24" height="8" fill="#0057B7"/>
+        <rect x="0" y="8" width="24" height="8" fill="#FFD700"/>
+      </symbol>
+      <symbol id="flag-PT" viewBox="0 0 24 16" data-label="葡萄牙" data-search="pt 葡萄牙 portugal pt prt portugal lisbon">
+        <rect width="9.5" height="16" fill="#006600"/>
+        <rect x="9.5" width="14.5" height="16" fill="#FF0000"/>
+        <circle cx="9.5" cy="8" r="3" fill="#FFCC00"/>
+        <circle cx="9.5" cy="8" r="1.7" fill="#FF0000"/>
+      </symbol>
+      <symbol id="flag-CZ" viewBox="0 0 24 16" data-label="捷克" data-search="cz 捷克 czechia cz cze czech czechia prague">
+        <rect width="24" height="8" fill="#FFFFFF"/>
+        <rect y="8" width="24" height="8" fill="#D7141A"/>
+        <polygon points="0,0 11,8 0,16" fill="#11457E"/>
+      </symbol>
+      <symbol id="flag-LU" viewBox="0 0 24 16" data-label="卢森堡" data-search="lu 卢森堡 luxembourg lu lux luxembourg">
+        <rect x="0" y="0" width="24" height="5.34" fill="#ED2939"/>
+        <rect x="0" y="5.34" width="24" height="5.33" fill="#FFFFFF"/>
+        <rect x="0" y="10.67" width="24" height="5.33" fill="#00A1DE"/>
+      </symbol>
+      <symbol id="flag-AE" viewBox="0 0 24 16" data-label="阿联酋" data-search="ae 阿联酋 uae ae are uae dubai 迪拜">
+        <rect width="24" height="5.34" fill="#00732F"/>
+        <rect y="5.34" width="24" height="5.33" fill="#FFFFFF"/>
+        <rect y="10.67" width="24" height="5.33" fill="#111827"/>
+        <rect width="6.2" height="16" fill="#FF0000"/>
+      </symbol>
+      <symbol id="flag-SA" viewBox="0 0 24 16" data-label="沙特" data-search="sa 沙特 saudi arabia sa sau saudi">
+        <rect width="24" height="16" fill="#006C35"/>
+        <rect x="6" y="5.5" width="12" height="1.5" rx="0.7" fill="#FFFFFF"/>
+        <rect x="7.5" y="8" width="9" height="1.2" rx="0.6" fill="#FFFFFF"/>
+        <rect x="6.5" y="10.6" width="11" height="0.9" rx="0.45" fill="#FFFFFF"/>
+      </symbol>
+      <symbol id="flag-IL" viewBox="0 0 24 16" data-label="以色列" data-search="il 以色列 israel il isr israel">
+        <rect width="24" height="16" fill="#FFFFFF"/>
+        <rect y="2" width="24" height="2" fill="#0038B8"/>
+        <rect y="12" width="24" height="2" fill="#0038B8"/>
+        <polygon points="12,5.1 14.5,9.6 9.5,9.6" fill="none" stroke="#0038B8" stroke-width="0.8"/>
+        <polygon points="12,10.9 14.5,6.4 9.5,6.4" fill="none" stroke="#0038B8" stroke-width="0.8"/>
+      </symbol>
+      <symbol id="flag-NZ" viewBox="0 0 24 16" data-label="新西兰" data-search="nz 新西兰 new zealand nz nzl new zealand">
+        <rect width="24" height="16" fill="#012169"/>
+        <path d="M0 0L11 7.5M11 0L0 7.5" stroke="#FFFFFF" stroke-width="1.5"/>
+        <path d="M0 0L11 7.5M11 0L0 7.5" stroke="#C8102E" stroke-width="0.65"/>
+        <path d="M5.5 0V7.5M0 3.75H11" stroke="#FFFFFF" stroke-width="2.2"/>
+        <path d="M5.5 0V7.5M0 3.75H11" stroke="#C8102E" stroke-width="1.2"/>
+        <circle cx="18" cy="4" r="0.9" fill="#C8102E" stroke="#FFFFFF" stroke-width="0.4"/>
+        <circle cx="20.7" cy="6.8" r="0.8" fill="#C8102E" stroke="#FFFFFF" stroke-width="0.4"/>
+        <circle cx="15.5" cy="7.4" r="0.8" fill="#C8102E" stroke="#FFFFFF" stroke-width="0.4"/>
+        <circle cx="18" cy="12" r="1" fill="#C8102E" stroke="#FFFFFF" stroke-width="0.4"/>
+      </symbol>
+      <symbol id="flag-MX" viewBox="0 0 24 16" data-label="墨西哥" data-search="mx 墨西哥 mexico mx mex mexico">
+        <rect width="8" height="16" fill="#006847"/>
+        <rect x="8" width="8" height="16" fill="#FFFFFF"/>
+        <rect x="16" width="8" height="16" fill="#CE1126"/>
+        <circle cx="12" cy="8" r="1.8" fill="#7C5131"/>
+      </symbol>
+      <symbol id="flag-CL" viewBox="0 0 24 16" data-label="智利" data-search="cl 智利 chile cl chl chile">
+        <rect width="24" height="8" fill="#FFFFFF"/>
+        <rect y="8" width="24" height="8" fill="#D52B1E"/>
+        <rect width="8.5" height="8" fill="#0039A6"/>
+        <polygon points="4.25,2 4.8,3.6 6.5,3.6 5.1,4.6 5.6,6.2 4.25,5.2 2.9,6.2 3.4,4.6 2,3.6 3.7,3.6" fill="#FFFFFF"/>
+      </symbol>
+      <symbol id="flag-CO" viewBox="0 0 24 16" data-label="哥伦比亚" data-search="co 哥伦比亚 colombia co col colombia">
+        <rect x="0" y="0" width="24" height="8" fill="#FCD116"/>
+        <rect x="0" y="8" width="24" height="4" fill="#003893"/>
+        <rect x="0" y="12" width="24" height="4" fill="#CE1126"/>
+      </symbol>
+      <symbol id="flag-ZA" viewBox="0 0 24 16" data-label="南非" data-search="za 南非 south africa za zaf south africa">
+        <rect width="24" height="8" fill="#E03C31"/>
+        <rect y="8" width="24" height="8" fill="#001489"/>
+        <path d="M0 0L9.5 8L0 16" fill="none" stroke="#FFB81C" stroke-width="3.2"/>
+        <path d="M0 0L9.5 8H24M0 16L9.5 8" fill="none" stroke="#FFFFFF" stroke-width="4.4"/>
+        <path d="M0 0L9.5 8H24M0 16L9.5 8" fill="none" stroke="#007749" stroke-width="2.6"/>
+        <polygon points="0,2.6 6.2,8 0,13.4" fill="#111827"/>
+      </symbol>
+      <symbol id="flag-EG" viewBox="0 0 24 16" data-label="埃及" data-search="eg 埃及 egypt eg egy egypt">
+        <rect width="24" height="5.34" fill="#CE1126"/>
+        <rect y="5.34" width="24" height="5.33" fill="#FFFFFF"/>
+        <rect y="10.67" width="24" height="5.33" fill="#111827"/>
+        <rect x="11" y="6.3" width="2" height="3.4" rx="0.5" fill="#C09300"/>
+      </symbol>
+      <symbol id="flag-NG" viewBox="0 0 24 16" data-label="尼日利亚" data-search="ng 尼日利亚 nigeria ng nga nigeria">
+        <rect x="0" y="0" width="8" height="16" fill="#008751"/>
+        <rect x="8" y="0" width="8" height="16" fill="#FFFFFF"/>
+        <rect x="16" y="0" width="8" height="16" fill="#008751"/>
+      </symbol>
+      <symbol id="flag-PK" viewBox="0 0 24 16" data-label="巴基斯坦" data-search="pk 巴基斯坦 pakistan pk pak pakistan">
+        <rect width="24" height="16" fill="#01411C"/>
+        <rect width="6.2" height="16" fill="#FFFFFF"/>
+        <circle cx="14.8" cy="8" r="3.6" fill="#FFFFFF"/>
+        <circle cx="16.1" cy="7.3" r="3.1" fill="#01411C"/>
+        <circle cx="17.1" cy="6.1" r="0.8" fill="#FFFFFF"/>
+      </symbol>
+      <symbol id="flag-EU" viewBox="0 0 24 16" data-label="欧洲" data-search="eu 欧洲 europe eu eur europe 欧盟">
+        <rect width="24" height="16" fill="#003399"/>
+        <g fill="#FFCC00">
+          <circle cx="12" cy="3.2" r="0.65"/>
+          <circle cx="14.4" cy="3.9" r="0.65"/>
+          <circle cx="16.1" cy="5.6" r="0.65"/>
+          <circle cx="16.8" cy="8" r="0.65"/>
+          <circle cx="16.1" cy="10.4" r="0.65"/>
+          <circle cx="14.4" cy="12.1" r="0.65"/>
+          <circle cx="12" cy="12.8" r="0.65"/>
+          <circle cx="9.6" cy="12.1" r="0.65"/>
+          <circle cx="7.9" cy="10.4" r="0.65"/>
+          <circle cx="7.2" cy="8" r="0.65"/>
+          <circle cx="7.9" cy="5.6" r="0.65"/>
+          <circle cx="9.6" cy="3.9" r="0.65"/>
+        </g>
+      </symbol>
+      <symbol id="flag-UN" viewBox="0 0 24 16" data-label="国际" data-search="un 国际 international un intl global 联合国 全球">
+        <rect width="24" height="16" fill="#4B92DB"/>
+        <circle cx="12" cy="8" r="4.3" fill="none" stroke="#FFFFFF" stroke-width="0.9"/>
+        <ellipse cx="12" cy="8" rx="2.1" ry="4.3" fill="none" stroke="#FFFFFF" stroke-width="0.7"/>
+        <line x1="7.7" y1="8" x2="16.3" y2="8" stroke="#FFFFFF" stroke-width="0.7"/>
+        <line x1="12" y1="3.7" x2="12" y2="12.3" stroke="#FFFFFF" stroke-width="0.7"/>
+      </symbol>
+    </defs>
+  </svg>
   <!-- Login View -->
   <div id="loginView" class="login-wrap hidden"></div>
   <template id="loginFormTemplate">
@@ -975,28 +1367,15 @@
     const topoSvg = document.getElementById('topoSvg');
     const TEST_POINT_COLUMN = -1;
     const ALIGNMENT_SNAP_PX = 8;
-    const FLAG_LIST = [
-      { code: 'CN', label: 'CN' }, { code: 'HK', label: 'HK' }, { code: 'TW', label: 'TW' },
-      { code: 'MO', label: 'MO' }, { code: 'JP', label: 'JP' }, { code: 'SG', label: 'SG' },
-      { code: 'US', label: 'US' }, { code: 'DE', label: 'DE' }, { code: 'GB', label: 'GB' },
-      { code: 'KR', label: 'KR' },
-    ];
-    const FLAG_INNER = {
-      CN: '<rect width="18" height="12" rx="2" fill="#DE2910"/><polygon points="3.6,2.1 4.15,3.8 5.95,3.8 4.5,4.85 5.05,6.55 3.6,5.5 2.15,6.55 2.7,4.85 1.25,3.8 3.05,3.8" fill="#FFDE00"/><circle cx="7.4" cy="2.2" r="0.65" fill="#FFDE00"/><circle cx="8.5" cy="3.5" r="0.65" fill="#FFDE00"/><circle cx="8.5" cy="5.3" r="0.65" fill="#FFDE00"/><circle cx="7.4" cy="6.6" r="0.65" fill="#FFDE00"/>',
-      HK: '<rect width="18" height="12" rx="2" fill="#DE2910"/><g transform="translate(9,6)" fill="#FFFFFF"><ellipse cx="0" cy="-2.3" rx="1.0" ry="1.9" transform="rotate(0)"/><ellipse cx="0" cy="-2.3" rx="1.0" ry="1.9" transform="rotate(72)"/><ellipse cx="0" cy="-2.3" rx="1.0" ry="1.9" transform="rotate(144)"/><ellipse cx="0" cy="-2.3" rx="1.0" ry="1.9" transform="rotate(216)"/><ellipse cx="0" cy="-2.3" rx="1.0" ry="1.9" transform="rotate(288)"/><circle cx="0" cy="0" r="0.9" fill="#DE2910"/></g>',
-      TW: '<rect width="18" height="12" rx="2" fill="#FE0000"/><path d="M2,0 H9 V6 H0 V2 A2,2 0 0,1 2,0 Z" fill="#000095"/><circle cx="4.5" cy="3" r="1.75" fill="#FFFFFF"/><circle cx="4.5" cy="3" r="1.05" fill="#000095"/><circle cx="4.5" cy="3" r="0.72" fill="#FFFFFF"/>',
-      MO: '<rect width="18" height="12" rx="2" fill="#00785E"/><circle cx="9" cy="2.8" r="0.7" fill="#FFDE00"/><circle cx="6.7" cy="3.6" r="0.5" fill="#FFDE00"/><circle cx="11.3" cy="3.6" r="0.5" fill="#FFDE00"/><ellipse cx="9" cy="6.7" rx="2.6" ry="1.5" fill="#FFFFFF"/><rect x="5.2" y="8.8" width="7.6" height="0.8" rx="0.4" fill="#FFFFFF"/><rect x="6.5" y="10.1" width="5" height="0.7" rx="0.35" fill="#FFFFFF"/>',
-      JP: '<rect x="0.3" y="0.3" width="17.4" height="11.4" rx="1.8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="0.6"/><circle cx="9" cy="6" r="3.2" fill="#BC002D"/>',
-      SG: '<rect width="18" height="6" rx="2" fill="#EF3340"/><rect y="4" width="18" height="2" fill="#EF3340"/><rect y="6" width="18" height="6" rx="1" fill="#FFFFFF"/><circle cx="4.6" cy="3.2" r="1.8" fill="#FFFFFF"/><circle cx="5.4" cy="3.2" r="1.55" fill="#EF3340"/><circle cx="6.8" cy="2.3" r="0.45" fill="#FFFFFF"/><circle cx="7.5" cy="3.5" r="0.45" fill="#FFFFFF"/><circle cx="6.2" cy="4.1" r="0.45" fill="#FFFFFF"/>',
-      US: '<rect width="18" height="12" rx="2" fill="#FFFFFF"/><rect width="18" height="1.7" fill="#B22234"/><rect y="3.4" width="18" height="1.7" fill="#B22234"/><rect y="6.8" width="18" height="1.7" fill="#B22234"/><rect y="10.2" width="18" height="1.8" fill="#B22234"/><rect width="8.5" height="6.5" rx="1.5" fill="#3C3B6E"/><circle cx="2.3" cy="2.1" r="0.55" fill="#FFFFFF"/><circle cx="4.5" cy="2.1" r="0.55" fill="#FFFFFF"/><circle cx="6.7" cy="2.1" r="0.55" fill="#FFFFFF"/><circle cx="3.4" cy="4.2" r="0.55" fill="#FFFFFF"/><circle cx="5.6" cy="4.2" r="0.55" fill="#FFFFFF"/>',
-      DE: '<rect width="18" height="4" rx="1.5" fill="#111827"/><rect y="4" width="18" height="4" fill="#DD0000"/><rect y="8" width="18" height="4" rx="1" fill="#FFCE00"/>',
-      GB: '<rect width="18" height="12" rx="2" fill="#012169"/><path d="M0,0 L18,12 M18,0 L0,12" stroke="#FFFFFF" stroke-width="2.2"/><path d="M0,0 L18,12 M18,0 L0,12" stroke="#C8102E" stroke-width="1"/><path d="M9,0 V12 M0,6 H18" stroke="#FFFFFF" stroke-width="3.4"/><path d="M9,0 V12 M0,6 H18" stroke="#C8102E" stroke-width="1.9"/>',
-      KR: '<rect x="0.3" y="0.3" width="17.4" height="11.4" rx="1.8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="0.6"/><path d="M6.2,6 A2.8,2.8 0 0,1 11.8,6 Z" fill="#CD2E3A"/><path d="M11.8,6 A2.8,2.8 0 0,1 6.2,6 Z" fill="#0047A0"/><rect x="2.5" y="2.5" width="2.2" height="0.7" transform="rotate(-35 3.6 2.8)" fill="#111827"/><rect x="13.3" y="2.5" width="2.2" height="0.7" transform="rotate(35 14.4 2.8)" fill="#111827"/><rect x="2.5" y="8.8" width="2.2" height="0.7" transform="rotate(35 3.6 9.1)" fill="#111827"/><rect x="13.3" y="8.8" width="2.2" height="0.7" transform="rotate(-35 14.4 9.1)" fill="#111827"/>',
-    };
+    const FLAG_LIST = [...document.querySelectorAll('#regionFlagSymbols symbol')].map(symbol => ({
+      code: symbol.id.slice(5), label: symbol.dataset.label, search: symbol.dataset.search,
+    }));
+    const FLAGS = new Map(FLAG_LIST.map(flag => [flag.code, flag]));
+    const getFlag = code => FLAGS.get(String(code ?? '').toUpperCase()) || FLAGS.get('HK');
 
     const esc = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-    const flagHtml = code => `<svg width="18" height="12" viewBox="0 0 18 12" style="display:inline-block;flex-shrink:0;border-radius:2px;vertical-align:-1px">${FLAG_INNER[code] || FLAG_INNER.HK}</svg>`;
-    const flagSvg = (code, x, y) => `<g transform="translate(${x},${y})">${FLAG_INNER[code] || FLAG_INNER.HK}</g>`;
+    const flagHtml = code => `<svg class="region-flag" width="18" height="12" viewBox="0 0 24 16" aria-hidden="true"><use href="#flag-${getFlag(code).code}"></use></svg>`;
+    const flagSvg = (code, x, y) => `<g transform="translate(${x},${y})">${flagHtml(code)}</g>`;
 
     const THEMES = [
       { id: 'dark', name: '深空暗夜', bg: 'linear-gradient(135deg,#0f172a,#1e293b)' },
@@ -2602,11 +2981,50 @@
       showSideDrawer(`node:${nodeId}`);
     }
 
-    function renderFlagPicker(selectedCode) {
-      return `<div class="flag-grid" id="flagPicker">${FLAG_LIST.map(f => `
-        <button type="button" class="flag-opt ${f.code === selectedCode ? 'active' : ''}" data-flag="${f.code}">
-          ${flagHtml(f.code)}<span>${f.label}</span>
-        </button>`).join('')}</div>`;
+    function renderFlagPicker(code) {
+      const selected = getFlag(code);
+      return `<div class="flag-picker" id="flagPicker">
+        <div class="flag-picker-bar">
+          <input type="search" class="input" id="flagSearch" placeholder="搜索国家或地区名称、代码" autocomplete="off" />
+          <output id="flagSelected" class="pill">已选 ${esc(selected.label)} · ${selected.code}</output>
+        </div>
+        <div class="flag-picker-results">
+          <div class="flag-grid" role="group" aria-label="可选地区">${FLAG_LIST.map(f => `
+            <label class="flag-opt" data-flag="${f.code}">
+              <input type="radio" name="flag" value="${f.code}" ${f.code === selected.code ? 'checked' : ''} />
+              ${flagHtml(f.code)}<span class="flag-name">${esc(f.label)}</span><span class="flag-code mono">${f.code}</span>
+            </label>`).join('')}</div>
+          <div id="flagSearchEmpty" class="field-hint flag-picker-empty hidden" role="status">没有找到匹配的地区</div>
+        </div>
+      </div>`;
+    }
+
+    function setupFlagPicker(form) {
+      const picker = form.querySelector('#flagPicker');
+      const search = picker.querySelector('#flagSearch');
+      const results = picker.querySelector('.flag-picker-results');
+      const empty = picker.querySelector('#flagSearchEmpty');
+      const current = picker.querySelector('#flagSelected');
+      const options = [...picker.querySelectorAll('[data-flag]')];
+      search.oninput = () => {
+        const query = search.value.trim().toLowerCase();
+        const exact = FLAGS.has(query.toUpperCase());
+        let matches = 0;
+        for (const option of options) {
+          const flag = FLAGS.get(option.dataset.flag);
+          const matched = exact ? flag.code.toLowerCase() === query : flag.search.includes(query);
+          option.classList.toggle('hidden', !matched);
+          if (matched) matches++;
+        }
+        empty.classList.toggle('hidden', matches > 0);
+        results.scrollTop = 0;
+      };
+      search.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
+      picker.onchange = e => {
+        if (e.target.name !== 'flag') return;
+        const flag = getFlag(e.target.value);
+        current.value = `已选 ${flag.label} · ${flag.code}`;
+      };
     }
 
     function renderChainCheckboxes(selectedChains) {
@@ -2786,7 +3204,6 @@
       if (!n) return;
       hideSideDrawer();
       state.editingForm = true; state.drawerOpen = true;
-      let chosenFlag = n.flag || 'HK';
       const drawer = document.getElementById('detailDrawer');
       drawer.innerHTML = `
         <div class="drawer-head">
@@ -2809,7 +3226,7 @@
           </div>
           <div class="field-hint" style="margin-top:-6px">提示：纯落地节点修改 ID 后立即生效；若该节点部署了云同步探针，修改 ID 后需在后台重新执行一次「一键部署」同步新 ID。</div>
           ${renderNodeTargetFields(n)}
-          <div class="field"><label>地区国旗</label>${renderFlagPicker(chosenFlag)}</div>
+          <div class="field"><label for="flagSearch">地区国旗</label>${renderFlagPicker(n.flag)}</div>
           <div class="form-row2">
             <div class="field"><label>角色标签</label><input name="role" class="input" value="${esc(n.role)}" maxlength="24" /></div>
             ${renderNodeIpDisplay()}
@@ -2846,12 +3263,7 @@
       `;
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
       drawer.querySelector('#cancelEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openNodeDrawer(nodeId, getVisibleLinks());
-      drawer.querySelectorAll('#flagPicker .flag-opt').forEach(btn => {
-        btn.onclick = () => {
-          chosenFlag = btn.getAttribute('data-flag');
-          drawer.querySelectorAll('#flagPicker .flag-opt').forEach(x => x.classList.toggle('active', x === btn));
-        };
-      });
+      setupFlagPicker(drawer.querySelector('#nodeEditForm'));
       drawer.querySelector('#delNodeBtn').onclick = e => openNodeDeleteDialog(nodeId, e.currentTarget);
       document.getElementById('nodeEditForm').onsubmit = async e => {
         e.preventDefault();
@@ -2861,7 +3273,7 @@
         const newId = String(fd.get('new_id') || nodeId).trim().toLowerCase();
         try {
           const res = await apiPost('/api/topology/node/update', {
-            id: nodeId, new_id: newId, name: fd.get('name'), flag: chosenFlag, role: fd.get('role'),
+            id: nodeId, new_id: newId, name: fd.get('name'), flag: fd.get('flag'), role: fd.get('role'),
             sub: fd.get('sub'), col: Number(fd.get('col')),
             entry: Boolean(fd.get('entry')), alertEnabled: Boolean(fd.get('alertEnabled')), chains,
             ...readNodeTargetFields(e.target, fd),
@@ -2895,7 +3307,6 @@
     function openAddNodeDrawer() {
       hideSideDrawer();
       state.editingForm = true; state.drawerOpen = true;
-      let chosenFlag = 'HK';
       const defaultChain = state.chain === 'all' ? (getChains()[0]?.id || '') : state.chain;
       const drawer = document.getElementById('detailDrawer');
       drawer.innerHTML = `
@@ -2909,7 +3320,7 @@
             <div class="field"><label>显示名称</label><input name="name" class="input" placeholder="如：美西洛杉矶" maxlength="40" required /></div>
           </div>
           ${renderNodeTargetFields()}
-          <div class="field"><label>地区国旗</label>${renderFlagPicker(chosenFlag)}</div>
+          <div class="field"><label for="flagSearch">地区国旗</label>${renderFlagPicker('HK')}</div>
           <div class="form-row2">
             <div class="field"><label>角色标签</label><input name="role" class="input" value="落地" maxlength="24" /></div>
             ${renderNodeIpDisplay()}
@@ -2945,12 +3356,7 @@
       `;
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
       drawer.querySelector('#cancelAddBtn').onclick = closeDrawer;
-      drawer.querySelectorAll('#flagPicker .flag-opt').forEach(btn => {
-        btn.onclick = () => {
-          chosenFlag = btn.getAttribute('data-flag');
-          drawer.querySelectorAll('#flagPicker .flag-opt').forEach(x => x.classList.toggle('active', x === btn));
-        };
-      });
+      setupFlagPicker(drawer.querySelector('#addNodeForm'));
       document.getElementById('addNodeForm').onsubmit = async e => {
         e.preventDefault();
         const fd = new FormData(e.target);
@@ -2958,7 +3364,7 @@
         getChains().forEach(c => { if (fd.get(`chain_${c.id}`)) chains.push(c.id); });
         try {
           const res = await apiPost('/api/topology/node/add', {
-            id: String(fd.get('id')).trim().toLowerCase(), name: fd.get('name'), flag: chosenFlag,
+            id: String(fd.get('id')).trim().toLowerCase(), name: fd.get('name'), flag: fd.get('flag'),
             role: fd.get('role'), sub: fd.get('sub'),
             col: Number(fd.get('col')), entry: Boolean(fd.get('entry')), alertEnabled: Boolean(fd.get('alertEnabled')), chains,
             ...readNodeTargetFields(e.target, fd),

@@ -53,7 +53,12 @@ PROBE_DIR = APP_DIR / "probe"
 
 CST = dt.timezone(dt.timedelta(hours=8))
 
-VALID_FLAGS = {"CN", "HK", "TW", "MO", "JP", "SG", "US", "DE", "GB", "KR"}
+VALID_FLAGS = {
+    "AE", "AR", "AT", "AU", "BE", "BR", "CA", "CH", "CL", "CN", "CO", "CZ", "DE",
+    "DK", "EG", "ES", "EU", "FI", "FR", "GB", "HK", "ID", "IE", "IL", "IN", "IT",
+    "JP", "KR", "LU", "MO", "MX", "MY", "NG", "NL", "NO", "NZ", "PH", "PK", "PL",
+    "PT", "RU", "SA", "SE", "SG", "TH", "TR", "TW", "UA", "UN", "US", "VN", "ZA",
+}
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
 TEST_POINT_COLUMN = -1
 TOPOLOGY_LAYOUT_VERSION = 2

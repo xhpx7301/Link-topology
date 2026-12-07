@@ -422,6 +422,11 @@ class LinkTopologyTests(unittest.TestCase):
             _, topology = req_json("GET", "/api/topology?range=30m")
             self.assertEqual(topology["ixFailover"][0]["command"], {"target": "primary", "state": "applied"})
 
+            self.assertEqual(req_json("POST", "/api/topology/node/add", {"id": "flag-test", "name": "Flag", "flag": "fr"})[0], 200)
+            self.assertEqual(server.get_topology_snapshot()["nodes"]["flag-test"]["flag"], "FR")
+            self.assertEqual(req_json("POST", "/api/topology/node/update", {"id": "flag-test", "name": "Flag", "flag": "AU"})[0], 200)
+            self.assertEqual(server.load_topology()["nodes"]["flag-test"]["flag"], "AU")
+
             st, upd_res = req_json("POST", "/api/topology/link/update", {"id": "n1-n2", "new_id": "n1-n2-v2"})
             self.assertEqual((st, upd_res["id"]), (200, "n1-n2-v2"))
             renamed = next(l for l in server.TOPOLOGY_STATE["links"] if l["id"] == "n1-n2-v2")
@@ -528,6 +533,12 @@ class LinkTopologyTests(unittest.TestCase):
             "showDrawer('edit-link')", "showDrawer('add-link')",
         ):
             self.assertIn(token, html)
+
+    def test_region_flag_graphics_match_supported_codes(self) -> None:
+        html = (ROOT / "index.html").read_text(encoding="utf-8")
+        symbols = re.findall(r'<symbol id="flag-([A-Z]{2})" viewBox="0 0 24 16"', html)
+        self.assertEqual(len(symbols), len(server.VALID_FLAGS))
+        self.assertEqual(set(symbols), server.VALID_FLAGS)
 
 
 if __name__ == "__main__":
