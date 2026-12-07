@@ -60,6 +60,28 @@ class IxFailoverTests(unittest.TestCase):
             self.assertEqual(tick(return_primary=True)["active"], "primary")
             self.assertEqual(len(changes), 2)
 
+    def test_web_command_rechecks_health_and_is_idempotent(self):
+        agent = self.agent
+        state = {"active": "primary", "selected": "primary", "streaks": {"primary": 12, "backup": 2}}
+        config = {"mode": "auto"}
+        command = {"id": "1" * 32, "target": "backup", "expires_at": 630}
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(agent.time, "time", return_value=610), \
+                patch.object(agent, "table_installed", return_value=False), patch.object(agent, "apply_rules") as apply:
+            path = Path(directory) / "state.json"
+            rules = lambda _: "backup transaction"
+            self.assertTrue(agent.execute_command(config, path, state, command, rules))
+            self.assertEqual(state["command_result"]["state"], "unhealthy")
+            apply.assert_not_called()
+            state["streaks"]["backup"] = 3
+            self.assertFalse(agent.execute_command(config, path, state, command, rules))
+            self.assertTrue(agent.execute_command(config, path, state, {**command, "id": "2" * 32}, rules))
+            apply.assert_called_once_with("backup transaction")
+            self.assertEqual(agent.read_json(path)["active"], "backup")
+            self.assertTrue(agent.execute_command(config, path, state, {"id": "3" * 32, "target": "primary", "expires_at": 613}, rules))
+            self.assertEqual(state["command_result"]["state"], "expired")
+            self.assertEqual(state["active"], "backup")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -203,6 +204,7 @@ class LinkTopologyTests(unittest.TestCase):
         cfg = {
             "session_secret": "test-secret-1234",
             "push_token": "test-probe-token",
+            "ix_control_hashes": {"n1": hashlib.sha256(b"test-ix-control").hexdigest()},
             "web_username": "admin",
             "web_password_salt": "salt",
             "web_password_hash": server.hash_password("secret123", "salt"),
@@ -304,15 +306,19 @@ class LinkTopologyTests(unittest.TestCase):
                 self.assertEqual(st, 200)
             report = {"node": "n1", "primary_link": "echo-n2", "backup_link": "echo-n3", "mode": "auto",
                       "active": "primary", "decision": "hold", "primary_health": "up", "backup_health": "up"}
+            ix_headers = {**probe_headers, "X-Link-IX-Control": "test-ix-control"}
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 req_json("POST", "/api/probe/ix-failover", report)
             self.assertEqual(ctx.exception.code, 401)
             with self.assertRaises(urllib.error.HTTPError) as ctx:
-                req_json("POST", "/api/probe/ix-failover", {**report, "backup_link": "n1-n2"}, probe_headers)
+                req_json("POST", "/api/probe/ix-failover", report, probe_headers)
+            self.assertEqual(ctx.exception.code, 403)
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                req_json("POST", "/api/probe/ix-failover", {**report, "backup_link": "n1-n2"}, ix_headers)
             self.assertEqual(ctx.exception.code, 400)
             for change in ({}, {"active": "backup", "primary_health": "down"},
                            {"active": "backup", "primary_health": "down", "backup_health": "down", "decision": "both-down"}):
-                st, body = req_json("POST", "/api/probe/ix-failover", {**report, **change}, probe_headers)
+                st, body = req_json("POST", "/api/probe/ix-failover", {**report, **change}, ix_headers)
                 self.assertEqual((st, body["ok"]), (200, True))
             _, topology = req_json("GET", "/api/topology?range=30m")
             current, = topology["ixFailover"]
@@ -320,6 +326,32 @@ class LinkTopologyTests(unittest.TestCase):
             self.assertNotIn("ixFailover", server.compute_topology_payload("30m", is_admin=False))
             self.assertEqual([event["title"] for event in server.list_alert_events(2)],
                              ["IX 主备线路均异常", "IX 已切到备线"])
+
+            switch = {"node": "n1", "target": "primary"}
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                req_json("POST", "/api/admin/ix-switch", switch, {"Cookie": ""})
+            self.assertEqual(ctx.exception.code, 401)
+            healthy_backup = {**report, "active": "backup"}
+            req_json("POST", "/api/probe/ix-failover", healthy_backup, ix_headers)
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                req_json("POST", "/api/admin/ix-switch", switch)
+            self.assertEqual(ctx.exception.code, 409)
+            ready = {**healthy_backup, "return_ready": True}
+            req_json("POST", "/api/probe/ix-failover", ready, ix_headers)
+            self.assertEqual(req_json("POST", "/api/admin/ix-switch", switch)[0], 202)
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                req_json("POST", "/api/admin/ix-switch", switch)
+            self.assertEqual(ctx.exception.code, 409)
+            _, body = req_json("POST", "/api/probe/ix-failover", ready, ix_headers)
+            command = body["command"]
+            self.assertEqual(command["target"], "primary")
+            result = {"id": command["id"], "state": "applied"}
+            _, body = req_json("POST", "/api/probe/ix-failover", {**ready, "command_result": result}, ix_headers)
+            self.assertEqual(body["command"]["id"], command["id"])
+            _, body = req_json("POST", "/api/probe/ix-failover", {**report, "command_result": result}, ix_headers)
+            self.assertIsNone(body["command"])
+            _, topology = req_json("GET", "/api/topology?range=30m")
+            self.assertEqual(topology["ixFailover"][0]["command"], {"target": "primary", "state": "applied"})
 
             st, upd_res = req_json("POST", "/api/topology/link/update", {"id": "n1-n2", "new_id": "n1-n2-v2"})
             self.assertEqual((st, upd_res["id"]), (200, "n1-n2-v2"))

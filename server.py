@@ -713,6 +713,13 @@ def init_db() -> None:
                     reported_at INTEGER NOT NULL,
                     status TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS ix_switch_commands (
+                    node_id TEXT PRIMARY KEY,
+                    id TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    state TEXT NOT NULL
+                );
                 """
             )
             try:
@@ -782,8 +789,9 @@ def list_alert_events(limit: int = 100) -> list[dict]:
     ]
 
 
-def record_ix_failover(node_id: str, status: dict) -> None:
+def record_ix_failover(node_id: str, status: dict, result: dict | None = None) -> dict | None:
     now = int(time.time())
+    command = None
     with DB_LOCK:
         conn = db_connect()
         try:
@@ -802,21 +810,70 @@ def record_ix_failover(node_id: str, status: dict) -> None:
                 INSERT INTO ix_failover(node_id, reported_at, status) VALUES (?, ?, ?)
                 ON CONFLICT(node_id) DO UPDATE SET reported_at = excluded.reported_at, status = excluded.status
             """, (node_id, now, json.dumps(status, ensure_ascii=False)))
+            if status["manual_enabled"]:
+                if result:
+                    conn.execute("""
+                        UPDATE ix_switch_commands SET state = ? WHERE node_id = ? AND id = ? AND state = 'pending'
+                        AND (? != 'applied' OR target = ?)
+                    """, (result["state"], node_id, result["id"], result["state"], status["active"]))
+                row = conn.execute("""
+                    SELECT id, target, expires_at FROM ix_switch_commands
+                    WHERE node_id = ? AND state = 'pending' AND expires_at > ?
+                """, (node_id, now)).fetchone()
+                if row:
+                    command = dict(zip(("id", "target", "expires_at"), row))
             conn.commit()
         finally:
             conn.close()
     invalidate_payload_cache()
+    return command
 
 
 def list_ix_failover(now: int) -> list[dict]:
     with DB_LOCK:
         conn = db_connect()
         try:
-            rows = conn.execute("SELECT node_id, reported_at, status FROM ix_failover ORDER BY node_id").fetchall()
+            rows = conn.execute("""
+                SELECT s.node_id, s.reported_at, s.status, c.target, c.state, c.expires_at
+                FROM ix_failover AS s LEFT JOIN ix_switch_commands AS c USING (node_id)
+                ORDER BY s.node_id
+            """).fetchall()
         finally:
             conn.close()
-    return [{**json.loads(status), "node_id": node, "reported_at": reported_at, "stale": now - reported_at > 45}
-            for node, reported_at, status in rows]
+    return [{**json.loads(status), "node_id": node, "reported_at": reported_at, "stale": now - reported_at > 45,
+             "command": {"target": target, "state": "expired" if state == "pending" and expires_at <= now else state}
+             if target else None}
+            for node, reported_at, status, target, state, expires_at in rows]
+
+
+def queue_ix_switch(node_id: str, target: str) -> None:
+    now = int(time.time())
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            row = conn.execute("SELECT reported_at, status FROM ix_failover WHERE node_id = ?", (node_id,)).fetchone()
+            if not row or now - row[0] > 45:
+                raise ValueError("前置状态已过期，请等待新的探测上报")
+            status = json.loads(row[1])
+            if status["mode"] != "auto" or not status.get("manual_enabled"):
+                raise ValueError("前置尚未启用后台切换")
+            if status["active"] == target:
+                raise ValueError("当前已在使用这条线路")
+            if status[f"{target}_health"] != "up" or (target == "primary" and not status["return_ready"]):
+                raise ValueError("目标线路尚未达到健康确认条件")
+            if conn.execute("""
+                SELECT 1 FROM ix_switch_commands WHERE node_id = ? AND state = 'pending' AND expires_at > ?
+            """, (node_id, now)).fetchone():
+                raise ValueError("已有切换请求正在等待前置确认")
+            conn.execute("""
+                INSERT INTO ix_switch_commands(node_id, id, target, expires_at, state) VALUES (?, ?, ?, ?, 'pending')
+                ON CONFLICT(node_id) DO UPDATE SET id = excluded.id, target = excluded.target,
+                    expires_at = excluded.expires_at, state = excluded.state
+            """, (node_id, secrets.token_hex(16), target, now + 30))
+            conn.commit()
+        finally:
+            conn.close()
+    invalidate_payload_cache()
 
 
 def prune_old_samples() -> None:
@@ -2564,6 +2621,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True}, {"Set-Cookie": cookie})
             return
 
+        if path == "/api/admin/ix-switch":
+            if not self._require_auth():
+                return
+            if self.headers.get_content_type() != "application/json":
+                self._send_json(415, {"error": "切换请求须使用 JSON"})
+                return
+            body = self._read_json()
+            node_id = body.get("node") if isinstance(body, dict) else None
+            target = body.get("target") if isinstance(body, dict) else None
+            if not isinstance(node_id, str) or not SLUG_RE.fullmatch(node_id) or target not in ("primary", "backup"):
+                self._send_json(400, {"error": "请选择有效的前置和目标线路"})
+                return
+            if not get_config().get("ix_control_hashes", {}).get(node_id) or node_id not in get_topology_snapshot()["nodes"]:
+                self._send_json(409, {"error": "前置尚未启用后台切换"})
+                return
+            try:
+                queue_ix_switch(node_id, target)
+            except ValueError as error:
+                self._send_json(409, {"error": str(error)})
+                return
+            self._send_json(202, {"ok": True})
+            return
+
         if path == "/api/probe/ix-failover":
             if not self._check_bearer():
                 self._send_json(401, {"error": "invalid_token"})
@@ -2582,6 +2662,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     or any(body.get(key) not in allowed for key, allowed in fields.items())):
                 self._send_json(400, {"error": "invalid_failover_status"})
                 return
+            control_hash = get_config().get("ix_control_hashes", {}).get(node_id, "")
+            control_token = self.headers.get("X-Link-IX-Control", "")
+            if control_hash and (not control_token or not hmac.compare_digest(
+                hashlib.sha256(control_token.encode()).hexdigest(), control_hash
+            )):
+                self._send_json(403, {"error": "invalid_ix_controller"})
+                return
+            result = body.get("command_result") if control_hash else None
+            if result is not None and (not isinstance(result, dict) or not isinstance(result.get("id"), str)
+                                       or not re.fullmatch(r"[0-9a-f]{32}", result["id"])
+                                       or result.get("state") not in ("applied", "unhealthy", "failed", "expired")):
+                self._send_json(400, {"error": "invalid_ix_command_result"})
+                return
             topo = get_topology_snapshot()
             legs = {link["id"]: link for link in topo["links"] if _is_active_probe(link) and link["src"] == node_id}
             primary, backup = legs.get(primary_id), legs.get(backup_id)
@@ -2592,9 +2685,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             status = {key: body[key] for key in fields}
             status.update(chain=primary["chain"], primary_name=node_label(topo["nodes"], primary["dst"]),
-                          backup_name=node_label(topo["nodes"], backup["dst"]), return_ready=body.get("return_ready") is True)
-            record_ix_failover(node_id, status)
-            self._send_json(200, {"ok": True})
+                          backup_name=node_label(topo["nodes"], backup["dst"]), return_ready=body.get("return_ready") is True,
+                          manual_enabled=bool(control_hash))
+            command = record_ix_failover(node_id, status, result)
+            self._send_json(200, {"ok": True, "command": command})
             return
 
         if path == "/api/push":

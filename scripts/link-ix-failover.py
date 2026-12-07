@@ -8,6 +8,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import time
@@ -112,12 +113,51 @@ def report(config, state):
                "decision": state["decision"], "return_ready": state["streaks"]["primary"] >= RETURN_READY,
                **{f"{side}_link": config[side]["link"] for side in SIDES},
                **{f"{side}_health": health(side) for side in SIDES}}
+    headers = {"Authorization": "Bearer " + probe["push_token"], "Content-Type": "application/json"}
+    if config.get("control_token"):
+        headers["X-Link-IX-Control"] = config["control_token"]
+        if state.get("command_result"):
+            payload["command_result"] = state["command_result"]
     request = urllib.request.Request(probe["server_url"].rstrip("/") + "/api/probe/ix-failover",
-                                     data=json.dumps(payload).encode(), method="POST",
-                                     headers={"Authorization": "Bearer " + probe["push_token"],
-                                              "Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=2):
-        pass
+                                     data=json.dumps(payload).encode(), method="POST", headers=headers)
+    with urllib.request.urlopen(request, timeout=2) as response:
+        return json.load(response).get("command")
+
+
+def finish_command(state, command, result):
+    state.pop("command_inflight", None)
+    state["command_result"] = {"id": command["id"], "state": result}
+    if result == "applied":
+        state.update(active=command["target"], selected=command["target"], return_pending=False, decision="hold")
+
+
+def execute_command(config, path, state, command, make_backup_rules):
+    if not isinstance(command, dict) or not isinstance(command.get("id"), str) or not re.fullmatch(r"[0-9a-f]{32}", command["id"]):
+        return False
+    target = command.get("target")
+    expires = command.get("expires_at")
+    if target not in SIDES or type(expires) is not int or command["id"] == (state.get("command_result") or {}).get("id"):
+        return False
+    if expires - time.time() <= 5:
+        result = "expired"
+    elif target == state["active"]:
+        result = "applied"
+    elif config["mode"] != "auto" or state["streaks"][target] < (RETURN_READY if target == "primary" else READY):
+        result = "unhealthy"
+    else:
+        # Reconcile a stopped run against the actual nftables state on the next tick.
+        state["command_inflight"] = {"id": command["id"], "target": target}
+        write_state(path, state)
+        installed = table_installed()
+        if target == "backup":
+            apply_rules(make_backup_rules(installed))
+        elif installed:
+            apply_rules(f"delete table ip {TABLE}\n")
+        result = "applied"
+    finish_command(state, command, result)
+    write_state(path, state)
+    print(f"IX manual switch target={target} result={result}", flush=True)
+    return True
 
 
 def run(config, path, check_only=False, return_primary=False):
@@ -129,14 +169,21 @@ def run(config, path, check_only=False, return_primary=False):
         raise ValueError("invalid IX peer or port")
     cgroup, group_id = verify_realm(config, primary, port)
     installed = table_installed()
-    rules = backup_rules(primary, backup, port, cgroup, installed)
+
+    def make_backup_rules(table_exists):
+        return backup_rules(primary, backup, port, cgroup, table_exists)
+
     if check_only:
-        apply_rules(rules, check_only=True)
+        apply_rules(make_backup_rules(installed), check_only=True)
         return
 
     state = read_json(path) if path.exists() else {}
     # A changed cgroup or deleted table makes new connections use the original Realm upstream.
     active = "backup" if installed and state.get("cgroup_id") == group_id else "primary"
+    if state.get("command_inflight"):
+        command = state["command_inflight"]
+        finish_command(state, command, "applied" if active == command["target"] else "failed")
+        write_state(path, state)
     selected = state.get("selected", "primary")
     now = int(time.time())
     previous = state.get("streaks", {}) if 0 <= now - state.get("checked_at", 0) <= MAX_GAP else {}
@@ -161,23 +208,29 @@ def run(config, path, check_only=False, return_primary=False):
         # Persist the destination first, so a stopped or interrupted run can safely retry.
         state["selected"] = "backup"
         write_state(path, state)
-        apply_rules(rules)
+        apply_rules(make_backup_rules(installed))
         active = selected = "backup"
         decision = "hold"
 
     updated = {"active": active, "selected": selected, "cgroup_id": group_id, "streaks": streaks,
                "checked_at": now, "decision": decision, "return_pending": return_pending,
-               "reported_at": state.get("reported_at", 0)}
+               "reported_at": state.get("reported_at", 0), "command_result": state.get("command_result")}
     write_state(path, updated)
     changed = any(updated[key] != state.get(key) for key in ("active", "decision"))
-    if changed or now - updated["reported_at"] >= 15:
+    control_enabled = bool(config.get("control_token"))
+    if control_enabled or changed or now - updated["reported_at"] >= 15:
         try:
-            report(config, updated)
-        except (KeyError, OSError) as error:
+            command = report(config, updated)
+        except (KeyError, OSError, ValueError) as error:
             print(f"Status report failed: {type(error).__name__}", flush=True)
         else:
             updated["reported_at"] = now
             write_state(path, updated)
+            if control_enabled and execute_command(config, path, updated, command, make_backup_rules):
+                try:
+                    report(config, updated)
+                except (KeyError, OSError, ValueError) as error:
+                    print(f"Switch result report failed: {type(error).__name__}", flush=True)
     if changed:
         print(f"IX mode={config['mode']} active={active} decision={decision}", flush=True)
 
