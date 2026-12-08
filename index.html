@@ -368,6 +368,19 @@
     .node-ip-family { padding: 1px 4px; border-radius: 4px; color: var(--ip-tone); background: color-mix(in srgb, var(--ip-tone) 11%, transparent); font-size: 0.86em; font-weight: 600; }
     .editing .node-group { cursor: grab; }
     .editing .node-group.dragging { cursor: grabbing; }
+    .port-handle {
+      fill: var(--card); stroke: var(--primary); stroke-width: 2; cursor: crosshair;
+      transition: fill 0.12s ease, stroke-width 0.12s ease;
+    }
+    .port-handle:hover, .port-handle.active { fill: var(--primary); stroke-width: 2.6; }
+    .wire-preview { stroke: var(--primary); stroke-width: 2.2; stroke-dasharray: 6 4; fill: none; pointer-events: none; }
+    .topo-filter-bar {
+      display: flex; align-items: center; gap: 6px; padding: 8px 16px;
+      border-bottom: 1px solid var(--border);
+      background: color-mix(in srgb, var(--surface) 48%, var(--card));
+      overflow-x: auto; white-space: nowrap; font-size: 12px;
+    }
+    .topo-filter-bar .filter-pill { padding: 4px 10px; font-size: 11.5px; }
     .alignment-guide {
       stroke: var(--primary); stroke-width: 1.5; stroke-dasharray: 5 4;
       vector-effect: non-scaling-stroke; pointer-events: none;
@@ -617,6 +630,14 @@
     .kpi-box .k-val { font-size: 20px; font-weight: 700; margin-top: 4px; }
     .kpi-box .k-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
     .chart-box { border-radius: 12px; border: 1px solid var(--border); background: var(--surface); padding: 14px; }
+    .chart-plot-wrap { position: relative; }
+    .chart-plot[data-ready="true"] { cursor: crosshair; touch-action: none; }
+    .chart-tip {
+      position: absolute; top: 6px; z-index: 4; pointer-events: none;
+      padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--card); color: var(--fg); font-size: 11px; line-height: 1.4;
+      box-shadow: var(--shadow); white-space: nowrap;
+    }
     .chart-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding-top: 10px; margin-top: 8px; border-top: 1px solid var(--border); font-size: 12px; }
     .peer-btn {
       width: 100%; text-align: left; border-radius: 12px; border: 1px solid var(--border);
@@ -1298,7 +1319,7 @@
         <div id="editBar" class="edit-bar hidden">
           <div style="display:flex;align-items:center;gap:8px;">
             <span class="dot" style="background:var(--primary)"></span>
-            <span><strong>拓扑编辑模式</strong> · 拖动节点调位置，点击节点或连线直接编辑</span>
+            <span><strong>拓扑编辑模式</strong> · 拖动节点调位置，拖右侧端口圆点连线，点击节点或连线直接编辑</span>
           </div>
           <div class="edit-bar-actions">
             <button id="addNodeBtn" class="btn">+ 新增节点</button>
@@ -1332,6 +1353,7 @@
           </div>
           <div id="ixFailoverPanel" class="ix-failover-strip hidden" role="group" aria-label="专线运行状态"></div>
         </div>
+        <div id="topoFilterBar" class="topo-filter-bar hidden" role="group" aria-label="拓扑子图筛选"></div>
         <div class="dot-grid-wrap">
           <div id="canvasBgImg" class="canvas-bg-img hidden"></div>
           <div id="canvasBgMask" class="canvas-bg-mask hidden"></div>
@@ -1548,6 +1570,9 @@
       selectedNode: null,
       selectedLink: null,
       selectedRouteKey: null,
+      hoverNode: null,
+      hoverLink: null,
+      graphFilterNode: null,
       routeRailEntryFilter: 'all',
       showRouteRail: localStorage.getItem('lm_route_rail') !== '0',
       cachedRoutes: [],
@@ -1561,6 +1586,7 @@
       data: null,
       pollTimer: null,
       drag: null,
+      wireDrag: null,
       suppressClickUntil: 0,
       lastPositions: {},
       toastTimer: null,
@@ -2457,9 +2483,75 @@
       return f ? f.name : cid;
     }
 
-    function getVisibleLinks() {
+    function getChainLinks() {
       if (!state.data) return [];
       return state.data.links.filter(l => state.chain === 'all' || l.chain === state.chain);
+    }
+
+    function traceSubgraphLinkIds(links, nodeId) {
+      const ids = new Set();
+      const trace = (start, dir) => {
+        const q = [start];
+        const visited = new Set([start]);
+        while (q.length) {
+          const cur = q.shift();
+          links.forEach(l => {
+            if (dir === 'down' && l.src === cur) {
+              ids.add(l.id);
+              if (!visited.has(l.dst)) { visited.add(l.dst); q.push(l.dst); }
+            } else if (dir === 'up' && l.dst === cur) {
+              ids.add(l.id);
+              if (!visited.has(l.src)) { visited.add(l.src); q.push(l.src); }
+            }
+          });
+        }
+      };
+      trace(nodeId, 'up');
+      trace(nodeId, 'down');
+      return ids;
+    }
+
+    function getVisibleLinks() {
+      const chainLinks = getChainLinks();
+      if (state.editMode || !state.graphFilterNode || !state.data?.nodes?.[state.graphFilterNode]) {
+        return chainLinks;
+      }
+      const subIds = traceSubgraphLinkIds(chainLinks, state.graphFilterNode);
+      return chainLinks.filter(l => subIds.has(l.id));
+    }
+
+    function renderTopoFilterBar(chainLinks) {
+      const bar = document.getElementById('topoFilterBar');
+      if (!bar) return;
+      const nodesMap = (state.data && state.data.nodes) || {};
+      if (state.graphFilterNode && !nodesMap[state.graphFilterNode]) state.graphFilterNode = null;
+      const { activeNodes } = topologyColumns(chainLinks, nodesMap, state.chain);
+      if (state.editMode || activeNodes.length <= 2) {
+        bar.classList.add('hidden');
+        return;
+      }
+      if (state.graphFilterNode && !activeNodes.some(n => n.id === state.graphFilterNode)) {
+        state.graphFilterNode = null;
+      }
+      bar.classList.remove('hidden');
+      const ordered = [...activeNodes].sort((a, b) => (a.col - b.col) || a.name.localeCompare(b.name));
+      bar.innerHTML = `<span style="color:var(--muted)">视图筛选：</span>` +
+        `<button type="button" class="filter-pill ${!state.graphFilterNode ? 'active' : ''}" data-gfilter="">全部 (${activeNodes.length})</button>` +
+        ordered.map(n => `<button type="button" class="filter-pill ${state.graphFilterNode === n.id ? 'active' : ''}" data-gfilter="${esc(n.id)}">${flagHtml(n.flag)} ${esc(n.name)}</button>`).join('');
+      bar.querySelectorAll('[data-gfilter]').forEach(btn => {
+        btn.onclick = () => {
+          const next = btn.dataset.gfilter || '';
+          state.graphFilterNode = (!next || state.graphFilterNode === next) ? null : next;
+          state.selectedNode = null;
+          state.selectedLink = null;
+          state.selectedRouteKey = null;
+          state.hoverNode = null;
+          state.hoverLink = null;
+          state.autoZoom = true;
+          closeDrawer();
+          renderAll();
+        };
+      });
     }
 
     function renderChainTabs() {
@@ -2477,10 +2569,14 @@
           const next = b.getAttribute('data-chain');
           if (next === state.chain) return;
           state.drag = null;
+          state.wireDrag = null;
           state.chain = next;
           state.detailChain = 'all';
+          state.graphFilterNode = null;
+          state.hoverNode = null;
+          state.hoverLink = null;
           state.autoZoom = true;
-          state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll();
+          state.selectedNode = null; state.selectedLink = null; state.selectedRouteKey = null; closeDrawer(); renderAll();
         };
       });
     }
@@ -2769,7 +2865,9 @@
       const realCount = links.filter(l => !l.isMirror).length;
       document.getElementById('graphCount').textContent = `节点 ${activeNodes.length} · 实测链路 ${realCount}`;
 
-      const hasFocus = !state.editMode && Boolean(state.selectedNode || state.selectedLink || state.selectedRouteKey);
+      const effNode = state.selectedNode || (!state.selectedLink && !state.selectedRouteKey ? state.hoverNode : null);
+      const effLink = state.selectedLink || (!state.selectedNode && !state.selectedRouteKey ? state.hoverLink : null);
+      const hasFocus = !state.editMode && Boolean(effNode || effLink || state.selectedRouteKey);
       const focusNodes = new Set(), focusLinks = new Set();
       const traceDir = (startIds, dir, allowedChains) => {
         const queue = [...startIds];
@@ -2795,13 +2893,13 @@
           route.nodeIds.forEach(nid => focusNodes.add(nid));
           route.linkIds.forEach(lid => focusLinks.add(lid));
         }
-      } else if (state.selectedNode) {
-        focusNodes.add(state.selectedNode);
-        const seedChains = new Set(links.filter(l => l.src === state.selectedNode || l.dst === state.selectedNode).map(l => l.chain));
-        traceDir([state.selectedNode], 'up', seedChains);
-        traceDir([state.selectedNode], 'down', seedChains);
-      } else if (state.selectedLink) {
-        const lk = links.find(l => l.id === state.selectedLink);
+      } else if (effNode) {
+        focusNodes.add(effNode);
+        const seedChains = new Set(links.filter(l => l.src === effNode || l.dst === effNode).map(l => l.chain));
+        traceDir([effNode], 'up', seedChains);
+        traceDir([effNode], 'down', seedChains);
+      } else if (effLink) {
+        const lk = links.find(l => l.id === effLink);
         if (lk) {
           focusLinks.add(lk.id); focusNodes.add(lk.src); focusNodes.add(lk.dst);
           const seedChains = new Set([lk.chain]);
@@ -2893,6 +2991,7 @@
           <g id="topoLayerGuides"></g>
           <g id="topoLayerNodes"></g>
           <g id="topoLayerPills"></g>
+          <g id="topoLayerWirePreview"></g>
         `;
       }
       const syncKeyedLayer = (layer, items, keyFn, createFn, patchFn) => {
@@ -3060,6 +3159,15 @@
         else closeDrawer();
       };
 
+      const setHoverLink = (lid, on) => {
+        if (state.editMode || state.selectedNode || state.selectedLink || state.selectedRouteKey) return;
+        const next = on ? lid : null;
+        if (state.hoverLink === next && !state.hoverNode) return;
+        state.hoverNode = null;
+        state.hoverLink = next;
+        renderTopology(getVisibleLinks());
+      };
+
       syncKeyedLayer(
         svg.querySelector('#topoLayerEdges'),
         edgeItems,
@@ -3069,6 +3177,8 @@
           g.appendChild(svgEl('path', { fill: 'none', stroke: 'transparent', 'stroke-width': 14 }));
           g.appendChild(svgEl('path', { fill: 'none' }));
           g.onclick = e => handleLinkClick(e, g.getAttribute('data-link'));
+          g.onpointerenter = e => { if (e.pointerType !== 'touch') setHoverLink(g.getAttribute('data-link'), true); };
+          g.onpointerleave = e => { if (e.pointerType !== 'touch' && state.hoverLink === g.getAttribute('data-link')) setHoverLink(null, false); };
           return g;
         },
         (g, it) => {
@@ -3176,9 +3286,23 @@
               editTopologyNode(nid); return;
             }
             const alreadySelected = state.selectedNode === nid && !state.selectedLink && !state.selectedRouteKey;
+            state.hoverNode = null; state.hoverLink = null;
             state.selectedRouteKey = null; state.selectedLink = null; state.selectedNode = nid; renderAll();
             if (alreadySelected) openNodeDrawer(nid, getVisibleLinks());
             else closeDrawer();
+          };
+          g.onpointerenter = e => {
+            if (e.pointerType === 'touch' || state.editMode || state.selectedNode || state.selectedLink || state.selectedRouteKey) return;
+            state.hoverLink = null;
+            state.hoverNode = g.getAttribute('data-node');
+            renderTopology(getVisibleLinks());
+          };
+          g.onpointerleave = e => {
+            if (e.pointerType === 'touch' || state.editMode || state.selectedNode || state.selectedLink || state.selectedRouteKey) return;
+            if (state.hoverNode === g.getAttribute('data-node')) {
+              state.hoverNode = null;
+              renderTopology(getVisibleLinks());
+            }
           };
           return g;
         },
@@ -3186,7 +3310,8 @@
           const p = positions[n.id], st = nodeSt[n.id];
           const isSel = state.selectedNode === n.id, isFoc = focusNodes.has(n.id), isDim = hasFocus && !isFoc;
           const isDragging = drag?.nodeId === n.id;
-          const bc = (isSel || isDragging) ? 'var(--primary)' : st === 'error' ? 'var(--err)' : st === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--border)');
+          const isWireTarget = state.wireDrag?.targetId === n.id;
+          const bc = (isSel || isDragging || isWireTarget) ? 'var(--primary)' : st === 'error' ? 'var(--err)' : st === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--border)');
           const dc = stCol(st);
           const ips = state.showPorts ? nodeIpEntries(n) : [];
           const structSig = `${p.x}|${p.y}|${p.w}|${p.h}|${n.name}|${n.role}|${n.sub || ''}|${n.flag}|${state.showPorts}|${JSON.stringify(ips)}`;
@@ -3230,25 +3355,46 @@
               ${subMarkup}
               <circle class="node-dot-halo" cx="${p.x+p.w-16}" cy="${p.cy}" r="5" opacity="0.22"/>
               <circle class="node-dot-core" cx="${p.x+p.w-16}" cy="${p.cy}" r="3.4"/>
+              <circle class="port-handle" data-port-node="${esc(n.id)}" cx="${p.x+p.w}" cy="${p.cy}" r="5.5" style="display:none"><title>拖线连到目标节点以新建链路</title></circle>
             `;
             g.dataset.structSig = structSig;
+            const portEl = g.querySelector('.port-handle');
+            portEl.onpointerdown = e => {
+              if (!state.editMode || state.drag || state.wireDrag || e.button !== 0) return;
+              e.stopPropagation(); e.preventDefault();
+              const nid = portEl.getAttribute('data-port-node');
+              const curPos = state.lastPositions[nid];
+              if (!curPos) return;
+              svg.setPointerCapture(e.pointerId);
+              state.wireDrag = {
+                srcId: nid, pointerId: e.pointerId,
+                x1: curPos.x + curPos.w, y1: curPos.cy,
+                x2: curPos.x + curPos.w, y2: curPos.cy,
+                targetId: null,
+              };
+            };
           }
           g.classList.toggle('dragging', isDragging);
           const op = isDim ? '0.24' : '1';
           if (g.style.opacity !== op) g.style.opacity = op;
           const selEl = g.querySelector('.node-sel');
-          if (isSel || state.editMode) {
+          if (isSel || state.editMode || isWireTarget) {
             selEl.style.display = '';
-            setAttr(selEl, 'stroke-width', isSel || isDragging ? 1.6 : 1);
-            if (state.editMode && !isSel) setAttr(selEl, 'stroke-dasharray', '4 3');
+            setAttr(selEl, 'stroke-width', isSel || isDragging || isWireTarget ? 1.8 : 1);
+            if (state.editMode && !isSel && !isWireTarget) setAttr(selEl, 'stroke-dasharray', '4 3');
             else selEl.removeAttribute('stroke-dasharray');
-            setAttr(selEl, 'opacity', isSel || isDragging ? 0.65 : 0.4);
+            setAttr(selEl, 'opacity', isSel || isDragging || isWireTarget ? 0.72 : 0.4);
           } else {
             selEl.style.display = 'none';
           }
+          const portEl = g.querySelector('.port-handle');
+          if (portEl) {
+            portEl.style.display = state.editMode ? '' : 'none';
+            portEl.classList.toggle('active', state.wireDrag?.srcId === n.id);
+          }
           const boxEl = g.querySelector('.node-box');
           setAttr(boxEl, 'stroke', bc);
-          setAttr(boxEl, 'stroke-width', isSel || isDragging || st === 'error' || st === 'warning' ? 1.8 : 1.1);
+          setAttr(boxEl, 'stroke-width', isSel || isDragging || isWireTarget || st === 'error' || st === 'warning' ? 1.8 : 1.1);
           setAttr(g.querySelector('.node-dot-halo'), 'fill', dc);
           setAttr(g.querySelector('.node-dot-core'), 'fill', dc);
         },
@@ -3261,6 +3407,8 @@
         p => {
           const g = svgEl('g', { class: 'pill-group', 'data-link': p.l.id });
           g.onclick = e => handleLinkClick(e, g.getAttribute('data-link'));
+          g.onpointerenter = e => { if (e.pointerType !== 'touch') setHoverLink(g.getAttribute('data-link'), true); };
+          g.onpointerleave = e => { if (e.pointerType !== 'touch' && state.hoverLink === g.getAttribute('data-link')) setHoverLink(null, false); };
           return g;
         },
         (g, p) => {
@@ -3283,6 +3431,15 @@
           }
         },
       );
+
+      const wireLayer = svg.querySelector('#topoLayerWirePreview');
+      if (state.wireDrag && state.editMode) {
+        const w = state.wireDrag;
+        const bend = (w.x2 - w.x1) * 0.45;
+        wireLayer.innerHTML = `<path class="wire-preview" d="M ${w.x1} ${w.y1} C ${w.x1 + bend} ${w.y1}, ${w.x2 - bend} ${w.y2}, ${w.x2} ${w.y2}"/>`;
+      } else if (wireLayer.childElementCount) {
+        wireLayer.textContent = '';
+      }
     }
 
     function editTopologyNode(nodeId) {
@@ -3316,6 +3473,31 @@
     }
 
     window.addEventListener('pointermove', e => {
+      const wire = state.wireDrag;
+      if (wire && e.pointerId === wire.pointerId) {
+        const matrix = topoSvg.getScreenCTM();
+        if (!matrix) return;
+        const pointer = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
+        let targetId = null;
+        for (const [nid, pos] of Object.entries(state.lastPositions)) {
+          if (nid === wire.srcId) continue;
+          if (pointer.x >= pos.x && pointer.x <= pos.x + pos.w && pointer.y >= pos.y && pointer.y <= pos.y + pos.h) {
+            targetId = nid;
+            break;
+          }
+        }
+        wire.targetId = targetId;
+        if (targetId && state.lastPositions[targetId]) {
+          const tp = state.lastPositions[targetId];
+          wire.x2 = tp.x;
+          wire.y2 = tp.cy;
+        } else {
+          wire.x2 = pointer.x;
+          wire.y2 = pointer.y;
+        }
+        renderTopology(getVisibleLinks());
+        return;
+      }
       const drag = state.drag;
       if (!drag || e.pointerId !== drag.pointerId) return;
       if (!drag.moved && Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) <= 4) return;
@@ -3345,6 +3527,17 @@
       renderTopology(getVisibleLinks());
     });
     function finishNodeDrag(e) {
+      const wire = state.wireDrag;
+      if (wire && e.pointerId === wire.pointerId) {
+        const { srcId, targetId } = wire;
+        state.wireDrag = null;
+        state.suppressClickUntil = Date.now() + 250;
+        renderTopology(getVisibleLinks());
+        if (e.type === 'pointerup' && state.editMode && targetId) {
+          openAddLinkDrawer(null, { src: srcId, dst: targetId });
+        }
+        return;
+      }
       const drag = state.drag;
       if (!drag || e.pointerId !== drag.pointerId) return;
       state.drag = null;
@@ -3775,6 +3968,42 @@
         <div class="note-box"><strong style="color:var(--fg)">云端同步探针：</strong>上游节点自动拉取后台最新探测目标（0 MB 空闲常驻），通过 HTTPS 推送至主控端保存 7 天历史。</div>
       `;
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
+      if (chartMeta) {
+        const svgEl = drawer.querySelector('#drawerChartSvg');
+        const cross = drawer.querySelector('#chartCrosshair');
+        const dot = drawer.querySelector('#chartActiveDot');
+        const tip = drawer.querySelector('#chartTip');
+        const updateScrub = e => {
+          const rect = svgEl.getBoundingClientRect();
+          if (!rect.width) return;
+          const relX = ((e.clientX - rect.left) / rect.width) * chartMeta.cw;
+          const clampedX = Math.max(chartMeta.pL, Math.min(chartMeta.pL + chartMeta.pw, relX));
+          const idx = Math.min(chartMeta.ptsMeta.length - 1, Math.max(0, Math.round(((clampedX - chartMeta.pL) / chartMeta.pw) * (chartMeta.ptsMeta.length - 1))));
+          const pt = chartMeta.ptsMeta[idx];
+          cross.setAttribute('x1', pt.x.toFixed(1));
+          cross.setAttribute('x2', pt.x.toFixed(1));
+          cross.removeAttribute('display');
+          dot.setAttribute('cx', pt.x.toFixed(1));
+          dot.setAttribute('cy', pt.y.toFixed(1));
+          dot.setAttribute('fill', pt.rtt === null ? 'var(--err)' : col);
+          dot.removeAttribute('display');
+          const dtStr = new Date(pt.ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          tip.innerHTML = `<div>${esc(dtStr)}</div><div style="font-weight:700;color:${pt.rtt === null ? 'var(--err)' : col}">${pt.rtt === null ? '超时 / 失败' : pt.rtt.toFixed(1) + ' ms'}</div>`;
+          tip.classList.remove('hidden');
+          const pct = (pt.x / chartMeta.cw) * 100;
+          if (pct > 55) { tip.style.left = ''; tip.style.right = `${Math.max(4, 100 - pct + 2).toFixed(1)}%`; }
+          else { tip.style.right = ''; tip.style.left = `${Math.max(4, pct + 2).toFixed(1)}%`; }
+        };
+        const hideScrub = () => {
+          cross.setAttribute('display', 'none');
+          dot.setAttribute('display', 'none');
+          tip.classList.add('hidden');
+        };
+        svgEl.addEventListener('pointerdown', updateScrub);
+        svgEl.addEventListener('pointermove', updateScrub);
+        svgEl.addEventListener('pointerleave', hideScrub);
+        svgEl.addEventListener('pointercancel', hideScrub);
+      }
       if (state.isAdmin) {
         drawer.querySelector('#editNodeBtn').onclick = () => openNodeEditDrawer(nodeId);
       }
@@ -4075,6 +4304,42 @@
         </form>
       `;
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
+      if (chartMeta) {
+        const svgEl = drawer.querySelector('#drawerChartSvg');
+        const cross = drawer.querySelector('#chartCrosshair');
+        const dot = drawer.querySelector('#chartActiveDot');
+        const tip = drawer.querySelector('#chartTip');
+        const updateScrub = e => {
+          const rect = svgEl.getBoundingClientRect();
+          if (!rect.width) return;
+          const relX = ((e.clientX - rect.left) / rect.width) * chartMeta.cw;
+          const clampedX = Math.max(chartMeta.pL, Math.min(chartMeta.pL + chartMeta.pw, relX));
+          const idx = Math.min(chartMeta.ptsMeta.length - 1, Math.max(0, Math.round(((clampedX - chartMeta.pL) / chartMeta.pw) * (chartMeta.ptsMeta.length - 1))));
+          const pt = chartMeta.ptsMeta[idx];
+          cross.setAttribute('x1', pt.x.toFixed(1));
+          cross.setAttribute('x2', pt.x.toFixed(1));
+          cross.removeAttribute('display');
+          dot.setAttribute('cx', pt.x.toFixed(1));
+          dot.setAttribute('cy', pt.y.toFixed(1));
+          dot.setAttribute('fill', pt.rtt === null ? 'var(--err)' : col);
+          dot.removeAttribute('display');
+          const dtStr = new Date(pt.ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          tip.innerHTML = `<div>${esc(dtStr)}</div><div style="font-weight:700;color:${pt.rtt === null ? 'var(--err)' : col}">${pt.rtt === null ? '超时 / 失败' : pt.rtt.toFixed(1) + ' ms'}</div>`;
+          tip.classList.remove('hidden');
+          const pct = (pt.x / chartMeta.cw) * 100;
+          if (pct > 55) { tip.style.left = ''; tip.style.right = `${Math.max(4, 100 - pct + 2).toFixed(1)}%`; }
+          else { tip.style.right = ''; tip.style.left = `${Math.max(4, pct + 2).toFixed(1)}%`; }
+        };
+        const hideScrub = () => {
+          cross.setAttribute('display', 'none');
+          dot.setAttribute('display', 'none');
+          tip.classList.add('hidden');
+        };
+        svgEl.addEventListener('pointerdown', updateScrub);
+        svgEl.addEventListener('pointermove', updateScrub);
+        svgEl.addEventListener('pointerleave', hideScrub);
+        svgEl.addEventListener('pointercancel', hideScrub);
+      }
       drawer.querySelector('#cancelEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openNodeDrawer(nodeId, getVisibleLinks());
       setupFlagPicker(drawer.querySelector('#nodeEditForm'));
       drawer.querySelector('#delNodeBtn').onclick = e => openNodeDeleteDialog(nodeId, e.currentTarget);
@@ -4168,6 +4433,42 @@
         </form>
       `;
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
+      if (chartMeta) {
+        const svgEl = drawer.querySelector('#drawerChartSvg');
+        const cross = drawer.querySelector('#chartCrosshair');
+        const dot = drawer.querySelector('#chartActiveDot');
+        const tip = drawer.querySelector('#chartTip');
+        const updateScrub = e => {
+          const rect = svgEl.getBoundingClientRect();
+          if (!rect.width) return;
+          const relX = ((e.clientX - rect.left) / rect.width) * chartMeta.cw;
+          const clampedX = Math.max(chartMeta.pL, Math.min(chartMeta.pL + chartMeta.pw, relX));
+          const idx = Math.min(chartMeta.ptsMeta.length - 1, Math.max(0, Math.round(((clampedX - chartMeta.pL) / chartMeta.pw) * (chartMeta.ptsMeta.length - 1))));
+          const pt = chartMeta.ptsMeta[idx];
+          cross.setAttribute('x1', pt.x.toFixed(1));
+          cross.setAttribute('x2', pt.x.toFixed(1));
+          cross.removeAttribute('display');
+          dot.setAttribute('cx', pt.x.toFixed(1));
+          dot.setAttribute('cy', pt.y.toFixed(1));
+          dot.setAttribute('fill', pt.rtt === null ? 'var(--err)' : col);
+          dot.removeAttribute('display');
+          const dtStr = new Date(pt.ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          tip.innerHTML = `<div>${esc(dtStr)}</div><div style="font-weight:700;color:${pt.rtt === null ? 'var(--err)' : col}">${pt.rtt === null ? '超时 / 失败' : pt.rtt.toFixed(1) + ' ms'}</div>`;
+          tip.classList.remove('hidden');
+          const pct = (pt.x / chartMeta.cw) * 100;
+          if (pct > 55) { tip.style.left = ''; tip.style.right = `${Math.max(4, 100 - pct + 2).toFixed(1)}%`; }
+          else { tip.style.right = ''; tip.style.left = `${Math.max(4, pct + 2).toFixed(1)}%`; }
+        };
+        const hideScrub = () => {
+          cross.setAttribute('display', 'none');
+          dot.setAttribute('display', 'none');
+          tip.classList.add('hidden');
+        };
+        svgEl.addEventListener('pointerdown', updateScrub);
+        svgEl.addEventListener('pointermove', updateScrub);
+        svgEl.addEventListener('pointerleave', hideScrub);
+        svgEl.addEventListener('pointercancel', hideScrub);
+      }
       drawer.querySelector('#cancelAddBtn').onclick = closeDrawer;
       setupFlagPicker(drawer.querySelector('#addNodeForm'));
       document.getElementById('addNodeForm').onsubmit = async e => {
@@ -4198,28 +4499,63 @@
       if (!s || !d) return;
       state.editingForm = false; state.drawerOpen = true;
       const rLabels = { '30m': '30 分钟', '1h': '1 小时', '6h': '6 小时', '24h': '24 小时' };
-      const validPts = (l.series || []).filter(p => p.rtt !== null);
+      const allPts = l.series || [];
+      const validPts = allPts.filter(p => p.rtt !== null);
       const cw = 376, ch = 156, pL = 38, pR = 10, pT = 14, pB = 24, pw = cw-pL-pR, ph = ch-pT-pB;
       let chartSvg = `<div style="height:120px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px">暂无该时间段采样数据</div>`;
-      if (validPts.length >= 2) {
-        const yMax = Math.max((l.max || 10) * 1.25, 10);
-        const pts = validPts.map((p, i) => [pL + (i/(validPts.length-1))*pw, pT + ph - (Math.min(p.rtt, yMax)/yMax)*ph]);
-        const lineD = pts.map((p,i) => `${i===0?'M':'L'} ${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(' ');
-        const areaD = `${lineD} L ${pts[pts.length-1][0].toFixed(1)} ${(pT+ph).toFixed(1)} L ${pts[0][0].toFixed(1)} ${(pT+ph).toFixed(1)} Z`;
+      let chartMeta = null;
+      if (allPts.length >= 2 && validPts.length >= 1) {
+        const yMax = Math.max((l.max || Math.max(...validPts.map(p => Number(p.rtt) || 0), 10)) * 1.25, 10);
+        const xAt = i => pL + (i / (allPts.length - 1)) * pw;
+        const yAt = rtt => pT + ph - (Math.min(Number(rtt), yMax) / yMax) * ph;
+        const segs = [];
+        const failDots = [];
+        let curSeg = [];
+        const ptsMeta = allPts.map((p, i) => {
+          const x = xAt(i);
+          if (p.rtt !== null && p.rtt !== undefined) {
+            const y = yAt(p.rtt);
+            curSeg.push([x, y]);
+            return { ts: p.ts, rtt: Number(p.rtt), x, y };
+          }
+          if (curSeg.length) { segs.push(curSeg); curSeg = []; }
+          failDots.push({ x, y: pT + ph - 3 });
+          return { ts: p.ts, rtt: null, x, y: pT + ph - 3 };
+        });
+        if (curSeg.length) segs.push(curSeg);
+        const lineD = segs.map(seg => seg.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt[0].toFixed(1)} ${pt[1].toFixed(1)}`).join(' ')).join(' ');
+        const areaD = segs.filter(seg => seg.length >= 2).map(seg => {
+          const d = seg.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt[0].toFixed(1)} ${pt[1].toFixed(1)}`).join(' ');
+          return `${d} L ${seg[seg.length - 1][0].toFixed(1)} ${(pT + ph).toFixed(1)} L ${seg[0][0].toFixed(1)} ${(pT + ph).toFixed(1)} Z`;
+        }).join(' ');
+        const singleDots = segs.filter(seg => seg.length === 1).map(seg =>
+          `<circle cx="${seg[0][0].toFixed(1)}" cy="${seg[0][1].toFixed(1)}" r="2.6" fill="${col}"/>`
+        ).join('');
+        const failMarkup = failDots.map(pt =>
+          `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.3" fill="var(--err)" opacity="0.88"><title>探测失败 / 超时</title></circle>`
+        ).join('');
         const yTicks = [0, Math.round(yMax/2), Math.round(yMax)];
         const fmtT = ts => { const dt = new Date(ts*1000); return `${String(dt.getHours()).padStart(2,'0')}:${String(dt.getMinutes()).padStart(2,'0')}`; };
-        const t0 = validPts[0].ts, tMid = validPts[Math.floor(validPts.length/2)].ts, t1 = validPts[validPts.length-1].ts;
-        chartSvg = `<svg viewBox="0 0 ${cw} ${ch}" style="width:100%;height:auto;display:block">
-          <defs><linearGradient id="ag" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${col}" stop-opacity="0.32"/><stop offset="100%" stop-color="${col}" stop-opacity="0.02"/></linearGradient></defs>
-          ${yTicks.map(v => {
-            const y = pT + ph - (v/yMax)*ph;
-            return `<line x1="${pL}" y1="${y.toFixed(1)}" x2="${cw-pR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/><text x="${pL-6}" y="${(y+4).toFixed(1)}" text-anchor="end" font-size="12" fill="var(--muted)" font-family="ui-monospace,monospace">${v}</text>`;
-          }).join('')}
-          <path d="${areaD}" fill="url(#ag)"/><path d="${lineD}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-          <text x="${pL}" y="${ch-4}" font-size="12" fill="var(--muted)" font-family="ui-monospace,monospace">${fmtT(t0)}</text>
-          <text x="${pL+pw/2}" y="${ch-4}" text-anchor="middle" font-size="12" fill="var(--muted)" font-family="ui-monospace,monospace">${fmtT(tMid)}</text>
-          <text x="${cw-pR}" y="${ch-4}" text-anchor="end" font-size="12" fill="var(--muted)" font-family="ui-monospace,monospace">${fmtT(t1)}</text>
-        </svg>`;
+        const t0 = allPts[0].ts, tMid = allPts[Math.floor(allPts.length/2)].ts, t1 = allPts[allPts.length-1].ts;
+        chartMeta = { cw, ch, pL, pR, pT, pw, ph, ptsMeta };
+        chartSvg = `<div class="chart-plot-wrap">
+          <svg id="drawerChartSvg" class="chart-plot" data-ready="true" viewBox="0 0 ${cw} ${ch}" style="width:100%;height:auto;display:block">
+            <defs><linearGradient id="ag" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${col}" stop-opacity="0.32"/><stop offset="100%" stop-color="${col}" stop-opacity="0.02"/></linearGradient></defs>
+            ${yTicks.map(v => {
+              const y = pT + ph - (v/yMax)*ph;
+              return `<line x1="${pL}" y1="${y.toFixed(1)}" x2="${cw-pR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/><text x="${pL-6}" y="${(y+4).toFixed(1)}" text-anchor="end" font-size="12" fill="var(--muted)" font-family="ui-monospace,monospace">${v}</text>`;
+            }).join('')}
+            ${areaD ? `<path d="${areaD}" fill="url(#ag)"/>` : ''}
+            ${lineD ? `<path d="${lineD}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>` : ''}
+            ${singleDots}${failMarkup}
+            <line id="chartCrosshair" x1="0" y1="${pT}" x2="0" y2="${pT+ph}" stroke="var(--primary)" stroke-width="1.2" stroke-dasharray="3 3" display="none"/>
+            <circle id="chartActiveDot" cx="0" cy="0" r="3.6" fill="${col}" stroke="var(--card)" stroke-width="1.5" display="none"/>
+            <text x="${pL}" y="${ch-4}" font-size="12" fill="var(--muted)" font-family="ui-monospace,monospace">${fmtT(t0)}</text>
+            <text x="${pL+pw/2}" y="${ch-4}" text-anchor="middle" font-size="12" fill="var(--muted)" font-family="ui-monospace,monospace">${fmtT(tMid)}</text>
+            <text x="${cw-pR}" y="${ch-4}" text-anchor="end" font-size="12" fill="var(--muted)" font-family="ui-monospace,monospace">${fmtT(t1)}</text>
+          </svg>
+          <div id="chartTip" class="chart-tip mono hidden"></div>
+        </div>`;
       }
 
       const fmtVal = v => v === null || v === undefined ? '--' : `${v} ms`;
@@ -4271,6 +4607,42 @@
         ${(state.isAdmin || l.note) ? `<div class="note-box"><strong style="color:var(--fg)">链路说明：</strong>${esc(l.note || '无')}</div>` : ''}
       `;
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
+      if (chartMeta) {
+        const svgEl = drawer.querySelector('#drawerChartSvg');
+        const cross = drawer.querySelector('#chartCrosshair');
+        const dot = drawer.querySelector('#chartActiveDot');
+        const tip = drawer.querySelector('#chartTip');
+        const updateScrub = e => {
+          const rect = svgEl.getBoundingClientRect();
+          if (!rect.width) return;
+          const relX = ((e.clientX - rect.left) / rect.width) * chartMeta.cw;
+          const clampedX = Math.max(chartMeta.pL, Math.min(chartMeta.pL + chartMeta.pw, relX));
+          const idx = Math.min(chartMeta.ptsMeta.length - 1, Math.max(0, Math.round(((clampedX - chartMeta.pL) / chartMeta.pw) * (chartMeta.ptsMeta.length - 1))));
+          const pt = chartMeta.ptsMeta[idx];
+          cross.setAttribute('x1', pt.x.toFixed(1));
+          cross.setAttribute('x2', pt.x.toFixed(1));
+          cross.removeAttribute('display');
+          dot.setAttribute('cx', pt.x.toFixed(1));
+          dot.setAttribute('cy', pt.y.toFixed(1));
+          dot.setAttribute('fill', pt.rtt === null ? 'var(--err)' : col);
+          dot.removeAttribute('display');
+          const dtStr = new Date(pt.ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          tip.innerHTML = `<div>${esc(dtStr)}</div><div style="font-weight:700;color:${pt.rtt === null ? 'var(--err)' : col}">${pt.rtt === null ? '超时 / 失败' : pt.rtt.toFixed(1) + ' ms'}</div>`;
+          tip.classList.remove('hidden');
+          const pct = (pt.x / chartMeta.cw) * 100;
+          if (pct > 55) { tip.style.left = ''; tip.style.right = `${Math.max(4, 100 - pct + 2).toFixed(1)}%`; }
+          else { tip.style.right = ''; tip.style.left = `${Math.max(4, pct + 2).toFixed(1)}%`; }
+        };
+        const hideScrub = () => {
+          cross.setAttribute('display', 'none');
+          dot.setAttribute('display', 'none');
+          tip.classList.add('hidden');
+        };
+        svgEl.addEventListener('pointerdown', updateScrub);
+        svgEl.addEventListener('pointermove', updateScrub);
+        svgEl.addEventListener('pointerleave', hideScrub);
+        svgEl.addEventListener('pointercancel', hideScrub);
+      }
       if (state.isAdmin) {
         drawer.querySelector('#editLinkBtn').onclick = () => openLinkEditDrawer(editTarget);
         drawer.querySelector('#copyLinkBtn').onclick = () => openAddLinkDrawer(editTarget);
@@ -4522,6 +4894,42 @@
         </form>
       `;
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
+      if (chartMeta) {
+        const svgEl = drawer.querySelector('#drawerChartSvg');
+        const cross = drawer.querySelector('#chartCrosshair');
+        const dot = drawer.querySelector('#chartActiveDot');
+        const tip = drawer.querySelector('#chartTip');
+        const updateScrub = e => {
+          const rect = svgEl.getBoundingClientRect();
+          if (!rect.width) return;
+          const relX = ((e.clientX - rect.left) / rect.width) * chartMeta.cw;
+          const clampedX = Math.max(chartMeta.pL, Math.min(chartMeta.pL + chartMeta.pw, relX));
+          const idx = Math.min(chartMeta.ptsMeta.length - 1, Math.max(0, Math.round(((clampedX - chartMeta.pL) / chartMeta.pw) * (chartMeta.ptsMeta.length - 1))));
+          const pt = chartMeta.ptsMeta[idx];
+          cross.setAttribute('x1', pt.x.toFixed(1));
+          cross.setAttribute('x2', pt.x.toFixed(1));
+          cross.removeAttribute('display');
+          dot.setAttribute('cx', pt.x.toFixed(1));
+          dot.setAttribute('cy', pt.y.toFixed(1));
+          dot.setAttribute('fill', pt.rtt === null ? 'var(--err)' : col);
+          dot.removeAttribute('display');
+          const dtStr = new Date(pt.ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          tip.innerHTML = `<div>${esc(dtStr)}</div><div style="font-weight:700;color:${pt.rtt === null ? 'var(--err)' : col}">${pt.rtt === null ? '超时 / 失败' : pt.rtt.toFixed(1) + ' ms'}</div>`;
+          tip.classList.remove('hidden');
+          const pct = (pt.x / chartMeta.cw) * 100;
+          if (pct > 55) { tip.style.left = ''; tip.style.right = `${Math.max(4, 100 - pct + 2).toFixed(1)}%`; }
+          else { tip.style.right = ''; tip.style.left = `${Math.max(4, pct + 2).toFixed(1)}%`; }
+        };
+        const hideScrub = () => {
+          cross.setAttribute('display', 'none');
+          dot.setAttribute('display', 'none');
+          tip.classList.add('hidden');
+        };
+        svgEl.addEventListener('pointerdown', updateScrub);
+        svgEl.addEventListener('pointermove', updateScrub);
+        svgEl.addEventListener('pointerleave', hideScrub);
+        svgEl.addEventListener('pointercancel', hideScrub);
+      }
       drawer.querySelector('#copyLinkBtn').onclick = () => openAddLinkDrawer(l);
       drawer.querySelector('#cancelLinkEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openLinkDrawer(l);
       drawer.querySelector('#delLinkBtn').onclick = e => openLinkDeleteDialog(l, e.currentTarget, true);
@@ -4563,7 +4971,7 @@
       return base.slice(0, 32 - suffix.length) + suffix;
     }
 
-    function openAddLinkDrawer(sourceLink = null) {
+    function openAddLinkDrawer(sourceLink = null, presetEndpoints = null) {
       const nodes = state.data.nodes;
       const nodesArr = Object.values(nodes);
       if (nodesArr.length < 2) { showToast('至少需要 2 个节点才能创建链路', 'err'); return; }
@@ -4572,15 +4980,19 @@
       const defaultChain = state.chain === 'all' ? (getChains()[0]?.id || '') : state.chain;
       const probeNodeOpts = renderProbeNodeOptions(nodesArr, '', sourceLink?.probeNode || '');
       const chainOpts = getChains().map(c => `<option value="${esc(c.id)}" ${defaultChain===c.id?'selected':''}>${esc(c.name)}</option>`).join('');
+      const endpointDefaults = sourceLink || presetEndpoints || null;
+      const subtitle = (!sourceLink && presetEndpoints)
+        ? `拖线新建：${nodes[presetEndpoints.src]?.name || presetEndpoints.src} → ${nodes[presetEndpoints.dst]?.name || presetEndpoints.dst}`
+        : '保存后，执行节点会在下次同步时收到探测任务。';
       const drawer = document.getElementById('detailDrawer');
       drawer.innerHTML = `
         <div class="drawer-head">
-          <div><h3>${sourceLink ? '复制新建探测链路' : '+ 新增探测链路'}</h3><p>保存后，执行节点会在下次同步时收到探测任务。</p></div>
+          <div><h3>${sourceLink ? '复制新建探测链路' : '+ 新增探测链路'}</h3><p>${esc(subtitle)}</p></div>
           <button id="closeDrawerBtn" class="btn">关闭</button>
         </div>
         <form id="addLinkForm" class="form-grid">
           <div class="field"><label for="addLinkId">链路 ID（英文唯一标识）</label><input id="addLinkId" name="id" class="input mono" placeholder="如：ah-us" maxlength="32" autocomplete="off" required pattern="[a-z0-9][a-z0-9_\\-]{1,31}" /></div>
-          ${renderLinkEndpoints(nodes, sourceLink)}
+          ${renderLinkEndpoints(nodes, endpointDefaults)}
           <div class="form-row2">
             <div class="field">
               <label for="linkProbeHost">被探测地址（IP 或域名）</label>
@@ -4648,7 +5060,12 @@
         </form>
       `;
       const form = document.getElementById('addLinkForm');
-      if (!sourceLink) form.elements.dst.selectedIndex = 1;
+      if (!sourceLink && !presetEndpoints) form.elements.dst.selectedIndex = 1;
+      if (!sourceLink && presetEndpoints) {
+        const rawSlug = `${presetEndpoints.src}-${presetEndpoints.dst}`.toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 32);
+        const existingIds = new Set([...state.data.links, ...(state.data.pausedReverseLinks || [])].flatMap(l => [l.id, l.probeKey]));
+        form.elements.id.value = existingIds.has(rawSlug) ? nextLinkCopyId(rawSlug) : rawSlug;
+      }
       if (sourceLink) {
         form.elements.id.value = nextLinkCopyId(sourceLink.id);
         for (const field of ['chain', 'probeHost', 'probePort', 'probeMode', 'method', 'staleSec', 'warnMs', 'errMs', 'note']) {
@@ -4663,6 +5080,42 @@
       setupLinkProbeFields(form, nodes);
       setupLinkAlertModeFields(form);
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
+      if (chartMeta) {
+        const svgEl = drawer.querySelector('#drawerChartSvg');
+        const cross = drawer.querySelector('#chartCrosshair');
+        const dot = drawer.querySelector('#chartActiveDot');
+        const tip = drawer.querySelector('#chartTip');
+        const updateScrub = e => {
+          const rect = svgEl.getBoundingClientRect();
+          if (!rect.width) return;
+          const relX = ((e.clientX - rect.left) / rect.width) * chartMeta.cw;
+          const clampedX = Math.max(chartMeta.pL, Math.min(chartMeta.pL + chartMeta.pw, relX));
+          const idx = Math.min(chartMeta.ptsMeta.length - 1, Math.max(0, Math.round(((clampedX - chartMeta.pL) / chartMeta.pw) * (chartMeta.ptsMeta.length - 1))));
+          const pt = chartMeta.ptsMeta[idx];
+          cross.setAttribute('x1', pt.x.toFixed(1));
+          cross.setAttribute('x2', pt.x.toFixed(1));
+          cross.removeAttribute('display');
+          dot.setAttribute('cx', pt.x.toFixed(1));
+          dot.setAttribute('cy', pt.y.toFixed(1));
+          dot.setAttribute('fill', pt.rtt === null ? 'var(--err)' : col);
+          dot.removeAttribute('display');
+          const dtStr = new Date(pt.ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          tip.innerHTML = `<div>${esc(dtStr)}</div><div style="font-weight:700;color:${pt.rtt === null ? 'var(--err)' : col}">${pt.rtt === null ? '超时 / 失败' : pt.rtt.toFixed(1) + ' ms'}</div>`;
+          tip.classList.remove('hidden');
+          const pct = (pt.x / chartMeta.cw) * 100;
+          if (pct > 55) { tip.style.left = ''; tip.style.right = `${Math.max(4, 100 - pct + 2).toFixed(1)}%`; }
+          else { tip.style.right = ''; tip.style.left = `${Math.max(4, pct + 2).toFixed(1)}%`; }
+        };
+        const hideScrub = () => {
+          cross.setAttribute('display', 'none');
+          dot.setAttribute('display', 'none');
+          tip.classList.add('hidden');
+        };
+        svgEl.addEventListener('pointerdown', updateScrub);
+        svgEl.addEventListener('pointermove', updateScrub);
+        svgEl.addEventListener('pointerleave', hideScrub);
+        svgEl.addEventListener('pointercancel', hideScrub);
+      }
       drawer.querySelector('#cancelAddLinkBtn').onclick = closeDrawer;
       form.onsubmit = async e => {
         e.preventDefault();
@@ -5992,6 +6445,8 @@
       if (!state.data) return;
       renderChainTabs();
       renderIxFailover();
+      const chainLinks = getChainLinks();
+      renderTopoFilterBar(chainLinks);
       const links = getVisibleLinks();
       const realLinks = links.filter(l => !l.isMirror);
       document.getElementById('cntOk').textContent = realLinks.filter(l => l.status === 'ok').length;
@@ -6647,12 +7102,16 @@
       state.editMode = !state.editMode;
       if (!state.editMode) {
         state.drag = null;
+        state.wireDrag = null;
         if (Object.keys(state.draftLayout).length) showToast('已退出编辑，未保存的布局已放弃');
         state.draftLayout = Object.create(null);
       } else {
         state.selectedNode = null;
         state.selectedLink = null;
         state.selectedRouteKey = null;
+        state.hoverNode = null;
+        state.hoverLink = null;
+        state.graphFilterNode = null;
       }
       closeDrawer();
       renderAll();

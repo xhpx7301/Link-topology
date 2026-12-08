@@ -626,6 +626,8 @@ class LinkTopologyTests(unittest.TestCase):
             "adaptiveWarnMs", "block_private_probe_targets",
             "topoLayerEdges", "syncKeyedLayer", "EMBEDDED_SNAPSHOT",
             "exportSnapshotHtml", "decodeSnapshotHash", "copySnapshotShareUrl", "buildSanitizedSnapshot",
+            "port-handle", "topoLayerWirePreview", "topoFilterBar", "renderTopoFilterBar",
+            "drawerChartSvg", "chartCrosshair", "chartTip",
         ):
             self.assertIn(token, html)
 
@@ -767,6 +769,10 @@ class LinkTopologyTests(unittest.TestCase):
             script = server.build_install_script("probe", "n1", 18707, f"http://127.0.0.1:{port}", "9999999999", "sig", cfg)
             for expected in ("BLOCK_PRIVATE=\"1\"", "link-probe", "ping_group_range", "NoNewPrivileges=yes", "ProtectSystem=strict"):
                 self.assertIn(expected, script)
+            self.assertEqual(server.Handler.timeout, 15)
+            self.assertEqual(server.ThreadedHTTPServer.request_queue_size, 64)
+            self.assertIsInstance(server._CONN_SEM, threading.BoundedSemaphore)
+            self.assertGreaterEqual(server._CONN_SEM._value, 46)
         finally:
             httpd.shutdown()
             httpd.server_close()

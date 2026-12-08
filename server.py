@@ -2576,12 +2576,34 @@ FAVICON_SVG = (
 )
 
 
+_CONN_SEM = threading.BoundedSemaphore(48)
+
+
 class ThreadedHTTPServer(ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64
+
+    def process_request(self, request, client_address) -> None:
+        if not _CONN_SEM.acquire(timeout=1):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            _CONN_SEM.release()
+            self.shutdown_request(request)
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            _CONN_SEM.release()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    timeout = 15
+
     def log_message(self, fmt: str, *args) -> None:
         pass
 
