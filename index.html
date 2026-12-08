@@ -1349,6 +1349,7 @@
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <button id="flowToggleBtn" class="btn active">流动动效</button>
             <button id="curveToggleBtn" class="btn active">平滑流线</button>
+            <button id="hoverFocusToggleBtn" class="btn" title="开启后鼠标悬停节点或连线自动高亮上下游路径">悬停高亮</button>
             <button id="exportSnapshotBtn" class="btn hidden" title="导出脱敏后的离线交互式 HTML 快照">导出快照</button>
             <button id="targetToggleBtn" class="btn">显示 IP 与端口</button>
             <select id="latencyLabelMode" class="select">
@@ -1579,6 +1580,7 @@
       selectedRouteKey: null,
       hoverNode: null,
       hoverLink: null,
+      hoverFocus: localStorage.getItem('lm_hover_focus') === '1',
       routeRailEntryFilter: 'all',
       showRouteRail: localStorage.getItem('lm_route_rail') === '1',
       cachedRoutes: [],
@@ -2814,8 +2816,8 @@
       const realCount = links.filter(l => !l.isMirror).length;
       document.getElementById('graphCount').textContent = `节点 ${activeNodes.length} · 实测链路 ${realCount}`;
 
-      const effNode = state.selectedNode || (!state.selectedLink && !state.selectedRouteKey ? state.hoverNode : null);
-      const effLink = state.selectedLink || (!state.selectedNode && !state.selectedRouteKey ? state.hoverLink : null);
+      const effNode = state.selectedNode || (state.hoverFocus && !state.selectedLink && !state.selectedRouteKey ? state.hoverNode : null);
+      const effLink = state.selectedLink || (state.hoverFocus && !state.selectedNode && !state.selectedRouteKey ? state.hoverLink : null);
       const hasFocus = !state.editMode && Boolean(effNode || effLink || state.selectedRouteKey);
       const focusNodes = new Set(), focusLinks = new Set();
       const traceDir = (startIds, dir, allowedChains) => {
@@ -3109,7 +3111,7 @@
       };
 
       const setHoverLink = (lid, on) => {
-        if (state.editMode || state.selectedNode || state.selectedLink || state.selectedRouteKey) return;
+        if (!state.hoverFocus || state.editMode || state.selectedNode || state.selectedLink || state.selectedRouteKey) return;
         const next = on ? lid : null;
         if (state.hoverLink === next && !state.hoverNode) return;
         state.hoverNode = null;
@@ -3241,16 +3243,18 @@
             else closeDrawer();
           };
           g.onpointerenter = e => {
-            if (e.pointerType === 'touch' || state.editMode || state.selectedNode || state.selectedLink || state.selectedRouteKey) return;
+            if (!state.hoverFocus || e.pointerType === 'touch' || state.editMode || state.selectedNode || state.selectedLink || state.selectedRouteKey) return;
             state.hoverLink = null;
             state.hoverNode = g.getAttribute('data-node');
             renderTopology(getVisibleLinks());
           };
           g.onpointerleave = e => {
-            if (e.pointerType === 'touch' || state.editMode || state.selectedNode || state.selectedLink || state.selectedRouteKey) return;
+            if (e.pointerType === 'touch') return;
             if (state.hoverNode === g.getAttribute('data-node')) {
               state.hoverNode = null;
-              renderTopology(getVisibleLinks());
+              if (!state.editMode && !state.selectedNode && !state.selectedLink && !state.selectedRouteKey) {
+                renderTopology(getVisibleLinks());
+              }
             }
           };
           return g;
@@ -6282,6 +6286,7 @@
       document.querySelectorAll('#rangeTabs button').forEach(b => b.classList.toggle('active', b.getAttribute('data-range') === state.range));
       document.getElementById('flowToggleBtn').classList.toggle('active', state.flowAnim);
       document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
+      document.getElementById('hoverFocusToggleBtn').classList.toggle('active', state.hoverFocus);
       document.getElementById('routeRailToggleBtn').classList.toggle('active', state.showRouteRail);
       document.getElementById('targetToggleBtn').classList.toggle('active', state.showPorts);
       syncZoomInput();
@@ -6431,6 +6436,10 @@
             <input type="checkbox" id="mCurveChk" ${state.smooth ? 'checked' : ''} />
           </label>
           <label class="switch-row" style="cursor:pointer">
+            <span style="font-size:12.5px">悬停高亮链路</span>
+            <input type="checkbox" id="mHoverFocusChk" ${state.hoverFocus ? 'checked' : ''} />
+          </label>
+          <label class="switch-row" style="cursor:pointer">
             <span style="font-size:12.5px">端到端路线总览</span>
             <input type="checkbox" id="mRouteRailChk" ${state.showRouteRail ? 'checked' : ''} />
           </label>
@@ -6473,6 +6482,13 @@
       sb.querySelector('#mCurveChk').onchange = e => {
         state.smooth = e.target.checked;
         document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
+        if (state.data) renderTopology(getVisibleLinks());
+      };
+      sb.querySelector('#mHoverFocusChk').onchange = e => {
+        state.hoverFocus = e.target.checked;
+        localStorage.setItem('lm_hover_focus', state.hoverFocus ? '1' : '0');
+        if (!state.hoverFocus) { state.hoverNode = null; state.hoverLink = null; }
+        document.getElementById('hoverFocusToggleBtn').classList.toggle('active', state.hoverFocus);
         if (state.data) renderTopology(getVisibleLinks());
       };
       sb.querySelector('#mRouteRailChk').onchange = e => {
@@ -6813,6 +6829,13 @@
     document.getElementById('curveToggleBtn').onclick = () => {
       state.smooth = !state.smooth;
       document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
+      if (state.data) renderTopology(getVisibleLinks());
+    };
+    document.getElementById('hoverFocusToggleBtn').onclick = () => {
+      state.hoverFocus = !state.hoverFocus;
+      localStorage.setItem('lm_hover_focus', state.hoverFocus ? '1' : '0');
+      if (!state.hoverFocus) { state.hoverNode = null; state.hoverLink = null; }
+      document.getElementById('hoverFocusToggleBtn').classList.toggle('active', state.hoverFocus);
       if (state.data) renderTopology(getVisibleLinks());
     };
     document.getElementById('routeRailToggleBtn').onclick = () => {
