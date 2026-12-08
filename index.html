@@ -820,6 +820,14 @@
     .panel-card h4 { margin: 0; font-size: 14px; }
     .alert-guide p { margin: 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
     .alert-guide strong { color: var(--fg); }
+    .alert-guide-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+    @media (max-width: 720px) { .alert-guide-grid { grid-template-columns: 1fr; } }
+    .alert-guide-box {
+      padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--card) 75%, var(--surface));
+      display: flex; flex-direction: column; gap: 4px; font-size: 12px; line-height: 1.55; color: var(--muted);
+    }
+    .alert-guide-box .ag-head { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--fg); }
     .link-policy-panel > summary { cursor: pointer; font-size: 14px; font-weight: 600; }
     .link-policy-options { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
     .link-policy-list { display: grid; gap: 6px; max-height: 240px; overflow: auto; overscroll-behavior: contain; }
@@ -5679,10 +5687,12 @@
           </div>
 
           <section class="panel-card alert-guide" aria-labelledby="alertGuideTitle">
-            <h4 id="alertGuideTitle">链路告警怎么触发</h4>
-            <p><strong>标准 / 自适应基线判定。</strong> 标准判定使用链路固定延迟阈值；自适应基线会自动基于近 6 小时 P20 物理底噪与抖动（IQR）动态生成告警与异常阈值（采样不足时回退至固定阈值）。延迟、探测失败率或 ICMP 丢包率达到对应阈值就会判为警告或异常，连续失败达设定次数时直接判为异常。</p>
-            <p><strong>再确认是否推送。</strong> 同一链路每有一个新样本，若仍判为警告或异常就累计 1 次，判为正常则清零。达到「防抖连错次数」后首次推送。告警后，连续判为正常达到「恢复确认次数」就推送恢复。</p>
-            <p><strong>按默认设置举例。</strong> 近 5 分钟 10 轮 TCP 探测中有 2 轮分散失败，失败率为 20%，达到 12% 的警告阈值。即使后续一轮探测成功，只要窗口内的失败率仍达标，防抖也会继续累计，满 4 次才首次推送。</p>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <h4 id="alertGuideTitle">当前参数怎么触发告警与异常（随下方表单实时变化）</h4>
+              <span id="alertGuideMeta" class="pill mono" style="padding:2px 8px;font-size:11px;color:var(--muted)"></span>
+            </div>
+            <div id="alertGuideBody" class="alert-guide-grid"></div>
+            <p id="alertGuideFooter"></p>
           </section>
 
           <details id="linkAlertPolicyDetails" class="panel-card link-policy-panel">
@@ -5850,6 +5860,70 @@
         };
         const policyForm = document.getElementById('alertPolicyForm');
         const thresholdForm = document.getElementById('alertThresholdForm');
+        const updateAlertGuide = () => {
+          const metaEl = document.getElementById('alertGuideMeta');
+          const bodyEl = document.getElementById('alertGuideBody');
+          const footEl = document.getElementById('alertGuideFooter');
+          if (!metaEl || !bodyEl || !footEl) return;
+          const num = (form, name, fb, lo, hi) => {
+            const v = Number(form?.elements?.[name]?.value);
+            return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fb;
+          };
+          const fmtSec = sec => sec >= 60
+            ? (sec % 60 === 0 ? `${sec / 60} 分钟` : `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`)
+            : `${sec} 秒`;
+          const interval = num(policyForm, 'probe_interval_seconds', 30, 15, 120);
+          const notifyOn = Boolean(policyForm.elements.enabled?.checked);
+          const failStreak = Math.round(num(policyForm, 'fail_streak', 4, 1, 20));
+          const recoverStreak = Math.round(num(policyForm, 'recover_streak', 3, 1, 20));
+          const cooldown = Math.round(num(policyForm, 'cooldown_seconds', 1800, 60, 86400));
+          const rootCauseMin = Math.round(num(policyForm, 'root_cause_min_links', 2, 2, 20));
+          const offlineSec = Math.round(num(policyForm, 'node_offline_seconds', 300, 0, 86400));
+
+          const latMode = thresholdForm.elements.latency_mode?.value || 'median_5m';
+          const latMin = Math.round(num(thresholdForm, 'latency_min_samples', 3, 1, 20));
+          const latRatio = Math.round(num(thresholdForm, 'latency_ratio_pct', 60, 10, 100));
+          const consecFail = Math.round(num(thresholdForm, 'consec_fail_error', 3, 1, 10));
+          const failMin = Math.round(num(thresholdForm, 'fail_min_samples', 4, 1, 30));
+          const warnFail = num(thresholdForm, 'warn_fail_pct', 35, 1, 100);
+          const errFail = Math.max(warnFail, num(thresholdForm, 'err_fail_pct', 80, 1, 100));
+          const warnIcmp = num(thresholdForm, 'warn_icmp_pct', 50, 1, 100);
+          const errIcmp = Math.max(warnIcmp, num(thresholdForm, 'err_icmp_pct', 80, 1, 100));
+          const icmpMin = Math.round(num(thresholdForm, 'icmp_min_sent', 12, 3, 100));
+
+          const rounds5m = Math.max(1, Math.floor(300 / interval));
+          const icmp5m = rounds5m * 3;
+          const warnTcpRounds = Math.ceil((rounds5m * warnFail) / 100);
+          const errTcpRounds = Math.ceil((rounds5m * errFail) / 100);
+          const warnIcmpPkts = Math.ceil((icmp5m * warnIcmp) / 100);
+          const errIcmpPkts = Math.ceil((icmp5m * errIcmp) / 100);
+          const icmpMinRounds = Math.ceil(icmpMin / 3);
+          const latDesc = {
+            median_5m: `近 5 分钟成功样本（≥ ${latMin} 个）的<strong>中位数</strong>`,
+            ratio_5m: `近 5 分钟成功样本（≥ ${latMin} 个）中超过阈值的比例达到 <strong>${latRatio}%</strong>`,
+            p75_5m: `近 5 分钟成功样本（≥ ${latMin} 个）的 <strong>P75 分位数</strong>`,
+            avg_90s: `近 90 秒成功样本（≥ ${latMin} 个）的<strong>均值</strong>`,
+          }[latMode] || `近 5 分钟成功样本（≥ ${latMin} 个）`;
+          const errNotifySec = (consecFail + failStreak - 1) * interval;
+          const warnNotifySec = failStreak * interval;
+
+          metaEl.textContent = `${interval}s/轮 · 5分钟约 ${rounds5m} 轮 (${icmp5m} ICMP包) · 防抖 ${failStreak} 轮`;
+          bodyEl.innerHTML = `
+            <div class="alert-guide-box">
+              <div class="ag-head"><span class="dot" style="background:var(--warn)"></span>满足任一即判 🟡 告警（未达异常时）</div>
+              <div>1. TCP/Echo 失败率 ≥ <strong>${warnFail}%</strong>（≥ ${failMin} 个样本约 ${fmtSec(failMin * interval)} 后生效；满 ${rounds5m} 轮约需失败 <strong>${warnTcpRounds} 轮</strong>）。</div>
+              <div>2. ICMP 丢包率 ≥ <strong>${warnIcmp}%</strong>（累计发满 ${icmpMin} 包即约 ${icmpMinRounds} 轮后生效；满 ${icmp5m} 包约需丢 <strong>${warnIcmpPkts} 包</strong>）。</div>
+              <div>3. 延迟判定：${latDesc} ≥ 单条链路的告警延迟阈值（自适应基线模式按近 6 小时 P20+IQR 阈值）。</div>
+            </div>
+            <div class="alert-guide-box">
+              <div class="ag-head"><span class="dot" style="background:var(--err)"></span>满足任一即判 🔴 异常（优先级高于告警）</div>
+              <div>1. 连续失败 ≥ <strong>${consecFail} 次</strong>（约 <strong>${fmtSec(consecFail * interval)}</strong> 面板变红；从断连起计入防抖，约 <strong>${fmtSec(errNotifySec)}</strong> 推送）。</div>
+              <div>2. TCP/Echo 失败率 ≥ <strong>${errFail}%</strong>（满 ${rounds5m} 轮约失败 <strong>${errTcpRounds} 轮</strong>，分散失败也会触发）。</div>
+              <div>3. ICMP 丢包率 ≥ <strong>${errIcmp}%</strong>（满 ${icmp5m} 包约丢 <strong>${errIcmpPkts} 包</strong>）或延迟达到链路异常阈值。</div>
+            </div>
+          `;
+          footEl.innerHTML = `<strong>推送、收敛与恢复：</strong>${notifyOn ? '' : '<span style="color:var(--warn)">当前全局通知已关闭（仅页面变色不推送）。</span>'}页面变色即时生效，通知需连续保持告警/异常满 <strong>${failStreak} 轮</strong>（已满足条件后约 ${fmtSec(warnNotifySec)}）才首次推送；告警已发后若升级为异常会<strong>立刻补发</strong>（不受 ${fmtSec(cooldown)} 冷却限制）。同一目标同时有 ≥ <strong>${rootCauseMin} 条</strong>链路异常自动收敛为单条故障通知；恢复正常连续 <strong>${recoverStreak} 轮</strong>（约 ${fmtSec(recoverStreak * interval)}）推送恢复。${offlineSec > 0 ? `探针超过 <strong>${fmtSec(offlineSec)}</strong> 无任何上报直接触发失联告警。` : '探针失联告警当前已关闭。'}`;
+        };
         const linkPolicyForm = document.getElementById('linkAlertPolicyForm');
         const linkPolicyMode = document.getElementById('linkPolicyMode');
         const linkPolicyCount = document.getElementById('linkPolicyCount');
@@ -5908,8 +5982,14 @@
         if (latModeSel && latRatioRow) {
           latModeSel.onchange = () => {
             latRatioRow.style.display = latModeSel.value === 'ratio_5m' ? '' : 'none';
+            updateAlertGuide();
           };
         }
+        policyForm.addEventListener('input', updateAlertGuide);
+        policyForm.addEventListener('change', updateAlertGuide);
+        thresholdForm.addEventListener('input', updateAlertGuide);
+        thresholdForm.addEventListener('change', updateAlertGuide);
+        updateAlertGuide();
         policyForm.onsubmit = async e => {
           e.preventDefault();
           const fd = new FormData(e.target);
