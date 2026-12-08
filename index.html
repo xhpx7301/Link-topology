@@ -4547,6 +4547,9 @@
       });
       sameChain.forEach(push);
       otherChain.forEach(push);
+      const detectedIps = state.data?.heartbeats?.[nodeId]?.detectedIps || {};
+      push(detectedIps.ipv4);
+      push(detectedIps.ipv6);
       const rawIps = { ...(n.ips || {}), ...(n.displayIps || {}) };
       if (!n.ips && n.ip) push(n.ip);
       push(rawIps.ipv4);
@@ -4605,7 +4608,7 @@
         addressHint.textContent = preset
           ? `填写「${endpoint.name}」的探测地址。已保存 ${preset}，探测端口 ${endpoint.targetPort} 单独填写。`
           : (suggested && address === suggested && autoFillHost)
-            ? `已默认填入「${endpoint.name}」关联链路使用的地址（${candidates.length > 1 ? `共 ${candidates.length} 个可选，` : ''}可按需修改），端口单独填写。`
+            ? `已自动填入「${endpoint.name}」的探测地址（${candidates.length > 1 ? `共 ${candidates.length} 个候选，` : ''}可按需修改），端口单独填写。`
             : `填写「${endpoint.name}」供探针访问的 IP 或域名，端口单独填写。`;
         const port = probePort.valueAsNumber;
         const host = family === 'IPv6' && !address.startsWith('[') ? `[${address}]` : address;

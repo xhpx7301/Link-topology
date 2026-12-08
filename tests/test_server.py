@@ -630,7 +630,7 @@ class LinkTopologyTests(unittest.TestCase):
             "adaptiveWarnMs", "block_private_probe_targets",
             "topoLayerEdges", "syncKeyedLayer", "EMBEDDED_SNAPSHOT",
             "exportSnapshotHtml", "decodeSnapshotHash", "copySnapshotShareUrl", "buildSanitizedSnapshot",
-            "port-handle", "topoLayerWirePreview", "inferNodeProbeHosts", "hoverFocusToggleBtn",
+            "port-handle", "topoLayerWirePreview", "inferNodeProbeHosts", "hoverFocusToggleBtn", "detectedIps",
             "drawerChartSvg", "chartCrosshair", "chartTip",
         ):
             self.assertIn(token, html)
@@ -777,6 +777,13 @@ class LinkTopologyTests(unittest.TestCase):
             self.assertEqual(server.ThreadedHTTPServer.request_queue_size, 64)
             self.assertIsInstance(server._CONN_SEM, threading.BoundedSemaphore)
             self.assertGreaterEqual(server._CONN_SEM._value, 46)
+
+            server.record_heartbeat("n2", "config", "link-probe/1", "1.1.1.1")
+            adm_payload = server.compute_topology_payload("30m", is_admin=True, use_cache=False)
+            self.assertEqual(adm_payload["heartbeats"]["n2"]["detectedIps"], {"ipv4": "1.1.1.1"})
+            ro_payload = server.compute_topology_payload("30m", is_admin=False, use_cache=False)
+            self.assertNotIn("heartbeats", ro_payload)
+            self.assertNotIn("1.1.1.1", json.dumps(ro_payload))
         finally:
             httpd.shutdown()
             httpd.server_close()

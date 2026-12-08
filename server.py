@@ -769,10 +769,11 @@ def record_probe_ip(node_id: str, masked_ip: str) -> None:
             print(f"[topology] failed to save detected probe IP: {exc}", flush=True)
 
 
-def record_heartbeat(node_id: str, kind: str, agent: str = "") -> None:
+def record_heartbeat(node_id: str, kind: str, agent: str = "", client_ip: str = "") -> None:
     if not node_id:
         return
     now = int(time.time())
+    ip_changed = False
     with HB_LOCK:
         entry = NODE_HEARTBEATS.setdefault(node_id, {"lastConfigTs": 0, "lastPushTs": 0, "agent": ""})
         if kind == "config":
@@ -781,6 +782,14 @@ def record_heartbeat(node_id: str, kind: str, agent: str = "") -> None:
             entry["lastPushTs"] = now
         if agent:
             entry["agent"] = agent[:32]
+        if client_ip:
+            family = "ipv6" if ":" in client_ip else "ipv4"
+            detected = entry.setdefault("detectedIps", {})
+            if detected.get(family) != client_ip:
+                detected[family] = client_ip
+                ip_changed = True
+    if ip_changed:
+        invalidate_payload_cache()
 
 
 def hash_password(password: str, salt: str) -> str:
@@ -2730,11 +2739,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         address = self._extract_client_ip()
         return str(address) if address else str(self.client_address[0])
 
-    def _masked_probe_ip(self) -> str:
+    def _global_probe_ip(self) -> str:
         address = self._extract_client_ip()
+        if address and address.version == 6 and address.ipv4_mapped:
+            address = address.ipv4_mapped
         if address and address.is_global and not address.is_multicast:
-            return _mask_host_display(str(address))
+            return str(address)
         return ""
+
+    def _masked_probe_ip(self) -> str:
+        ip = self._global_probe_ip()
+        return _mask_host_display(ip) if ip else ""
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -2893,8 +2908,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "missing_node"})
                 return
             ua = self.headers.get("User-Agent", "")
-            record_heartbeat(node_id, "config", ua)
-            record_probe_ip(node_id, self._masked_probe_ip())
+            client_ip = self._global_probe_ip()
+            record_heartbeat(node_id, "config", ua, client_ip)
+            record_probe_ip(node_id, _mask_host_display(client_ip) if client_ip else "")
             topo = get_topology_snapshot()
             targets = []
             for l in topo["links"]:
@@ -3140,8 +3156,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 icmp_lost = max(0, min(icmp_sent, int(item.get("icmp_lost", 0))))
                 rows.append((ts, _link_probe_key(meta), ok, rtt_val, icmp_sent, icmp_lost))
             ua = self.headers.get("User-Agent", "")
+            client_ip = self._global_probe_ip()
+            masked_ip = _mask_host_display(client_ip) if client_ip else ""
             for s_id in seen_srcs:
-                record_heartbeat(s_id, "push", ua)
+                record_heartbeat(s_id, "push", ua, client_ip)
+                if masked_ip:
+                    record_probe_ip(s_id, masked_ip)
             if rows:
                 insert_samples(rows)
                 evaluate_alerts_async()
