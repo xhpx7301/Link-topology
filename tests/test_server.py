@@ -626,7 +626,7 @@ class LinkTopologyTests(unittest.TestCase):
             "adaptiveWarnMs", "block_private_probe_targets",
             "topoLayerEdges", "syncKeyedLayer", "EMBEDDED_SNAPSHOT",
             "exportSnapshotHtml", "decodeSnapshotHash", "copySnapshotShareUrl", "buildSanitizedSnapshot",
-            "port-handle", "topoLayerWirePreview",
+            "port-handle", "topoLayerWirePreview", "inferNodeProbeHosts",
             "drawerChartSvg", "chartCrosshair", "chartTip",
         ):
             self.assertIn(token, html)

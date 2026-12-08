@@ -4519,14 +4519,47 @@
       </div>`;
     }
 
-    function setupLinkProbeFields(form, nodes) {
-      const { src, dst, probeNode, probeHost, probeIpv6, probeMode, probePort, probeIcmp, method } = form.elements;
+    function inferNodeProbeHosts(nodeId, nodes, preferChain = '') {
+      const n = nodes?.[nodeId];
+      if (!n) return [];
+      const seen = new Set();
+      const out = [];
+      const push = raw => {
+        const val = String(raw || '').trim();
+        if (!val || val.includes('*') || val === 'IPv6' || val === '—' || seen.has(val)) return;
+        seen.add(val);
+        out.push(val);
+      };
+      if (n.targetHost) push(n.targetHost);
+      const allLinks = [...(state.data?.links || []), ...(state.data?.pausedReverseLinks || [])];
+      const matchesTarget = l => !l.isMirror && l.probeHost &&
+        ((l.dst === nodeId && (l.probeNode || l.src) !== nodeId) || (l.src === nodeId && l.probeNode === l.dst));
+      const sameChain = [];
+      const otherChain = [];
+      allLinks.forEach(l => {
+        if (!matchesTarget(l)) return;
+        if (preferChain && l.chain === preferChain) sameChain.push(l.probeHost);
+        else otherChain.push(l.probeHost);
+      });
+      sameChain.forEach(push);
+      otherChain.forEach(push);
+      const rawIps = { ...(n.ips || {}), ...(n.displayIps || {}) };
+      if (!n.ips && n.ip) push(n.ip);
+      push(rawIps.ipv4);
+      push(rawIps.ipv6);
+      return out;
+    }
+
+    function setupLinkProbeFields(form, nodes, { autoFillHost = false } = {}) {
+      const { src, dst, probeNode, probeHost, probeIpv6, probeMode, probePort, probeIcmp, method, chain } = form.elements;
       const addressHint = form.querySelector('#probeHostHint');
       const routeHint = form.querySelector('#probeRouteHint');
       const familyHint = form.querySelector('#probeFamilyHint');
+      const hostList = form.querySelector('#linkProbeHostOptions');
       let domainIpv6 = probeIpv6.checked;
       let tcpPort = Number(probePort.value) > 0 ? probePort.value : '443';
       let lastMode = probeMode.value, lastIpv6 = probeIpv6.checked;
+      let lastAutoHost = '';
       const sync = () => {
         const source = nodes[src.value];
         const destination = nodes[dst.value];
@@ -4534,6 +4567,18 @@
         probeNode._syncCSelect?.();
         const runner = nodes[probeNode.value] || (source.kind === 'target' ? destination : source);
         const endpoint = source.kind === 'target' || runner.id === destination.id ? source : destination;
+        const candidates = inferNodeProbeHosts(endpoint.id, nodes, chain?.value || '');
+        const suggested = candidates[0] || '';
+        if (hostList) {
+          hostList.innerHTML = candidates.map(h => `<option value="${esc(h)}"></option>`).join('');
+        }
+        if (autoFillHost) {
+          const curVal = probeHost.value.trim();
+          if (!curVal || curVal === lastAutoHost) {
+            probeHost.value = suggested;
+            lastAutoHost = suggested;
+          }
+        }
         const preset = endpoint.kind === 'target' ? endpoint.targetHost : '';
         const address = probeHost.value.trim();
         const family = literalIpFamily(address);
@@ -4555,7 +4600,9 @@
 
         addressHint.textContent = preset
           ? `填写「${endpoint.name}」的探测地址。已保存 ${preset}，探测端口 ${endpoint.targetPort} 单独填写。`
-          : `填写「${endpoint.name}」供探针访问的 IP 或域名，端口单独填写。`;
+          : (suggested && address === suggested && autoFillHost)
+            ? `已默认填入「${endpoint.name}」关联链路使用的地址（${candidates.length > 1 ? `共 ${candidates.length} 个可选，` : ''}可按需修改），端口单独填写。`
+            : `填写「${endpoint.name}」供探针访问的 IP 或域名，端口单独填写。`;
         const port = probePort.valueAsNumber;
         const host = family === 'IPv6' && !address.startsWith('[') ? `[${address}]` : address;
         const dialTarget = address && !icmpOnly && Number.isInteger(port) && port >= 1 && port <= 65535
@@ -4571,7 +4618,7 @@
       };
       form.addEventListener('change', e => {
         if (e.target === probeIpv6) domainIpv6 = probeIpv6.checked;
-        if ([src, dst, probeNode, probeMode, probePort, probeIpv6].includes(e.target)) sync();
+        if ([src, dst, probeNode, probeMode, probePort, probeIpv6, chain].includes(e.target)) sync();
       });
       probeHost.addEventListener('input', sync);
       sync();
@@ -4736,7 +4783,7 @@
       drawer.querySelector('#cancelLinkEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openLinkDrawer(l);
       drawer.querySelector('#delLinkBtn').onclick = e => openLinkDeleteDialog(l, e.currentTarget, true);
       const form = document.getElementById('linkEditForm');
-      setupLinkProbeFields(form, nodes);
+      setupLinkProbeFields(form, nodes, { autoFillHost: false });
       setupLinkAlertModeFields(form);
       form.onsubmit = async e => {
         e.preventDefault();
@@ -4798,7 +4845,8 @@
           <div class="form-row2">
             <div class="field">
               <label for="linkProbeHost">被探测地址（IP 或域名）</label>
-              <input id="linkProbeHost" name="probeHost" class="input mono" placeholder="如：198.51.100.10 或 ddns.example.com" aria-describedby="probeHostHint" required />
+              <input id="linkProbeHost" name="probeHost" list="linkProbeHostOptions" class="input mono" placeholder="如：198.51.100.10 或 ddns.example.com" aria-describedby="probeHostHint" required />
+              <datalist id="linkProbeHostOptions"></datalist>
               <div id="probeHostHint" class="field-hint link-probe-hint"></div>
             </div>
             ${renderLinkProbePort()}
@@ -4879,7 +4927,7 @@
           if (sourceLink[field] != null) form.elements[field].checked = sourceLink[field];
         }
       }
-      setupLinkProbeFields(form, nodes);
+      setupLinkProbeFields(form, nodes, { autoFillHost: !sourceLink || !sourceLink.probeHost });
       setupLinkAlertModeFields(form);
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
       drawer.querySelector('#cancelAddLinkBtn').onclick = closeDrawer;
