@@ -2053,7 +2053,7 @@
     }
     const nodeRoleColor = n => {
       const r = String(n?.role || '');
-      if (n?.kind === 'target' || r.includes('监测') || r.includes('测速')) return 'var(--entry)';
+      if (n?.kind === 'target' || r.includes('客户端') || r.includes('监测') || r.includes('测速')) return 'var(--entry)';
       if (n?.entry || r.includes('入口') || r.includes('CDT')) return 'var(--primary)';
       if (r.includes('IX') || r.includes('中转') || r.includes('传输')) return 'color-mix(in srgb, var(--primary) 50%, var(--ok))';
       if (r.includes('落地')) return 'color-mix(in srgb, var(--ok) 72%, var(--fg))';
@@ -4006,7 +4006,7 @@
     function updateNodeIpDisplay(form) {
       const isTarget = form.elements.kind.value === 'target';
       form.querySelector('#nodeIpHint').textContent = isTarget
-        ? '仅用于脱敏展示。直接填 IP 的监测点可自动生成，域名监测点可填写已核对的地址。'
+        ? '仅用于脱敏展示。直接填 IP 的客户端可自动生成，域名客户端可填写已核对的地址。'
         : '输入的地址会自动脱敏。留空使用探针同步时记录的同族公网出口。';
     }
 
@@ -4042,12 +4042,12 @@
           <label for="nodeKind">节点类型</label>
           <select name="kind" id="nodeKind" class="select">
             <option value="server" ${isTarget ? '' : 'selected'}>普通 VPS 节点</option>
-            <option value="target" ${isTarget ? 'selected' : ''}>国内 / 公共监测点</option>
+            <option value="target" ${isTarget ? 'selected' : ''}>国内 / 公共客户端</option>
           </select>
         </div>
         <div id="nodeTargetFields" class="form-grid ${isTarget ? '' : 'hidden'}">
           <div class="field">
-            <label for="nodeTargetHost">真实监测点 IP / 域名</label>
+            <label for="nodeTargetHost">真实客户端 IP / 域名</label>
             <input name="targetHost" id="nodeTargetHost" class="input mono" value="${esc(node?.targetHost || '')}" maxlength="128" placeholder="例如 203.0.113.8、[2001:db8::8] 或 ping.example.com" spellcheck="false" />
             <div class="field-hint">此地址仅用于探测。填写 IP 时会自动识别 IPv4 或 IPv6。</div>
           </div>
@@ -4075,7 +4075,7 @@
           <div class="field">
             <div id="nodeProbeVpsLabel">选择执行反向探测的 VPS（可选）</div>
             <div class="field-hint" id="nodeTargetChainHint"></div>
-            ${node ? '<div class="field-hint">取消勾选会暂停该 VPS 对当前监测点的链路。重新勾选可恢复原链路的配置和历史。</div>' : ''}
+            ${node ? '<div class="field-hint">取消勾选会暂停该 VPS 对当前客户端的链路。重新勾选可恢复原链路的配置和历史。</div>' : ''}
             ${vps.length ? `<div role="group" aria-labelledby="nodeProbeVpsLabel" style="display:flex;gap:8px;flex-wrap:wrap">${vps.map(n => `
               <label class="chain-chip probe-node-chip" title="${esc(n.id)}">
                 <input type="checkbox" name="bindNodes" value="${esc(n.id)}" ${active.has(n.id) ? 'checked' : ''} />${flagHtml(n.flag)}<span>${esc(n.name)}</span>
@@ -4095,7 +4095,7 @@
         const tcp = targetMode.value === 'tcp';
         const family = literalIpFamily(targetHost.value);
         if (isNew && kind.value !== lastKind) {
-          if (role.value === (isTarget ? '落地' : '监测点')) role.value = isTarget ? '监测点' : '落地';
+          if (role.value === (isTarget ? '落地' : '客户端')) role.value = isTarget ? '客户端' : '落地';
           if (col.value === (isTarget ? '3' : String(TEST_POINT_COLUMN))) {
             col.value = isTarget ? String(TEST_POINT_COLUMN) : '3';
             col._syncCSelect?.();
@@ -4149,7 +4149,7 @@
 
     function renderNodeColumnOptions(selectedColumn) {
       const columns = [
-        [TEST_POINT_COLUMN, '监测点（入口前）'], [0, '第 1 列（入口）'], [1, '第 2 列（专线/传输）'],
+        [TEST_POINT_COLUMN, '客户端（入口前）'], [0, '第 1 列（入口）'], [1, '第 2 列（专线/传输）'],
         [2, '第 3 列（中转）'], [3, '第 4 列（落地）'], [4, '第 5 列（二次落地）'],
       ];
       return columns.map(([col, label]) => `<option value="${col}" ${selectedColumn === col ? 'selected' : ''}>${label}</option>`).join('');
@@ -4326,7 +4326,7 @@
             ...readNodeTargetFields(e.target, fd),
             bindNodes: fd.getAll('bindNodes'),
           });
-          showToast(res.createdLinks ? `监测点已创建，已生成 ${res.createdLinks} 条反向链路` : '节点已创建');
+          showToast(res.createdLinks ? `客户端已创建，已生成 ${res.createdLinks} 条反向链路` : '节点已创建');
           closeDrawer();
           await fetchData();
         } catch (err) { showToast(err.message, 'err'); }
@@ -5320,7 +5320,7 @@
           return `<tr role="row">
             <td role="cell"><div class="admin-row-name">${flagHtml(n.flag)}<span>${esc(n.name)}</span></div></td>
             <td role="cell" data-label="节点 ID" class="mono" style="color:var(--muted)">${esc(n.id)}</td>
-            <td role="cell" data-label="角色">${isTarget ? `公共监测点 · ${n.targetHost ? (n.targetIpv6 ? 'IPv6' : 'IPv4') : '待配置'}` : esc(n.role)}</td>
+            <td role="cell" data-label="角色">${isTarget ? `公共客户端 · ${n.targetHost ? (n.targetIpv6 ? 'IPv6' : 'IPv4') : '待配置'}` : esc(n.role)}</td>
             <td role="cell" data-label="脱敏 IP">${nodeIpHtml(n) || '—'}</td>
             <td role="cell" data-label="探针任务">${isTarget ? '—' : `${outCnt} 条任务`}</td>
             <td role="cell" data-label="探针状态">${stBadge} ${n.alertEnabled === false ? '<span class="mute-tag">静音</span>' : ''}</td>

@@ -383,7 +383,7 @@ def _resolve_link_probe_node(nodes: dict, src: str, dst: str, requested: str) ->
     if nodes[src].get("kind") != "target":
         return ""
     if nodes[dst].get("kind") == "target":
-        raise ValueError("两端均为公共监测点，请指定一台 VPS 执行探测")
+        raise ValueError("两端均为公共客户端，请指定一台 VPS 执行探测")
     return dst
 
 
@@ -507,7 +507,7 @@ def _node_column(value: object, default: int) -> int:
 
 def _node_role(value: object, default: str) -> str:
     role = str(value).strip()[:24] or default
-    return "监测点" if role == "测速点" else role
+    return "客户端" if role in ("测速点", "监测点") else role
 
 
 def _normalize_topology(data: dict) -> dict:
@@ -556,7 +556,7 @@ def _normalize_topology(data: dict) -> dict:
         if "all" not in chains_clean:
             chains_clean.insert(0, "all")
         role_str = _node_role(n.get("role", ""), "节点")
-        kind = str(n.get("kind", "target" if role_str == "监测点" else "server")).strip().lower()
+        kind = str(n.get("kind", "target" if role_str == "客户端" else "server")).strip().lower()
         if kind not in ("server", "target"):
             kind = "server"
         default_col = TEST_POINT_COLUMN if kind == "target" and not legacy_layout else 0
@@ -3659,7 +3659,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if enable_vps or pause_vps:
                     if eff_kind != "target" or any(v == nid or v not in nodes or nodes[v].get("kind") == "target"
                                                    for v in enable_vps + pause_vps):
-                        self._send_json(400, {"ok": False, "error": "请重新选择执行反向探测的 VPS，所选节点已删除或已变为监测点"})
+                        self._send_json(400, {"ok": False, "error": "请重新选择执行反向探测的 VPS，所选节点已删除或已变为客户端"})
                         return
                 settings = None
                 display_ips = node["displayIps"]
@@ -3672,7 +3672,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if eff_kind == "target":
                     converting = old_kind != "target"
                     if converting and any(not l.get("mirror_of") and (l.get("probeNode") or l["src"]) == nid for l in links):
-                        self._send_json(400, {"ok": False, "error": "请先迁移由此 VPS 执行的探测任务，再切换为公共监测点"})
+                        self._send_json(400, {"ok": False, "error": "请先迁移由此 VPS 执行的探测任务，再切换为公共客户端"})
                         return
                     if converting or any(key in body for key in TARGET_FIELDS):
                         try:
@@ -3681,13 +3681,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             self._send_json(400, {"ok": False, "error": str(exc)})
                             return
                     if enable_vps and not (settings or node).get("targetHost"):
-                        self._send_json(400, {"ok": False, "error": "请先填写真实监测点 IP 或域名"})
+                        self._send_json(400, {"ok": False, "error": "请先填写真实客户端 IP 或域名"})
                         return
                 settings_changed = settings is not None and any(node.get(key) != value for key, value in settings.items())
                 node["kind"] = eff_kind
                 node["name"] = name
                 node["flag"] = flag
-                node["role"] = _node_role(body.get("role", node["role"]), "监测点" if eff_kind == "target" else "节点")
+                node["role"] = _node_role(body.get("role", node["role"]), "客户端" if eff_kind == "target" else "节点")
                 node["sub"] = str(body.get("sub", node["sub"])).strip()[:80]
                 old_col = node["col"]
                 col = _node_column(body.get("col"), old_col)
@@ -3809,7 +3809,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self._send_json(409, {"ok": False, "error": f"节点 ID '{nid}' 已存在"})
                     return
                 if any(dst_id not in nodes or nodes[dst_id].get("kind") == "target" for dst_id in bind_nodes):
-                    self._send_json(400, {"ok": False, "error": "请重新选择执行反向探测的 VPS，所选节点已删除或已变为监测点"})
+                    self._send_json(400, {"ok": False, "error": "请重新选择执行反向探测的 VPS，所选节点已删除或已变为客户端"})
                     return
                 valid_all = {"all"} | {c["id"] for c in topology["chains"]}
                 ch_raw = body.get("chains") if isinstance(body.get("chains"), list) else ["all"]
@@ -3821,7 +3821,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "name": name,
                     "kind": kind,
                     "flag": flag,
-                    "role": _node_role(body.get("role", ""), "监测点" if kind == "target" else "落地"),
+                    "role": _node_role(body.get("role", ""), "客户端" if kind == "target" else "落地"),
                     "sub": str(body.get("sub", "")).strip()[:80],
                     **_node_ip_fields(ips, display_ips),
                     "col": col,

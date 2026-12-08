@@ -593,7 +593,8 @@ class LinkTopologyTests(unittest.TestCase):
         topology = server._normalize_topology({
             "nodes": {
                 "legacy": {"role": "测速点", "targetHost": "192.0.2.8"},
-                "current": {"role": "监测点"},
+                "prev": {"role": "监测点", "targetHost": "192.0.2.9"},
+                "current": {"role": "客户端"},
                 "explicit-server": {"kind": "server", "role": "测速点"},
                 "custom": {"kind": "target", "role": "省网探测"},
             },
@@ -601,8 +602,11 @@ class LinkTopologyTests(unittest.TestCase):
         })
         nodes = topology["nodes"]
         self.assertEqual((nodes["legacy"]["kind"], nodes["legacy"]["role"], nodes["legacy"]["targetHost"]),
-                         ("target", "监测点", "192.0.2.8"))
+                         ("target", "客户端", "192.0.2.8"))
+        self.assertEqual((nodes["prev"]["kind"], nodes["prev"]["role"], nodes["prev"]["targetHost"]),
+                         ("target", "客户端", "192.0.2.9"))
         self.assertEqual(nodes["current"]["kind"], "target")
+        self.assertEqual(nodes["current"]["role"], "客户端")
         self.assertEqual(nodes["explicit-server"]["kind"], "server")
         self.assertEqual(nodes["custom"]["role"], "省网探测")
 
