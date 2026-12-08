@@ -2499,7 +2499,8 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     PROBE_USER="link-probe"
     PROBE_GROUP="$(id -gn link-probe)"
     PROBE_GID="$(id -g link-probe)"
-    chown "$PROBE_USER:$PROBE_GROUP" "$CFG_FILE"
+    chown "root:$PROBE_GROUP" "$CFG_FILE"
+    chmod 640 "$CFG_FILE"
     chown -R "$PROBE_USER:$PROBE_GROUP" /var/cache/link-probe
     if [ -r /proc/sys/net/ipv4/ping_group_range ] && command -v sysctl >/dev/null 2>&1; then
       read -r CUR_LO CUR_HI < /proc/sys/net/ipv4/ping_group_range 2>/dev/null || {{ CUR_LO=1; CUR_HI=0; }}
