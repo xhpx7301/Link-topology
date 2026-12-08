@@ -622,6 +622,7 @@ class LinkTopologyTests(unittest.TestCase):
             "showSideDrawer(`node:${nodeId}`)", "showSideDrawer(`link:${l.id}`)",
             "showDrawer('edit-node')", "showDrawer('add-node')",
             "showDrawer('edit-link')", "showDrawer('add-link')",
+            "routeRailPanel", "computeEndToEndRoutes", "renderRouteRail", "routeRailToggleBtn",
             "adaptiveWarnMs", "block_private_probe_targets",
             "topoLayerEdges", "syncKeyedLayer", "EMBEDDED_SNAPSHOT",
             "exportSnapshotHtml", "decodeSnapshotHash", "copySnapshotShareUrl", "buildSanitizedSnapshot",
