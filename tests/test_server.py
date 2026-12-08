@@ -1,4 +1,6 @@
 import hashlib
+import importlib.util
+import ipaddress
 import json
 import os
 import re
@@ -620,6 +622,10 @@ class LinkTopologyTests(unittest.TestCase):
             "showSideDrawer(`node:${nodeId}`)", "showSideDrawer(`link:${l.id}`)",
             "showDrawer('edit-node')", "showDrawer('add-node')",
             "showDrawer('edit-link')", "showDrawer('add-link')",
+            "routeRailPanel", "computeEndToEndRoutes", "renderRouteRail", "routeRailToggleBtn",
+            "adaptiveWarnMs", "block_private_probe_targets",
+            "topoLayerEdges", "syncKeyedLayer", "EMBEDDED_SNAPSHOT",
+            "exportSnapshotHtml", "decodeSnapshotHash", "copySnapshotShareUrl", "buildSanitizedSnapshot",
         ):
             self.assertIn(token, html)
 
@@ -628,6 +634,142 @@ class LinkTopologyTests(unittest.TestCase):
         symbols = re.findall(r'<symbol id="flag-([A-Z]{2})" viewBox="0 0 24 16"', html)
         self.assertEqual(len(symbols), len(server.VALID_FLAGS))
         self.assertEqual(set(symbols), server.VALID_FLAGS)
+
+    def test_adaptive_baseline_p20_iqr_and_alerts(self) -> None:
+        now = int(time.time())
+        base_samples = [19.0, 20.0, 20.0, 21.0, 21.0, 22.0, 20.5, 19.5, 20.0, 21.0]
+        bl = server._compute_adaptive_baseline(base_samples)
+        self.assertIsNotNone(bl)
+        self.assertAlmostEqual(bl["base"], 19.5, places=1)
+        self.assertGreater(bl["warnMs"], bl["base"])
+        self.assertGreater(bl["errMs"], bl["warnMs"])
+        self.assertLessEqual(bl["errMs"], 1000.0)
+
+        p = server.get_alert_policy({"alert": {"latency_min_samples": 3}})
+        meta_adaptive = {"warnMs": 200, "errMs": 400, "alertMode": "adaptive"}
+        self.assertEqual(server.classify_link(meta_adaptive, 22.0, [21.0, 22.0, 23.0], 0, 0.0, 10, 0.0, 30, False, True, p, baseline=bl)[0], "ok")
+        self.assertEqual(server.classify_link(meta_adaptive, 36.0, [34.0, 36.0, 38.0], 0, 0.0, 10, 0.0, 30, False, True, p, baseline=bl)[0], "warning")
+        self.assertEqual(server.classify_link(meta_adaptive, 50.0, [48.0, 50.0, 52.0], 0, 0.0, 10, 0.0, 30, False, True, p, baseline=bl)[0], "error")
+        self.assertEqual(server.classify_link(meta_adaptive, 1050.0, [21.0, 22.0, 1050.0], 0, 0.0, 10, 0.0, 30, False, True, p, baseline=bl)[0], "error")
+        # Fallback to configured thresholds when baseline is None
+        self.assertEqual(server.classify_link(meta_adaptive, 50.0, [48.0, 50.0, 52.0], 0, 0.0, 10, 0.0, 30, False, True, p, baseline=None)[0], "ok")
+
+        server.save_config({"alert": {"enabled": True, "fail_streak": 1, "recover_streak": 1, "node_offline_seconds": 0}})
+        with server.TOPO_LOCK:
+            server._save_topology_unlocked(server._normalize_topology({
+                "nodes": {"n1": {"name": "N1"}, "n2": {"name": "N2"}},
+                "links": [{"id": "adap", "src": "n1", "dst": "n2", "warnMs": 200, "errMs": 400, "alertMode": "adaptive"}],
+            }))
+        rows = [(now - 3600 + i * 30, "adap", 1, 20.0 + (i % 3), 3, 0) for i in range(10)]
+        rows += [(now - 90, "adap", 1, 55.0, 3, 0), (now - 60, "adap", 1, 56.0, 3, 0), (now - 30, "adap", 1, 57.0, 3, 0)]
+        server.insert_samples(rows)
+        payload = server.compute_topology_payload("30m", is_admin=True, use_cache=False)
+        lk = payload["links"][0]
+        self.assertEqual(lk["baselineMode"], "6h")
+        self.assertEqual(lk["status"], "error")
+        self.assertLess(lk["adaptiveErrMs"], 60.0)
+        dispatched = []
+        server.dispatch_alert = lambda title, fields, **kw: dispatched.append((title, fields)) or {}
+        server._evaluate_alerts()
+        self.assertEqual(len(dispatched), 1)
+        self.assertTrue(any("自适应基线" in val for _, _, val, _ in dispatched[0][1]))
+
+    def test_ssrf_guardrails_etag_304_and_install_sandbox(self) -> None:
+        for bad_ip in ("127.0.0.1", "10.0.0.1", "172.16.1.1", "192.168.1.1", "169.254.169.254",
+                       "100.64.1.1", "::1", "::ffff:127.0.0.1", "64:ff9b::1.2.3.4", "2002:7f00:0001::1"):
+            self.assertTrue(server.is_forbidden_ip(ipaddress.ip_address(bad_ip)), bad_ip)
+        for good_ip in ("1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"):
+            self.assertFalse(server.is_forbidden_ip(ipaddress.ip_address(good_ip)), good_ip)
+
+        cfg = {
+            "listen_host": "127.0.0.1",
+            "listen_port": 0,
+            "push_token": "tok-ssrf-1234",
+            "session_secret": "sec-ssrf-5678",
+            "web_username": "admin",
+            "web_password_salt": "salt",
+            "web_password_hash": server.hash_password("pass1234", "salt"),
+            "public_readonly": False,
+            "block_private_probe_targets": True,
+        }
+        server.save_config(cfg)
+        with server.TOPO_LOCK:
+            server._save_topology_unlocked(server._normalize_topology({
+                "chains": [{"id": "c1", "name": "C1"}],
+                "nodes": {"n1": {"name": "N1"}, "n2": {"name": "N2"}},
+                "links": [],
+            }))
+        httpd = server.ThreadedHTTPServer(("127.0.0.1", 0), server.Handler)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/login",
+                data=json.dumps({"username": "admin", "password": "pass1234"}).encode(),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                cookie = resp.headers.get("Set-Cookie", "").split(";")[0]
+                self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(resp.headers.get("Referrer-Policy"), "no-referrer")
+                self.assertEqual(resp.headers.get("X-Frame-Options"), "SAMEORIGIN")
+                self.assertIn("default-src 'self'", resp.headers.get("Content-Security-Policy", ""))
+
+            for bad_host in ("127.0.0.1", "10.2.0.1", "100.64.0.1", "[::ffff:127.0.0.1]", "localhost"):
+                bad_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/topology/link/add",
+                    data=json.dumps({"id": "bad-lk", "src": "n1", "dst": "n2", "chain": "c1", "probeHost": bad_host}).encode(),
+                    method="POST",
+                    headers={"Content-Type": "application/json", "Cookie": cookie},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(bad_req, timeout=5)
+                self.assertEqual(ctx.exception.code, 400)
+
+            good_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/topology/link/add",
+                data=json.dumps({"id": "pub-lk", "src": "n1", "dst": "n2", "chain": "c1",
+                                 "probeHost": "1.1.1.1", "alertMode": "adaptive"}).encode(),
+                method="POST",
+                headers={"Content-Type": "application/json", "Cookie": cookie},
+            )
+            with urllib.request.urlopen(good_req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+
+            # ETag / 304 on /api/probe/config (JSON & TSV) and probe client cache reuse
+            spec = importlib.util.spec_from_file_location("link_probe_mod", ROOT / "probe" / "link-probe.py")
+            probe_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(probe_mod)
+            orig_cache_path = probe_mod.CACHE_PATH
+            probe_mod.CACHE_PATH = self.tmp / "probe-cache.json"
+            try:
+                probe_cfg = {"node_id": "n1", "server_url": f"http://127.0.0.1:{port}", "push_token": "tok-ssrf-1234"}
+                push_url, targets = probe_mod.fetch_cloud_targets(probe_cfg)
+                self.assertEqual(push_url, f"https://127.0.0.1:{port}/api/push")
+                self.assertEqual(len(targets), 1)
+                cached_obj = json.loads(probe_mod.CACHE_PATH.read_text(encoding="utf-8"))
+                self.assertTrue(cached_obj.get("etag"))
+
+                with self.assertRaises(urllib.error.HTTPError) as ctx_304:
+                    urllib.request.urlopen(urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/probe/config?node=n1",
+                        headers={"Authorization": "Bearer tok-ssrf-1234", "If-None-Match": cached_obj["etag"]},
+                    ), timeout=5)
+                self.assertEqual(ctx_304.exception.code, 304)
+
+                # Probe fetch_cloud_targets transparently handles 304
+                _, targets_304 = probe_mod.fetch_cloud_targets(probe_cfg)
+                self.assertEqual(targets_304, targets)
+            finally:
+                probe_mod.CACHE_PATH = orig_cache_path
+
+            script = server.build_install_script("probe", "n1", 18707, f"http://127.0.0.1:{port}", "9999999999", "sig", cfg)
+            for expected in ("BLOCK_PRIVATE=\"1\"", "link-probe", "ping_group_range", "NoNewPrivileges=yes", "ProtectSystem=strict"):
+                self.assertIn(expected, script)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 if __name__ == "__main__":

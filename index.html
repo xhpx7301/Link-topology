@@ -266,6 +266,64 @@
       .topology-workspace:has(.layout-settings-panel:not(.hidden)) {
         display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 27vw, 350px); align-items: start; gap: 12px;
       }
+      .topology-workspace:has(.layout-settings-panel:not(.hidden)) .route-rail-panel { display: none; }
+    }
+    @media (min-width: 1120px) {
+      .topology-workspace:has(.route-rail-panel:not(.hidden)) {
+        display: grid; grid-template-columns: minmax(0, 1fr) 316px; align-items: stretch; gap: 12px;
+      }
+    }
+    .route-rail-panel {
+      display: flex; flex-direction: column; min-width: 0; max-height: 540px;
+      border-radius: 16px; border: 1px solid var(--border); background: var(--card); overflow: hidden;
+    }
+    @media (max-width: 1119px) {
+      .route-rail-panel { margin-top: 12px; max-height: 360px; }
+    }
+    .route-rail-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 11px 14px; border-bottom: 1px solid var(--border);
+      background: color-mix(in srgb, var(--surface) 72%, var(--card));
+    }
+    .route-rail-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+    .route-rail-filters {
+      display: flex; align-items: center; gap: 5px; padding: 8px 12px;
+      border-bottom: 1px solid var(--border); overflow-x: auto; white-space: nowrap; flex-shrink: 0;
+    }
+    .route-rail-filters .filter-pill { padding: 4px 9px; font-size: 11px; }
+    .route-rail-list {
+      flex: 1; min-height: 0; overflow-y: auto; padding: 8px;
+      display: flex; flex-direction: column; gap: 7px;
+    }
+    .route-rail-item {
+      width: 100%; text-align: left; border-radius: 11px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--fg); padding: 9px 11px; cursor: pointer;
+      display: flex; flex-direction: column; gap: 5px; transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .route-rail-item:hover { border-color: var(--primary); }
+    .route-rail-item.selected {
+      border-color: var(--primary);
+      background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+    }
+    .route-rail-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .route-rail-path {
+      font-size: 12px; font-weight: 600; line-height: 1.35; min-width: 0;
+      display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+    }
+    .route-rail-ms { font-size: 13px; font-weight: 700; flex-shrink: 0; white-space: nowrap; }
+    .route-seg-bar {
+      display: flex; gap: 2px; height: 6px; border-radius: 99px;
+      overflow: hidden; background: color-mix(in srgb, var(--border) 60%, transparent);
+    }
+    .route-seg-bar span { height: 100%; min-width: 5px; border-radius: 2px; }
+    .route-rail-sub {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-size: 11px; color: var(--muted);
+    }
+    .route-fastest {
+      padding: 1px 6px; border-radius: 99px; font-size: 10px; font-weight: 600;
+      color: var(--ok); background: color-mix(in srgb, var(--ok) 15%, var(--surface));
+      border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
     }
     @media (min-width: 900px) and (max-width: 1130px) {
       .layout-settings-panel { top: 110px; max-height: calc(100dvh - 122px); }
@@ -1261,6 +1319,8 @@
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <button id="flowToggleBtn" class="btn active">流动动效</button>
             <button id="curveToggleBtn" class="btn active">平滑流线</button>
+            <button id="routeRailToggleBtn" class="btn active">路线总览</button>
+            <button id="exportSnapshotBtn" class="btn hidden" title="导出脱敏后的离线交互式 HTML 快照">导出快照</button>
             <button id="targetToggleBtn" class="btn">显示 IP 与端口</button>
             <select id="latencyLabelMode" class="select">
               <option value="spread">延迟 · 自动错开</option>
@@ -1297,6 +1357,7 @@
         </div>
       </section>
       <aside id="layoutSettingsPanel" class="layout-settings-panel hidden" aria-labelledby="layoutSettingsTitle"></aside>
+      <aside id="routeRailPanel" class="route-rail-panel" aria-label="端到端路线总览"></aside>
       </div>
 
       <section style="display:flex;flex-direction:column;gap:10px;">
@@ -1413,6 +1474,8 @@
   <div id="toast" class="toast" role="status"></div>
 
   <script>
+    const INITIAL_PAGE_HTML = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+    /*__OFFLINE_SNAPSHOT_START__*/const EMBEDDED_SNAPSHOT = null;/*__OFFLINE_SNAPSHOT_END__*/
     const actionDialog = document.getElementById('actionDialog');
     const detailDialog = document.getElementById('detailDialog');
     const sideDrawer = document.getElementById('sideDetailDrawer');
@@ -1464,6 +1527,7 @@
       searchTimer: null,
       isAdmin: false,
       publicReadonly: false,
+      snapshotMode: false,
       editMode: false,
       alignmentGuides: true,
       editingForm: false,
@@ -1483,6 +1547,10 @@
       draftLayout: Object.create(null),
       selectedNode: null,
       selectedLink: null,
+      selectedRouteKey: null,
+      routeRailEntryFilter: 'all',
+      showRouteRail: localStorage.getItem('lm_route_rail') !== '0',
+      cachedRoutes: [],
       focusLinks: new Set(),
       detailFilter: 'all', // all | abnormal | loss | muted
       detailChain: 'all',
@@ -1740,17 +1808,173 @@
       return results;
     }
 
+    function computeEndToEndRoutes(links) {
+      const nodes = (state.data && state.data.nodes) || {};
+      const outMap = new Map();
+      const inSet = new Set();
+      links.forEach(l => {
+        if (!nodes[l.src] || !nodes[l.dst]) return;
+        if (!outMap.has(l.src)) outMap.set(l.src, []);
+        outMap.get(l.src).push(l);
+        inSet.add(l.dst);
+      });
+      const roots = [...outMap.keys()].filter(id => !inSet.has(id));
+      const routes = [];
+      const rank = { error: 3, warning: 2, unknown: 1, observing: 0, ok: 0 };
+      const dfs = (cur, nodeIds, pathLinks, seen) => {
+        if (routes.length >= 120) return;
+        const outs = (outMap.get(cur) || []).filter(l => !seen.has(l.dst));
+        if (!outs.length) {
+          if (!pathLinks.length) return;
+          let total = 0;
+          let valid = true;
+          let worst = 'ok';
+          const segs = [];
+          pathLinks.forEach((lk, i) => {
+            if ((rank[lk.status] || 0) > (rank[worst] || 0)) worst = lk.status;
+            if (lk.isMirror) return;
+            const prev = i > 0 ? pathLinks[i - 1] : null;
+            if (isEmbeddedReverseHop(prev, lk)) return;
+            const measured = lk.current !== null && lk.current !== undefined && lk.status !== 'unknown';
+            const rtt = measured ? Number(lk.current) : null;
+            if (!measured) valid = false;
+            else total += rtt;
+            segs.push({
+              link: lk,
+              rtt,
+              color: lk.status === 'error' ? 'var(--err)' : lk.status === 'warning' ? 'var(--warn)' : measured ? rttColor(lk) : 'var(--muted)',
+              label: `${nodes[lk.src]?.name || lk.src} → ${nodes[lk.dst]?.name || lk.dst}`,
+            });
+          });
+          if (!segs.length) return;
+          routes.push({
+            key: pathLinks.map(l => l.id).join('|'),
+            rootId: nodeIds[0],
+            leafId: nodeIds[nodeIds.length - 1],
+            nodeIds,
+            linkIds: pathLinks.map(l => l.id),
+            segs,
+            total: valid ? Math.round(total * 10) / 10 : null,
+            worstStatus: worst,
+          });
+          return;
+        }
+        outs.forEach(l => {
+          const ns = new Set(seen); ns.add(l.dst);
+          dfs(l.dst, [...nodeIds, l.dst], [...pathLinks, l], ns);
+        });
+      };
+      roots.forEach(r => dfs(r, [r], [], new Set([r])));
+      routes.sort((a, b) => {
+        const aOk = a.total !== null && a.worstStatus !== 'error' ? 0 : 1;
+        const bOk = b.total !== null && b.worstStatus !== 'error' ? 0 : 1;
+        if (aOk !== bOk) return aOk - bOk;
+        if (a.total !== null && b.total !== null) return a.total - b.total;
+        if (a.total !== null) return -1;
+        if (b.total !== null) return 1;
+        return a.key.localeCompare(b.key);
+      });
+      return routes;
+    }
+
+    function renderRouteRail(links) {
+      const panel = document.getElementById('routeRailPanel');
+      if (!panel) return;
+      const layoutOpen = !layoutSettingsPanel.classList.contains('hidden');
+      const hidden = state.editMode || !state.showRouteRail || layoutOpen;
+      panel.classList.toggle('hidden', hidden);
+      if (hidden) return;
+      const nodes = (state.data && state.data.nodes) || {};
+      const routes = computeEndToEndRoutes(links);
+      state.cachedRoutes = routes;
+      if (state.selectedRouteKey && !routes.some(r => r.key === state.selectedRouteKey)) {
+        state.selectedRouteKey = null;
+      }
+      const rootIds = [...new Set(routes.map(r => r.rootId))];
+      if (state.routeRailEntryFilter !== 'all' && !rootIds.includes(state.routeRailEntryFilter)) {
+        state.routeRailEntryFilter = 'all';
+      }
+      const shown = state.routeRailEntryFilter === 'all'
+        ? routes
+        : routes.filter(r => r.rootId === state.routeRailEntryFilter);
+      const fastestKey = shown.find(r => r.total !== null && r.worstStatus !== 'error')?.key || '';
+      const filterBar = rootIds.length > 1
+        ? `<div class="route-rail-filters">
+            <button type="button" class="filter-pill ${state.routeRailEntryFilter === 'all' ? 'active' : ''}" data-rail-entry="all">全部入口</button>
+            ${rootIds.map(id => `<button type="button" class="filter-pill ${state.routeRailEntryFilter === id ? 'active' : ''}" data-rail-entry="${esc(id)}">${esc(nodes[id]?.name || id)}</button>`).join('')}
+          </div>`
+        : '';
+      const listHtml = shown.length ? shown.map(r => {
+        const isSel = state.selectedRouteKey === r.key;
+        const isFast = r.key === fastestKey;
+        const msTxt = r.total !== null ? `${r.total.toFixed(1)} ms` : (r.worstStatus === 'error' ? '异常' : '等待');
+        const msCol = r.worstStatus === 'error' ? 'var(--err)' : r.worstStatus === 'warning' ? 'var(--warn)' : r.total !== null ? 'var(--ok)' : 'var(--muted)';
+        const sumMeasured = r.segs.reduce((acc, s) => acc + (s.rtt !== null ? Math.max(1, s.rtt) : 10), 0) || 1;
+        const barHtml = r.segs.map(s => {
+          const w = Math.max(8, Math.round(((s.rtt !== null ? Math.max(1, s.rtt) : 10) / sumMeasured) * 100));
+          const tip = `${s.label}: ${s.rtt !== null ? s.rtt + ' ms' : '未就绪'}`;
+          return `<span style="width:${w}%;background:${s.color}" title="${esc(tip)}"></span>`;
+        }).join('');
+        const pathNames = r.nodeIds.map((nid, idx) => {
+          const nd = nodes[nid];
+          const f = idx === 0 || idx === r.nodeIds.length - 1 ? flagHtml(nd?.flag) : '';
+          return `${f}<span>${esc(nd?.name || nid)}</span>`;
+        }).join('<span style="color:var(--muted)">→</span>');
+        const breakdown = r.segs.map(s => s.rtt !== null ? `${s.rtt}ms` : '--').join(' + ');
+        return `<button type="button" class="route-rail-item ${isSel ? 'selected' : ''}" data-route-key="${esc(r.key)}">
+          <div class="route-rail-top">
+            <div class="route-rail-path">${pathNames}</div>
+            <span class="route-rail-ms mono" style="color:${msCol}">${msTxt}</span>
+          </div>
+          <div class="route-seg-bar">${barHtml}</div>
+          <div class="route-rail-sub">
+            <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(breakdown)}</span>
+            ${isFast ? '<span class="route-fastest">最快</span>' : `<span>${r.segs.length} 跳</span>`}
+          </div>
+        </button>`;
+      }).join('') : '<div class="empty-box" style="margin:6px">暂无完整端到端路线</div>';
+
+      panel.innerHTML = `
+        <div class="route-rail-head">
+          <span class="route-rail-title">路线总览 <span class="pill mono" style="padding:1px 7px;font-size:11px">${shown.length}</span></span>
+          ${state.selectedRouteKey ? '<button type="button" id="railClearBtn" class="btn sm">恢复全局</button>' : '<span class="field-hint">点击路线高亮</span>'}
+        </div>
+        ${filterBar}
+        <div class="route-rail-list">${listHtml}</div>
+      `;
+      const clr = panel.querySelector('#railClearBtn');
+      if (clr) clr.onclick = () => { state.selectedRouteKey = null; renderAll(); };
+      panel.querySelectorAll('[data-rail-entry]').forEach(btn => {
+        btn.onclick = () => {
+          state.routeRailEntryFilter = btn.dataset.railEntry || 'all';
+          renderRouteRail(links);
+        };
+      });
+      panel.querySelectorAll('[data-route-key]').forEach(btn => {
+        btn.onclick = () => {
+          const rk = btn.dataset.routeKey;
+          state.selectedNode = null;
+          state.selectedLink = null;
+          state.selectedRouteKey = state.selectedRouteKey === rk ? null : rk;
+          closeDrawer();
+          renderAll();
+        };
+      });
+    }
+
     const stCol = s => ({ error: 'var(--err)', warning: 'var(--warn)', ok: 'var(--ok)', observing: 'var(--primary)' }[s] || 'var(--muted)');
     const stLbl = s => ({ error: '异常', warning: '告警', ok: '正常', observing: '仅监测' }[s] || '未知');
-    const linkPolicyLabel = l => l.alertMode === 'observe' ? '仅监测' : l.alertMode === 'consecutive'
-      ? `连续失败 ${l.alertConsecutiveFailures ?? 4} 次` : '标准判定';
+    const linkPolicyLabel = l => l.alertMode === 'observe' ? '仅监测'
+      : l.alertMode === 'adaptive' ? '自适应基线'
+      : l.alertMode === 'consecutive' ? `连续失败 ${l.alertConsecutiveFailures ?? 4} 次`
+      : '标准判定';
     const rttColor = l => {
       if (!l || l.status === 'unknown' || l.status === 'observing') return 'var(--muted)';
       if (l.status === 'error') return 'var(--err)';
       if (l.alertMode === 'consecutive') return l.current === null ? 'var(--muted)' : 'var(--ok)';
       if (l.current === null) return 'var(--err)';
       if (l.status === 'warning') return 'var(--warn)';
-      const cur = Number(l.current || 0), warn = Number(l.warnMs || 0);
+      const cur = Number(l.current || 0), warn = Number((l.alertMode === 'adaptive' && l.adaptiveWarnMs) || l.warnMs || 0);
       const ratio = warn > 0 ? cur / warn : 0;
       if (cur < 15 || ratio < 0.35) return 'var(--ok)';
       if (ratio < 0.78) return 'color-mix(in srgb, var(--ok) 62%, var(--primary))';
@@ -1939,6 +2163,155 @@
       }
     }
 
+    function scrubSnapshotText(text) {
+      return String(text || '')
+        .replace(/\b\d{1,3}(?:\.[*\d]{1,3}){3}\b/g, '')
+        .replace(/[0-9a-fA-F]{0,4}:[0-9a-fA-F]{0,4}:[0-9a-fA-F:*]+/g, '')
+        .replace(/:\d{2,5}\b/g, '')
+        .trim();
+    }
+
+    function buildSanitizedSnapshot(data, includeSeries = true) {
+      if (!data || typeof data !== 'object') return null;
+      const cleanNodes = {};
+      for (const [nid, n] of Object.entries(data.nodes || {})) {
+        if (!n || typeof n !== 'object') continue;
+        const cn = {
+          id: String(n.id || nid),
+          name: String(n.name || nid),
+          kind: n.kind === 'target' ? 'target' : 'server',
+          flag: String(n.flag || 'HK'),
+          role: String(n.role || ''),
+          sub: scrubSnapshotText(String(n.sub || '').split('·')[0]),
+          ip: '',
+          col: Number.isFinite(Number(n.col)) ? Number(n.col) : 3,
+          entry: Boolean(n.entry),
+          chains: Array.isArray(n.chains) ? n.chains.map(String) : ['all'],
+        };
+        cleanNodes[nid] = cn;
+      }
+      const cleanLinks = (data.links || []).map(l => {
+        if (!l || typeof l !== 'object') return null;
+        const cl = {
+          id: String(l.id || ''),
+          src: String(l.src || ''),
+          dst: String(l.dst || ''),
+          chain: String(l.chain || ''),
+          method: String(l.method || 'TCPing'),
+          port: '',
+          note: '',
+          isMirror: Boolean(l.isMirror),
+          isEcho: Boolean(l.isEcho || l.probeMode === 'echo'),
+          isReverseSub: Boolean(l.isReverseSub || (l.probeNode && l.probeNode === l.dst)),
+          warnMs: Number(l.warnMs || 45),
+          errMs: Number(l.errMs || 100),
+          staleSec: Number(l.staleSec || 180),
+          alertEnabled: l.alertEnabled !== false,
+          status: String(l.status || 'unknown'),
+          current: l.current ?? null,
+          avg: l.avg ?? null,
+          min: l.min ?? null,
+          max: l.max ?? null,
+          p95: l.p95 ?? null,
+          jitter: l.jitter ?? null,
+          sla: l.sla ?? null,
+          tcpFail: Number(l.tcpFail || 0),
+          recentFail: Number(l.recentFail || 0),
+          failedProbes: Number(l.failedProbes || 0),
+          totalProbes: Number(l.totalProbes || 0),
+          icmpEnabled: Boolean(l.icmpEnabled),
+          icmpLoss: Number(l.icmpLoss || 0),
+          recentIcmpLoss: Number(l.recentIcmpLoss || 0),
+          recentIcmpSent: Number(l.recentIcmpSent || 0),
+          icmpLost: Number(l.icmpLost || 0),
+          icmpSent: Number(l.icmpSent || 0),
+          lastTs: Number(l.lastTs || 0),
+          isStale: Boolean(l.isStale),
+          series: includeSeries && Array.isArray(l.series) ? l.series : [],
+        };
+        if (l.mirror_of) cl.mirror_of = String(l.mirror_of);
+        if (l.alertMode) cl.alertMode = String(l.alertMode);
+        if (l.adaptiveWarnMs != null) cl.adaptiveWarnMs = l.adaptiveWarnMs;
+        if (l.adaptiveErrMs != null) cl.adaptiveErrMs = l.adaptiveErrMs;
+        if (l.baselineMs != null) cl.baselineMs = l.baselineMs;
+        return cl;
+      }).filter(Boolean);
+
+      return {
+        now: Number(data.now || Math.floor(Date.now() / 1000)),
+        now_cst: String(data.now_cst || ''),
+        range: String(data.range || state.range || '30m'),
+        readonly: true,
+        snapshot: true,
+        ui: data.ui ? { ...data.ui, bgImage: '' } : undefined,
+        chains: Array.isArray(data.chains) ? data.chains.map(c => ({ id: String(c.id), name: String(c.name) })) : [],
+        nodes: cleanNodes,
+        links: cleanLinks,
+        layout: data.layout && typeof data.layout === 'object' ? data.layout : {},
+        alerts: Array.isArray(data.alerts) ? data.alerts.map(a => ({ ...a, message: scrubSnapshotText(a.message) })) : [],
+      };
+    }
+
+    function encodeSnapshotHash(snap) {
+      const bytes = new TextEncoder().encode(JSON.stringify(snap));
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function decodeSnapshotHash(rawHash) {
+      if (!rawHash || !rawHash.startsWith('#cfg=')) return null;
+      try {
+        let b64 = rawHash.slice(5).replace(/-/g, '+').replace(/_/g, '/');
+        while (b64.length % 4) b64 += '=';
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const obj = JSON.parse(new TextDecoder().decode(bytes));
+        if (!obj || typeof obj !== 'object' || !obj.nodes || !Array.isArray(obj.links) || !Array.isArray(obj.chains)) return null;
+        return buildSanitizedSnapshot(obj, true);
+      } catch {
+        return null;
+      }
+    }
+
+    function exportSnapshotHtml() {
+      const snap = buildSanitizedSnapshot(state.data, true);
+      if (!snap) { showToast('暂无可导出的监控数据', 'err'); return; }
+      const markerRe = /\/\*__OFFLINE_SNAPSHOT_START__\*\/[\s\S]*?\/\*__OFFLINE_SNAPSHOT_END__\*\//;
+      const safeJson = JSON.stringify(snap)
+        .replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026')
+        .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+      const baked = `/*__OFFLINE_SNAPSHOT_START__*/const EMBEDDED_SNAPSHOT = ${safeJson};/*__OFFLINE_SNAPSHOT_END__*/`;
+      const html = INITIAL_PAGE_HTML.replace(markerRe, () => baked);
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const d = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+      a.href = url;
+      a.download = `link-topology-snapshot-${stamp}.html`;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('已导出脱敏离线快照 HTML');
+    }
+
+    async function copySnapshotShareUrl() {
+      const snap = buildSanitizedSnapshot(state.data, false);
+      if (!snap) { showToast('暂无可分享的拓扑数据', 'err'); return; }
+      const base = location.href.split('#')[0];
+      const url = `${base}#cfg=${encodeSnapshotHash(snap)}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast('已复制脱敏拓扑分享链接（#cfg=）');
+      } catch {
+        prompt('请复制以下脱敏拓扑分享链接：', url);
+      }
+    }
+
     async function showAppView(pushUrl = false) {
       loginView.classList.add('hidden');
       loginForm.remove();
@@ -1947,6 +2320,10 @@
         history.pushState({ view: 'app' }, '', '/');
       }
       applyRoleVisibility();
+      if (state.snapshotMode) {
+        renderAll();
+        return;
+      }
       if (!state.data || Boolean(state.data.readonly) !== !state.isAdmin) {
         await fetchData();
       } else {
@@ -1956,6 +2333,32 @@
     }
 
     async function checkAuth() {
+      const embedded = (EMBEDDED_SNAPSHOT && typeof EMBEDDED_SNAPSHOT === 'object')
+        ? buildSanitizedSnapshot(EMBEDDED_SNAPSHOT, true)
+        : null;
+      const hashSnap = !embedded ? decodeSnapshotHash(location.hash) : null;
+      if (embedded || hashSnap) {
+        state.snapshotMode = true;
+        state.isAdmin = false;
+        state.publicReadonly = true;
+        state.data = embedded || hashSnap;
+        state.range = state.data.range || '30m';
+        if (state.data.ui && localStorage.getItem('lm_theme_local') !== '1') {
+          state.theme = state.data.ui.theme || 'dark';
+          if (typeof state.data.ui.flowAnim === 'boolean') state.flowAnim = state.data.ui.flowAnim;
+          if (state.data.ui.flowSpeed) state.flowSpeed = Math.max(0.2, Math.min(2.0, Number(state.data.ui.flowSpeed)));
+          applyThemeAndBg();
+        }
+        document.getElementById('connDot').style.background = 'var(--primary)';
+        document.getElementById('connText').textContent = embedded ? '离线快照' : '只读分享';
+        const mDot = document.getElementById('mobileConnDot');
+        const mTxt = document.getElementById('mobileConnText');
+        if (mDot) mDot.style.background = 'var(--primary)';
+        if (mTxt) mTxt.textContent = embedded ? '快照' : '分享';
+        await showAppView(false);
+        return;
+      }
+      state.snapshotMode = false;
       const r = await fetch('/api/auth/me');
       const j = await r.json();
       state.isAdmin = Boolean(j.authenticated);
@@ -1973,11 +2376,15 @@
 
     function applyRoleVisibility() {
       const ro = !state.isAdmin;
+      const snap = state.snapshotMode;
       document.getElementById('adminBtn').classList.toggle('hidden', ro);
       document.getElementById('editTopoBtn').classList.toggle('hidden', ro);
       document.getElementById('logoutBtn').classList.toggle('hidden', ro);
-      document.getElementById('adminLoginBtn').classList.toggle('hidden', !ro);
+      document.getElementById('adminLoginBtn').classList.toggle('hidden', !ro || snap);
       document.getElementById('targetToggleBtn').classList.toggle('hidden', ro);
+      document.getElementById('exportSnapshotBtn').classList.toggle('hidden', ro || snap);
+      document.getElementById('refreshBtn').classList.toggle('hidden', snap);
+      document.getElementById('rangeTabs').classList.toggle('hidden', snap);
       if (ro) {
         if (actionDialog.open) actionDialog.close();
         if (state.editMode) state.editMode = false;
@@ -1987,7 +2394,7 @@
     }
 
     async function fetchData(targetRange = null) {
-      if (state.drag) return;
+      if (state.drag || state.snapshotMode) return;
       const reqRange = targetRange || state.range;
       const request = Symbol();
       state.topologyRequests[reqRange] = request;
@@ -2362,7 +2769,7 @@
       const realCount = links.filter(l => !l.isMirror).length;
       document.getElementById('graphCount').textContent = `节点 ${activeNodes.length} · 实测链路 ${realCount}`;
 
-      const hasFocus = !state.editMode && Boolean(state.selectedNode || state.selectedLink);
+      const hasFocus = !state.editMode && Boolean(state.selectedNode || state.selectedLink || state.selectedRouteKey);
       const focusNodes = new Set(), focusLinks = new Set();
       const traceDir = (startIds, dir, allowedChains) => {
         const queue = [...startIds];
@@ -2381,7 +2788,14 @@
           });
         }
       };
-      if (state.selectedNode) {
+      if (state.selectedRouteKey) {
+        const route = (state.cachedRoutes.length ? state.cachedRoutes : computeEndToEndRoutes(links))
+          .find(r => r.key === state.selectedRouteKey);
+        if (route) {
+          route.nodeIds.forEach(nid => focusNodes.add(nid));
+          route.linkIds.forEach(lid => focusLinks.add(lid));
+        }
+      } else if (state.selectedNode) {
         focusNodes.add(state.selectedNode);
         const seedChains = new Set(links.filter(l => l.src === state.selectedNode || l.dst === state.selectedNode).map(l => l.chain));
         traceDir([state.selectedNode], 'up', seedChains);
@@ -2447,6 +2861,16 @@
         }
       }
 
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const svgEl = (tag, attrs = {}) => {
+        const node = document.createElementNS(SVG_NS, tag);
+        for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+        return node;
+      };
+      const setAttr = (el, k, v) => {
+        const s = String(v);
+        if (el.getAttribute(k) !== s) el.setAttribute(k, s);
+      };
       const arrowGap = 6, arrowApproach = 18;
       // Stop the stroke inside the arrowhead so its tip tapers cleanly.
       const arrowLength = 10, arrowTipExtension = 4;
@@ -2454,22 +2878,75 @@
         ['ok', 'muted', 0.85], ['act', 'primary', 1], ['warn', 'warn', 1],
         ['err', 'err', 1], ['ent', 'entry', 1],
       ];
-      const parts = [`
-        <defs>
-          <path id="ar-shape" d="M 0 0 L ${arrowLength} 4 L 0 8 L 2 4 Z"/>
-          ${arrowStyles.map(([id, color, alpha]) => `
-            <marker id="ar-${id}" viewBox="0 0 ${arrowLength} 8" refX="${arrowLength - arrowTipExtension}" refY="4" markerWidth="${arrowLength}" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
-              <use href="#ar-shape" fill="var(--${color})" opacity="${alpha}"/>
-            </marker>`).join('')}
-        </defs>
-      `];
+      if (!svg.querySelector('#topoLayerDefs')) {
+        svg.innerHTML = `
+          <defs id="topoLayerDefs">
+            <path id="ar-shape" d="M 0 0 L ${arrowLength} 4 L 0 8 L 2 4 Z"/>
+            ${arrowStyles.map(([id, color, alpha]) => `
+              <marker id="ar-${id}" viewBox="0 0 ${arrowLength} 8" refX="${arrowLength - arrowTipExtension}" refY="4" markerWidth="${arrowLength}" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+                <use href="#ar-shape" fill="var(--${color})" opacity="${alpha}"/>
+              </marker>`).join('')}
+          </defs>
+          <g id="topoLayerEntries"></g>
+          <g id="topoLayerEdges"></g>
+          <g id="topoLayerLeaders"></g>
+          <g id="topoLayerGuides"></g>
+          <g id="topoLayerNodes"></g>
+          <g id="topoLayerPills"></g>
+        `;
+      }
+      const syncKeyedLayer = (layer, items, keyFn, createFn, patchFn) => {
+        const existing = new Map();
+        for (const ch of [...layer.children]) {
+          existing.set(ch.dataset.patchKey, ch);
+        }
+        const nextKeys = items.map(keyFn);
+        const nextKeySet = new Set(nextKeys);
+        for (const [k, ch] of existing) {
+          if (!nextKeySet.has(k)) ch.remove();
+        }
+        const curKeys = [...layer.children].map(ch => ch.dataset.patchKey);
+        const orderMatches = curKeys.length === nextKeys.length && curKeys.every((k, i) => k === nextKeys[i]);
+        items.forEach((item, idx) => {
+          const k = nextKeys[idx];
+          let el = existing.get(k);
+          if (!el) {
+            el = createFn(item);
+            el.dataset.patchKey = k;
+            layer.appendChild(el);
+          } else if (!orderMatches) {
+            layer.appendChild(el);
+          }
+          patchFn(el, item);
+        });
+      };
 
       const animOn = state.flowAnim && !state.editMode;
-      activeNodes.filter(n => n.entry).forEach(n => {
-        const p = positions[n.id];
-        const op = (hasFocus && !focusNodes.has(n.id)) ? 0.18 : 0.9;
-        parts.push(`<g style="opacity:${op}"><circle cx="${p.x-52}" cy="${p.cy}" r="4.5" fill="none" stroke="var(--entry)" stroke-width="1.6"/><line x1="${p.x-45}" y1="${p.cy}" x2="${p.x-arrowGap-arrowTipExtension}" y2="${p.cy}" stroke="var(--entry)" stroke-width="1.6" stroke-dasharray="4 4" class="${animOn ? 'dash-flow-slow' : ''}" marker-end="url(#ar-ent)"/></g>`);
-      });
+      const entryNodes = activeNodes.filter(n => n.entry);
+      syncKeyedLayer(
+        svg.querySelector('#topoLayerEntries'),
+        entryNodes,
+        n => n.id,
+        () => {
+          const g = svgEl('g');
+          g.appendChild(svgEl('circle', { r: 4.5, fill: 'none', stroke: 'var(--entry)', 'stroke-width': 1.6 }));
+          g.appendChild(svgEl('line', { stroke: 'var(--entry)', 'stroke-width': 1.6, 'stroke-dasharray': '4 4', 'marker-end': 'url(#ar-ent)' }));
+          return g;
+        },
+        (g, n) => {
+          const p = positions[n.id];
+          const op = (hasFocus && !focusNodes.has(n.id)) ? '0.18' : '0.9';
+          if (g.style.opacity !== op) g.style.opacity = op;
+          const circ = g.children[0], ln = g.children[1];
+          setAttr(circ, 'cx', p.x - 52);
+          setAttr(circ, 'cy', p.cy);
+          setAttr(ln, 'x1', p.x - 45);
+          setAttr(ln, 'y1', p.cy);
+          setAttr(ln, 'x2', p.x - arrowGap - arrowTipExtension);
+          setAttr(ln, 'y2', p.cy);
+          setAttr(ln, 'class', animOn ? 'dash-flow-slow' : '');
+        },
+      );
 
       const inSrcsByDst = new Map();
       links.forEach(l => {
@@ -2480,6 +2957,7 @@
       });
       inSrcsByDst.forEach(arr => arr.sort((a, b) => ((positions[a]?.cy || 0) - (positions[b]?.cy || 0))));
 
+      const edgeItems = [];
       const pills = [];
       links.forEach((l, idx) => {
         const s = positions[l.src], d = positions[l.dst];
@@ -2539,7 +3017,7 @@
         else if (isFoc) { stroke = 'var(--primary)'; marker = 'url(#ar-act)'; sw = 2.6; }
 
         const dashCls = (animOn && (l.status === 'error' || l.isMirror)) ? 'dash-flow' : '';
-        let flowDot = '';
+        let flowCfg = null;
         if (animOn && !isDim && (l.status === 'ok' || l.status === 'warning')) {
           const spd = Math.max(0.2, Math.min(2.0, Number(state.flowSpeed) || 0.6));
           const rttFactor = Number(l.current || 15) < 30 ? 1.0 : Number(l.current) < 80 ? 1.15 : 1.3;
@@ -2547,10 +3025,10 @@
           const phase = ((idx * 1.17) % dur).toFixed(2);
           const dotColor = l.status === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--ok)');
           const dotR = isFoc ? 3.2 : 2.3;
-          flowDot = `<circle r="${dotR}" fill="${dotColor}" opacity="${isFoc ? 0.92 : 0.68}"><animateMotion dur="${dur}s" begin="-${phase}s" repeatCount="indefinite" path="${pathD}"/></circle>`;
+          flowCfg = { dur, phase, dotColor, dotR, opacity: isFoc ? 0.92 : 0.68 };
         }
+        edgeItems.push({ l, pathD, stroke, marker, sw, dash, dashCls, isDim, flowCfg });
 
-        parts.push(`<g class="edge-path" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.16 : 1}"><path d="${pathD}" fill="none" stroke="transparent" stroke-width="14"/><path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${sw}" ${dash ? `stroke-dasharray="${dash}"` : ''} class="${dashCls}" marker-end="${marker}"/>${flowDot}</g>`);
         if (!l.isMirror) {
           const mutePrefix = l.alertEnabled === false ? '🔕 ' : '';
           const isMeasured = l.status !== 'unknown' && l.current !== null;
@@ -2566,15 +3044,90 @@
         }
       });
 
-      placeLatencyLabels(pills, Object.values(positions), width, height, latencyLabelMode.value);
-      for (const p of pills) {
-        if (!p.offset) continue;
-        const color = p.isFoc ? 'var(--primary)' : 'var(--muted)';
-        const opacity = p.isDim ? 0.13 : 0.62;
-        parts.push(`<line class="pill-leader" x1="${p.ax}" y1="${p.ay}" x2="${p.mx}" y2="${p.my}" stroke="${color}" stroke-width="1.2" opacity="${opacity}" pointer-events="none"/>`);
-      }
+      const handleLinkClick = (e, lid) => {
+        e.stopPropagation();
+        const curLinks = getVisibleLinks();
+        const lk = curLinks.find(x => x.id === lid);
+        if (!lk) return;
+        if (state.editMode) {
+          state.selectedNode = null; state.selectedLink = lid; renderAll();
+          openLinkEditDrawer(lk.isMirror && lk.mirror_of ? (state.data.links.find(x => x.id === lk.mirror_of) || lk) : lk);
+          return;
+        }
+        const alreadySelected = state.selectedLink === lid && !state.selectedNode && !state.selectedRouteKey;
+        state.selectedRouteKey = null; state.selectedNode = null; state.selectedLink = lid; renderAll();
+        if (alreadySelected) openLinkDrawer(lk);
+        else closeDrawer();
+      };
 
+      syncKeyedLayer(
+        svg.querySelector('#topoLayerEdges'),
+        edgeItems,
+        it => it.l.id,
+        it => {
+          const g = svgEl('g', { class: 'edge-path', 'data-link': it.l.id });
+          g.appendChild(svgEl('path', { fill: 'none', stroke: 'transparent', 'stroke-width': 14 }));
+          g.appendChild(svgEl('path', { fill: 'none' }));
+          g.onclick = e => handleLinkClick(e, g.getAttribute('data-link'));
+          return g;
+        },
+        (g, it) => {
+          const op = it.isDim ? '0.16' : '1';
+          if (g.style.opacity !== op) g.style.opacity = op;
+          const hit = g.children[0], line = g.children[1];
+          setAttr(hit, 'd', it.pathD);
+          setAttr(line, 'd', it.pathD);
+          setAttr(line, 'stroke', it.stroke);
+          setAttr(line, 'stroke-width', it.sw);
+          if (it.dash) setAttr(line, 'stroke-dasharray', it.dash);
+          else line.removeAttribute('stroke-dasharray');
+          setAttr(line, 'class', it.dashCls);
+          setAttr(line, 'marker-end', it.marker);
+
+          let dot = g.children[2] || null;
+          if (it.flowCfg) {
+            if (!dot) {
+              dot = svgEl('circle');
+              const motion = svgEl('animateMotion', { repeatCount: 'indefinite' });
+              dot.appendChild(motion);
+              g.appendChild(dot);
+            }
+            const motion = dot.firstElementChild;
+            setAttr(dot, 'r', it.flowCfg.dotR);
+            setAttr(dot, 'fill', it.flowCfg.dotColor);
+            setAttr(dot, 'opacity', it.flowCfg.opacity);
+            const durStr = `${it.flowCfg.dur}s`;
+            if (motion.getAttribute('path') !== it.pathD || motion.getAttribute('dur') !== durStr) {
+              setAttr(motion, 'dur', durStr);
+              setAttr(motion, 'begin', `-${it.flowCfg.phase}s`);
+              setAttr(motion, 'path', it.pathD);
+            }
+          } else if (dot) {
+            dot.remove();
+          }
+        },
+      );
+
+      placeLatencyLabels(pills, Object.values(positions), width, height, latencyLabelMode.value);
+      const leaderPills = pills.filter(p => p.offset);
+      syncKeyedLayer(
+        svg.querySelector('#topoLayerLeaders'),
+        leaderPills,
+        p => p.l.id,
+        () => svgEl('line', { class: 'pill-leader', 'stroke-width': 1.2, 'pointer-events': 'none' }),
+        (ln, p) => {
+          setAttr(ln, 'x1', p.ax);
+          setAttr(ln, 'y1', p.ay);
+          setAttr(ln, 'x2', p.mx);
+          setAttr(ln, 'y2', p.my);
+          setAttr(ln, 'stroke', p.isFoc ? 'var(--primary)' : 'var(--muted)');
+          setAttr(ln, 'opacity', p.isDim ? '0.13' : '0.62');
+        },
+      );
+
+      const guidesLayer = svg.querySelector('#topoLayerGuides');
       const drag = state.editMode && state.drag?.chain === state.chain ? state.drag : null;
+      const guideParts = [];
       if (drag?.guides && positions[drag.nodeId]) {
         const dragged = positions[drag.nodeId];
         const columnGuide = drag.guides.x && positions[drag.guides.x.nodeId];
@@ -2583,129 +3136,153 @@
         if (columnGuide) {
           const top = Math.max(0, Math.min(dragged.y, columnGuide.y) - padding);
           const bottom = Math.min(height, Math.max(dragged.y + dragged.h, columnGuide.y + columnGuide.h) + padding);
-          parts.push(`<line class="alignment-guide" aria-hidden="true" x1="${dragged.cx}" x2="${dragged.cx}" y1="${top}" y2="${bottom}"/>`);
+          guideParts.push(`<line class="alignment-guide" aria-hidden="true" x1="${dragged.cx}" x2="${dragged.cx}" y1="${top}" y2="${bottom}"/>`);
         }
         if (rowGuide) {
           const left = Math.max(0, Math.min(dragged.x, rowGuide.x) - padding);
           const right = Math.min(width, Math.max(dragged.x + dragged.w, rowGuide.x + rowGuide.w) + padding);
-          parts.push(`<line class="alignment-guide" aria-hidden="true" x1="${left}" x2="${right}" y1="${dragged.cy}" y2="${dragged.cy}"/>`);
+          guideParts.push(`<line class="alignment-guide" aria-hidden="true" x1="${left}" x2="${right}" y1="${dragged.cy}" y2="${dragged.cy}"/>`);
         }
       }
+      if (guideParts.length) guidesLayer.innerHTML = guideParts.join('');
+      else if (guidesLayer.childElementCount) guidesLayer.textContent = '';
 
-      activeNodes.forEach(n => {
-        const p = positions[n.id], st = nodeSt[n.id];
-        const isSel = state.selectedNode === n.id, isFoc = focusNodes.has(n.id), isDim = hasFocus && !isFoc;
-        const isDragging = drag?.nodeId === n.id;
-        const bc = (isSel || isDragging) ? 'var(--primary)' : st === 'error' ? 'var(--err)' : st === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--border)');
-        const dc = stCol(st);
-        const ips = state.showPorts ? nodeIpEntries(n) : [];
-        const dualStack = ips.length > 1;
-        const nameBaseline = p.y + (dualStack ? 23 : 28);
-        const detailTop = p.y + (dualStack ? 29 : 36);
-        const subRaw = `${n.role}${n.sub ? ' · ' + n.sub.split('·')[0].trim() : ''}`;
-        const subText = subRaw.length > 16 ? subRaw.slice(0, 15) + '…' : subRaw;
-        const nameText = n.name.length > 14 ? n.name.slice(0, 13) + '…' : n.name;
-        let subMarkup = '';
-        if (ips.length) {
-          subMarkup = ips.map(({family, ip}, i) => {
-            const color = ipTone(family);
-            const y = detailTop + 15 * i;
-            const address = ip.length > 13 ? `${ip.slice(0,12)}…` : ip;
-            return `<g class="node-ip-row" font-family="ui-monospace,monospace">
-              <title>${family} ${esc(ip)}</title>
-              <rect x="${p.x+74}" y="${y}" width="16" height="13" rx="4" fill="color-mix(in srgb, ${color} 11%, var(--surface))"/>
-              <text x="${p.x+82}" y="${y+9.5}" font-size="8.8" font-weight="600" text-anchor="middle" fill="${color}">${family}</text>
-              <text class="mono node-ip-number" x="${p.x+93}" y="${y+10}" fill="${color}">${esc(address)}</text>
-            </g>`;
-          }).join('');
-        } else {
-          const rolePart = n.role || '';
-          const extraIdx = subText.indexOf(' · ');
-          const roleTxt = extraIdx >= 0 ? subText.slice(0, extraIdx) : (subText.startsWith(rolePart) ? rolePart : subText);
-          const restTxt = extraIdx >= 0 ? subText.slice(extraIdx) : '';
-          subMarkup = `<text x="${p.x+77}" y="${detailTop+11}" font-size="11.5"><tspan font-weight="600" fill="${nodeRoleColor(n)}">${esc(roleTxt)}</tspan>${restTxt ? `<tspan fill="var(--muted)">${esc(restTxt)}</tspan>` : ''}</text>`;
-        }
-        parts.push(`
-          <g class="node-group ${isDragging ? 'dragging' : ''}" data-node="${esc(n.id)}" style="opacity:${isDim ? 0.24 : 1}">
-            ${(isSel || state.editMode) ? `<rect x="${p.x-3}" y="${p.y-3}" width="${p.w+6}" height="${p.h+6}" rx="15" fill="none" stroke="var(--primary)" stroke-width="${isSel || isDragging ? 1.6 : 1}" ${state.editMode && !isSel ? 'stroke-dasharray="4 3"' : ''} opacity="${isSel || isDragging ? 0.65 : 0.4}"/>` : ''}
-            <rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="12" fill="var(--card)" stroke="${bc}" stroke-width="${isSel || isDragging || st==='error' || st==='warning' ? 1.8 : 1.1}"/>
-            <rect x="${p.x+12}" y="${p.y+16}" width="32" height="32" rx="8" fill="var(--surface)" stroke="var(--border)" stroke-width="1"/>
-            <rect x="${p.x+20}" y="${p.y+23}" width="16" height="6" rx="1.5" fill="none" stroke="var(--primary)" stroke-width="1.4"/>
-            <rect x="${p.x+20}" y="${p.y+33}" width="16" height="6" rx="1.5" fill="none" stroke="var(--primary)" stroke-width="1.4"/>
-            <circle cx="${p.x+23.5}" cy="${p.y+26}" r="1" fill="var(--primary)"/>
-            <circle cx="${p.x+23.5}" cy="${p.y+36}" r="1" fill="var(--primary)"/>
-            <text x="${p.x+54}" y="${nameBaseline}" font-size="13" font-weight="600" fill="var(--fg)">${esc(nameText)}</text>
-            ${flagSvg(n.flag, p.x+54, detailTop+1)}
-            ${subMarkup}
-            <circle cx="${p.x+p.w-16}" cy="${p.cy}" r="5" fill="${dc}" opacity="0.22"/>
-            <circle cx="${p.x+p.w-16}" cy="${p.cy}" r="3.4" fill="${dc}"/>
-          </g>
-        `);
-      });
-
-      pills.forEach(({ l, lbl, latText, portText, mutePrefix, isMeasured, pw, ph, mx, my, isFoc, isDim }) => {
-        const latCol = rttColor(l);
-        const tint = l.status === 'error' ? 'var(--err)' : l.status === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : latCol);
-        const bc = l.status === 'error' ? 'var(--err)' : l.status === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : `color-mix(in srgb, ${tint} 34%, var(--border))`);
-        const bgFill = l.status === 'unknown'
-          ? 'var(--card)'
-          : `color-mix(in srgb, ${tint} ${(l.status === 'error' || l.status === 'warning') ? 11 : (isFoc ? 10 : 6)}%, var(--card))`;
-        const textHtml = (portText && isMeasured)
-          ? `<text x="${mx}" y="${my+4}" text-anchor="middle" font-family="ui-monospace,monospace">${mutePrefix ? `<tspan font-size="11">${esc(mutePrefix)}</tspan>` : ''}<tspan font-size="12" font-weight="700" fill="${latCol}">${esc(latText)}</tspan><tspan font-size="10.5" font-weight="600" fill="${portTone(l)}"> ${esc(portText)}</tspan></text>`
-          : `<text x="${mx}" y="${my+4}" text-anchor="middle" font-size="12" font-family="ui-monospace,monospace" font-weight="700" fill="${l.status === 'unknown' ? 'var(--muted)' : latCol}">${esc(lbl)}</text>`;
-        parts.push(`<g class="pill-group" data-link="${esc(l.id)}" style="opacity:${isDim ? 0.18 : 1}"><rect x="${mx-pw/2}" y="${my-ph/2}" width="${pw}" height="${ph}" rx="11" fill="${bgFill}" stroke="${bc}" stroke-width="${isFoc ? 1.6 : 1.1}"/>${textHtml}</g>`);
-      });
-
-      svg.innerHTML = parts.join('');
-
-      svg.querySelectorAll('[data-node]').forEach(el => {
-        el.onpointerdown = e => {
-          const nid = el.getAttribute('data-node');
-          if (!state.editMode || state.drag || e.button !== 0) return;
-          e.stopPropagation(); e.preventDefault();
-          const pos = state.lastPositions[nid];
-          if (!pos) return;
-          const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
-          // The SVG stays mounted while its node elements are redrawn during drag.
-          svg.setPointerCapture(e.pointerId);
-          state.drag = {
-            nodeId: nid, chain: state.chain, pointerId: e.pointerId,
-            startClientX: e.clientX, startClientY: e.clientY,
-            offsetX: point.x - pos.x, offsetY: point.y - pos.y,
-            positions: state.lastPositions, moved: false,
+      syncKeyedLayer(
+        svg.querySelector('#topoLayerNodes'),
+        activeNodes,
+        n => n.id,
+        n => {
+          const g = svgEl('g', { class: 'node-group', 'data-node': n.id });
+          g.onpointerdown = e => {
+            const nid = g.getAttribute('data-node');
+            if (!state.editMode || state.drag || e.button !== 0) return;
+            e.stopPropagation(); e.preventDefault();
+            const pos = state.lastPositions[nid];
+            if (!pos) return;
+            const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+            svg.setPointerCapture(e.pointerId);
+            state.drag = {
+              nodeId: nid, chain: state.chain, pointerId: e.pointerId,
+              startClientX: e.clientX, startClientY: e.clientY,
+              offsetX: point.x - pos.x, offsetY: point.y - pos.y,
+              positions: state.lastPositions, moved: false,
+            };
           };
-        };
-        el.onclick = e => {
-          e.stopPropagation();
-          if (Date.now() < state.suppressClickUntil) return;
-          const nid = el.getAttribute('data-node');
-          if (state.editMode) {
-            editTopologyNode(nid); return;
+          g.onclick = e => {
+            e.stopPropagation();
+            if (Date.now() < state.suppressClickUntil) return;
+            const nid = g.getAttribute('data-node');
+            if (state.editMode) {
+              editTopologyNode(nid); return;
+            }
+            const alreadySelected = state.selectedNode === nid && !state.selectedLink && !state.selectedRouteKey;
+            state.selectedRouteKey = null; state.selectedLink = null; state.selectedNode = nid; renderAll();
+            if (alreadySelected) openNodeDrawer(nid, getVisibleLinks());
+            else closeDrawer();
+          };
+          return g;
+        },
+        (g, n) => {
+          const p = positions[n.id], st = nodeSt[n.id];
+          const isSel = state.selectedNode === n.id, isFoc = focusNodes.has(n.id), isDim = hasFocus && !isFoc;
+          const isDragging = drag?.nodeId === n.id;
+          const bc = (isSel || isDragging) ? 'var(--primary)' : st === 'error' ? 'var(--err)' : st === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : 'var(--border)');
+          const dc = stCol(st);
+          const ips = state.showPorts ? nodeIpEntries(n) : [];
+          const structSig = `${p.x}|${p.y}|${p.w}|${p.h}|${n.name}|${n.role}|${n.sub || ''}|${n.flag}|${state.showPorts}|${JSON.stringify(ips)}`;
+          if (g.dataset.structSig !== structSig) {
+            const dualStack = ips.length > 1;
+            const nameBaseline = p.y + (dualStack ? 23 : 28);
+            const detailTop = p.y + (dualStack ? 29 : 36);
+            const subRaw = `${n.role}${n.sub ? ' · ' + n.sub.split('·')[0].trim() : ''}`;
+            const subText = subRaw.length > 16 ? subRaw.slice(0, 15) + '…' : subRaw;
+            const nameText = n.name.length > 14 ? n.name.slice(0, 13) + '…' : n.name;
+            let subMarkup = '';
+            if (ips.length) {
+              subMarkup = ips.map(({family, ip}, i) => {
+                const color = ipTone(family);
+                const y = detailTop + 15 * i;
+                const address = ip.length > 13 ? `${ip.slice(0,12)}…` : ip;
+                return `<g class="node-ip-row" font-family="ui-monospace,monospace">
+                  <title>${family} ${esc(ip)}</title>
+                  <rect x="${p.x+74}" y="${y}" width="16" height="13" rx="4" fill="color-mix(in srgb, ${color} 11%, var(--surface))"/>
+                  <text x="${p.x+82}" y="${y+9.5}" font-size="8.8" font-weight="600" text-anchor="middle" fill="${color}">${family}</text>
+                  <text class="mono node-ip-number" x="${p.x+93}" y="${y+10}" fill="${color}">${esc(address)}</text>
+                </g>`;
+              }).join('');
+            } else {
+              const rolePart = n.role || '';
+              const extraIdx = subText.indexOf(' · ');
+              const roleTxt = extraIdx >= 0 ? subText.slice(0, extraIdx) : (subText.startsWith(rolePart) ? rolePart : subText);
+              const restTxt = extraIdx >= 0 ? subText.slice(extraIdx) : '';
+              subMarkup = `<text x="${p.x+77}" y="${detailTop+11}" font-size="11.5"><tspan font-weight="600" fill="${nodeRoleColor(n)}">${esc(roleTxt)}</tspan>${restTxt ? `<tspan fill="var(--muted)">${esc(restTxt)}</tspan>` : ''}</text>`;
+            }
+            g.innerHTML = `
+              <rect class="node-sel" x="${p.x-3}" y="${p.y-3}" width="${p.w+6}" height="${p.h+6}" rx="15" fill="none" stroke="var(--primary)"/>
+              <rect class="node-box" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="12" fill="var(--card)"/>
+              <rect x="${p.x+12}" y="${p.y+16}" width="32" height="32" rx="8" fill="var(--surface)" stroke="var(--border)" stroke-width="1"/>
+              <rect x="${p.x+20}" y="${p.y+23}" width="16" height="6" rx="1.5" fill="none" stroke="var(--primary)" stroke-width="1.4"/>
+              <rect x="${p.x+20}" y="${p.y+33}" width="16" height="6" rx="1.5" fill="none" stroke="var(--primary)" stroke-width="1.4"/>
+              <circle cx="${p.x+23.5}" cy="${p.y+26}" r="1" fill="var(--primary)"/>
+              <circle cx="${p.x+23.5}" cy="${p.y+36}" r="1" fill="var(--primary)"/>
+              <text x="${p.x+54}" y="${nameBaseline}" font-size="13" font-weight="600" fill="var(--fg)">${esc(nameText)}</text>
+              ${flagSvg(n.flag, p.x+54, detailTop+1)}
+              ${subMarkup}
+              <circle class="node-dot-halo" cx="${p.x+p.w-16}" cy="${p.cy}" r="5" opacity="0.22"/>
+              <circle class="node-dot-core" cx="${p.x+p.w-16}" cy="${p.cy}" r="3.4"/>
+            `;
+            g.dataset.structSig = structSig;
           }
-          const alreadySelected = state.selectedNode === nid && !state.selectedLink;
-          state.selectedLink = null; state.selectedNode = nid; renderAll();
-          if (alreadySelected) openNodeDrawer(nid, links);
-          else closeDrawer();
-        };
-      });
+          g.classList.toggle('dragging', isDragging);
+          const op = isDim ? '0.24' : '1';
+          if (g.style.opacity !== op) g.style.opacity = op;
+          const selEl = g.querySelector('.node-sel');
+          if (isSel || state.editMode) {
+            selEl.style.display = '';
+            setAttr(selEl, 'stroke-width', isSel || isDragging ? 1.6 : 1);
+            if (state.editMode && !isSel) setAttr(selEl, 'stroke-dasharray', '4 3');
+            else selEl.removeAttribute('stroke-dasharray');
+            setAttr(selEl, 'opacity', isSel || isDragging ? 0.65 : 0.4);
+          } else {
+            selEl.style.display = 'none';
+          }
+          const boxEl = g.querySelector('.node-box');
+          setAttr(boxEl, 'stroke', bc);
+          setAttr(boxEl, 'stroke-width', isSel || isDragging || st === 'error' || st === 'warning' ? 1.8 : 1.1);
+          setAttr(g.querySelector('.node-dot-halo'), 'fill', dc);
+          setAttr(g.querySelector('.node-dot-core'), 'fill', dc);
+        },
+      );
 
-      svg.querySelectorAll('[data-link]').forEach(el => {
-        el.onclick = e => {
-          e.stopPropagation();
-          const lid = el.getAttribute('data-link');
-          const lk = links.find(x => x.id === lid);
-          if (!lk) return;
-          if (state.editMode) {
-            state.selectedNode = null; state.selectedLink = lid; renderAll();
-            openLinkEditDrawer(lk.isMirror && lk.mirror_of ? (state.data.links.find(x => x.id === lk.mirror_of) || lk) : lk);
-            return;
+      syncKeyedLayer(
+        svg.querySelector('#topoLayerPills'),
+        pills,
+        p => p.l.id,
+        p => {
+          const g = svgEl('g', { class: 'pill-group', 'data-link': p.l.id });
+          g.onclick = e => handleLinkClick(e, g.getAttribute('data-link'));
+          return g;
+        },
+        (g, p) => {
+          const { l, lbl, latText, portText, mutePrefix, isMeasured, pw, ph, mx, my, isFoc, isDim } = p;
+          const op = isDim ? '0.18' : '1';
+          if (g.style.opacity !== op) g.style.opacity = op;
+          const latCol = rttColor(l);
+          const tint = l.status === 'error' ? 'var(--err)' : l.status === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : latCol);
+          const bc = l.status === 'error' ? 'var(--err)' : l.status === 'warning' ? 'var(--warn)' : (isFoc ? 'var(--primary)' : `color-mix(in srgb, ${tint} 34%, var(--border))`);
+          const bgFill = l.status === 'unknown'
+            ? 'var(--card)'
+            : `color-mix(in srgb, ${tint} ${(l.status === 'error' || l.status === 'warning') ? 11 : (isFoc ? 10 : 6)}%, var(--card))`;
+          const pillSig = `${mx}|${my}|${pw}|${ph}|${lbl}|${bgFill}|${bc}|${latCol}|${isFoc}|${l.status}|${portText}`;
+          if (g.dataset.pillSig !== pillSig) {
+            const textHtml = (portText && isMeasured)
+              ? `<text x="${mx}" y="${my+4}" text-anchor="middle" font-family="ui-monospace,monospace">${mutePrefix ? `<tspan font-size="11">${esc(mutePrefix)}</tspan>` : ''}<tspan font-size="12" font-weight="700" fill="${latCol}">${esc(latText)}</tspan><tspan font-size="10.5" font-weight="600" fill="${portTone(l)}"> ${esc(portText)}</tspan></text>`
+              : `<text x="${mx}" y="${my+4}" text-anchor="middle" font-size="12" font-family="ui-monospace,monospace" font-weight="700" fill="${l.status === 'unknown' ? 'var(--muted)' : latCol}">${esc(lbl)}</text>`;
+            g.innerHTML = `<rect x="${mx-pw/2}" y="${my-ph/2}" width="${pw}" height="${ph}" rx="11" fill="${bgFill}" stroke="${bc}" stroke-width="${isFoc ? 1.6 : 1.1}"/>${textHtml}`;
+            g.dataset.pillSig = pillSig;
           }
-          const alreadySelected = state.selectedLink === lid && !state.selectedNode;
-          state.selectedNode = null; state.selectedLink = lid; renderAll();
-          if (alreadySelected) openLinkDrawer(lk);
-          else closeDrawer();
-        };
-      });
+        },
+      );
     }
 
     function editTopologyNode(nodeId) {
@@ -2986,7 +3563,8 @@
         if (!s || !d) return '';
         const sel = state.focusLinks.has(l.id);
         const rttTxt = l.status === 'unknown' ? '--' : (l.current === null ? '超时' : `${l.current} ms`);
-        const pct = (l.current !== null && l.errMs > 0) ? Math.min(100, Math.max(4, Math.round((l.current / l.errMs) * 100))) : (l.current === null ? 100 : 0);
+        const effErr = (l.alertMode === 'adaptive' && l.adaptiveErrMs) ? l.adaptiveErrMs : l.errMs;
+        const pct = (l.current !== null && effErr > 0) ? Math.min(100, Math.max(4, Math.round((l.current / effErr) * 100))) : (l.current === null ? 100 : 0);
         const avgP95 = (l.avg !== null && l.p95 !== null) ? `${l.avg} / ${l.p95} ms` : '--';
         const jitterTxt = (l.jitter !== null && l.jitter !== undefined) ? `${l.jitter} ms` : '--';
         const slaTxt = (l.sla !== null && l.sla !== undefined) ? `${l.sla.toFixed(2)}%` : '--';
@@ -3649,6 +4227,11 @@
       hideFormDialog();
       const editTarget = l.isMirror && l.mirror_of ? (state.data.links.find(x => x.id === l.mirror_of) || l) : l;
       const drawer = sideDrawer;
+      const policySummary = l.alertMode === 'adaptive'
+        ? (l.adaptiveWarnMs != null
+          ? `自适应基线 (基线 ${l.baselineMs}ms · 告警 ≥${l.adaptiveWarnMs}ms / 异常 ≥${l.adaptiveErrMs}ms)`
+          : `自适应基线（采样学习中 · 回退 ≥${l.warnMs}ms / ≥${l.errMs}ms）`)
+        : (l.alertMode ? linkPolicyLabel(l) : `告警 ≥${l.warnMs}ms / 异常 ≥${l.errMs}ms`);
       drawer.innerHTML = `
         <div class="drawer-head">
           <div style="min-width:0">
@@ -3665,7 +4248,7 @@
             <span class="pill" style="color:${col}"><span class="dot" style="background:${col}"></span>当前状态：${stLbl(l.status)}</span>
             ${l.alertEnabled === false ? '<span class="mute-tag">🔕 告警已静音</span>' : ''}
           </div>
-          <span style="color:var(--muted)">${l.alertMode ? linkPolicyLabel(l) : `告警 ≥${l.warnMs}ms / 异常 ≥${l.errMs}ms`}</span>
+          <span style="color:var(--muted)">${policySummary}</span>
         </div>
         <div class="kpi-grid">
           <div class="kpi-box"><div class="k-lbl">${esc(l.method)} 耗时 (近 90s)</div><div class="k-val mono" style="color:${col}">${l.status==='unknown'?'--':(l.current===null?'超时':l.current+' ms')}</div><div class="k-sub">近 5 分钟失败率 ${l.recentFail.toFixed(2)}%</div></div>
@@ -3784,14 +4367,41 @@
       sync();
     }
 
+    function setupLinkAlertModeFields(form) {
+      const modeSel = form.elements.alertMode;
+      const consecWrap = form.querySelector('.link-consec-field');
+      const consecInput = form.elements.alertConsecutiveFailures;
+      const threshHint = form.querySelector('.link-threshold-hint');
+      if (!modeSel) return;
+      const sync = () => {
+        const mode = modeSel.value;
+        if (consecWrap) consecWrap.classList.toggle('hidden', mode !== 'consecutive');
+        if (consecInput) consecInput.disabled = mode !== 'consecutive';
+        if (threshHint) {
+          threshHint.textContent = mode === 'adaptive'
+            ? '自适应基线模式按近 6 小时 P20 底噪 + IQR 抖动自动计算阈值；下方阈值仅作采样不足时兜底。'
+            : mode === 'consecutive'
+              ? '仅连续失败模式忽略延迟波动，连续失败达到设定次数即判异常。'
+              : mode === 'observe'
+                ? '仅监测模式保留历史记录，不触发异常或告警推送。'
+                : '标准判定模式按下方固定延迟阈值和滑窗失败率判定。';
+        }
+      };
+      modeSel.addEventListener('change', sync);
+      sync();
+    }
+
     function readLinkFields(form, fd) {
       const mode = fd.get('probeMode');
+      const alertMode = fd.get('alertMode') || 'standard';
       return {
         src: fd.get('src'), dst: fd.get('dst'), chain: fd.get('chain'),
         probeHost: fd.get('probeHost').trim(), probePort: mode === 'icmp' ? 0 : Number(fd.get('probePort')),
         probeMode: mode, probeNode: fd.get('probeNode'),
         probeIpv6: form.elements.probeIpv6.checked, probeIcmp: form.elements.probeIcmp.checked,
         warnMs: Number(fd.get('warnMs')), errMs: Number(fd.get('errMs')), staleSec: Number(fd.get('staleSec')),
+        alertMode,
+        ...(alertMode === 'consecutive' ? { alertConsecutiveFailures: Number(fd.get('alertConsecutiveFailures') || 4) } : {}),
         method: fd.get('method'), alertEnabled: fd.has('alertEnabled'), note: fd.get('note'),
       };
     }
@@ -3874,6 +4484,22 @@
           </div>
           <div id="probeFamilyHint" class="field-hint"></div>
           <div class="form-row2">
+            <div class="field">
+              <label>链路判定方式</label>
+              <select name="alertMode" class="select">
+                <option value="standard" ${(!l.alertMode || l.alertMode==='standard')?'selected':''}>标准判定（固定阈值）</option>
+                <option value="adaptive" ${l.alertMode==='adaptive'?'selected':''}>自适应基线（P20 + IQR）</option>
+                <option value="consecutive" ${l.alertMode==='consecutive'?'selected':''}>仅连续失败</option>
+                <option value="observe" ${l.alertMode==='observe'?'selected':''}>仅监测（排除告警）</option>
+              </select>
+            </div>
+            <div class="field link-consec-field ${l.alertMode==='consecutive'?'':'hidden'}">
+              <label>连续失败次数</label>
+              <input name="alertConsecutiveFailures" type="number" min="1" max="10" class="input mono" value="${l.alertConsecutiveFailures ?? 4}" ${l.alertMode==='consecutive'?'':'disabled'} />
+            </div>
+          </div>
+          <div class="field-hint link-threshold-hint"></div>
+          <div class="form-row2">
             <div class="field"><label>告警延迟阈值 (ms)</label><input name="warnMs" type="number" min="1" max="5000" class="input mono" value="${l.warnMs}" required /></div>
             <div class="field"><label>异常延迟阈值 (ms)</label><input name="errMs" type="number" min="1" max="10000" class="input mono" value="${l.errMs}" required /></div>
           </div>
@@ -3901,6 +4527,7 @@
       drawer.querySelector('#delLinkBtn').onclick = e => openLinkDeleteDialog(l, e.currentTarget, true);
       const form = document.getElementById('linkEditForm');
       setupLinkProbeFields(form, nodes);
+      setupLinkAlertModeFields(form);
       form.onsubmit = async e => {
         e.preventDefault();
         const fd = new FormData(e.target);
@@ -3988,6 +4615,22 @@
           </div>
           <div id="probeFamilyHint" class="field-hint"></div>
           <div class="form-row2">
+            <div class="field">
+              <label>链路判定方式</label>
+              <select name="alertMode" class="select">
+                <option value="standard">标准判定（固定阈值）</option>
+                <option value="adaptive">自适应基线（P20 + IQR）</option>
+                <option value="consecutive">仅连续失败</option>
+                <option value="observe">仅监测（排除告警）</option>
+              </select>
+            </div>
+            <div class="field link-consec-field hidden">
+              <label>连续失败次数</label>
+              <input name="alertConsecutiveFailures" type="number" min="1" max="10" class="input mono" value="4" disabled />
+            </div>
+          </div>
+          <div class="field-hint link-threshold-hint"></div>
+          <div class="form-row2">
             <div class="field"><label>告警延迟阈值 (ms)</label><input name="warnMs" type="number" min="1" max="5000" class="input mono" value="50" required /></div>
             <div class="field"><label>异常延迟阈值 (ms)</label><input name="errMs" type="number" min="1" max="10000" class="input mono" value="100" required /></div>
           </div>
@@ -4011,11 +4654,14 @@
         for (const field of ['chain', 'probeHost', 'probePort', 'probeMode', 'method', 'staleSec', 'warnMs', 'errMs', 'note']) {
           if (sourceLink[field] != null) form.elements[field].value = sourceLink[field];
         }
+        if (sourceLink.alertMode) form.elements.alertMode.value = sourceLink.alertMode;
+        if (sourceLink.alertConsecutiveFailures != null) form.elements.alertConsecutiveFailures.value = sourceLink.alertConsecutiveFailures;
         for (const field of ['probeIpv6', 'probeIcmp', 'alertEnabled']) {
           if (sourceLink[field] != null) form.elements[field].checked = sourceLink[field];
         }
       }
       setupLinkProbeFields(form, nodes);
+      setupLinkAlertModeFields(form);
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
       drawer.querySelector('#cancelAddLinkBtn').onclick = closeDrawer;
       form.onsubmit = async e => {
@@ -4760,7 +5406,7 @@
 
           <section class="panel-card alert-guide" aria-labelledby="alertGuideTitle">
             <h4 id="alertGuideTitle">链路告警怎么触发</h4>
-            <p><strong>标准判定。</strong> 延迟、探测失败率或 ICMP 丢包率达到对应阈值，就会判为警告或异常，异常优先。探测连续失败达到设定次数（默认 2 次）时，也会直接判为异常。</p>
+            <p><strong>标准 / 自适应基线判定。</strong> 标准判定使用链路固定延迟阈值；自适应基线会自动基于近 6 小时 P20 物理底噪与抖动（IQR）动态生成告警与异常阈值（采样不足时回退至固定阈值）。延迟、探测失败率或 ICMP 丢包率达到对应阈值就会判为警告或异常，连续失败达设定次数时直接判为异常。</p>
             <p><strong>再确认是否推送。</strong> 同一链路每有一个新样本，若仍判为警告或异常就累计 1 次，判为正常则清零。达到「防抖连错次数」后首次推送。告警后，连续判为正常达到「恢复确认次数」就推送恢复。</p>
             <p><strong>按默认设置举例。</strong> 近 5 分钟 10 轮 TCP 探测中有 2 轮分散失败，失败率为 20%，达到 12% 的警告阈值。即使后续一轮探测成功，只要窗口内的失败率仍达标，防抖也会继续累计，满 4 次才首次推送。</p>
           </section>
@@ -4774,6 +5420,7 @@
                   <label for="linkPolicyMode">应用判定方式</label>
                   <select id="linkPolicyMode" name="mode" class="select">
                     <option value="standard">标准判定</option>
+                    <option value="adaptive">自适应基线（P20 + IQR）</option>
                     <option value="consecutive">仅连续失败</option>
                     <option value="observe">仅监测（排除告警）</option>
                   </select>
@@ -5108,6 +5755,8 @@
                   <button id="runManualBackupBtn" class="btn solid">立即备份</button>
                   <button id="exportTopoCfgBtn" class="btn">导出纯 JSON</button>
                   <button id="importTopoCfgBtn" class="btn">导入纯 JSON</button>
+                  <button id="exportSnapshotHtmlBtn" class="btn">导出离线快照</button>
+                  <button id="copyShareUrlBtn" class="btn">复制分享链接</button>
                   <input type="file" id="importFileInput" accept=".json,application/json" class="hidden" />
                 </div>
               </div>
@@ -5163,6 +5812,8 @@
             const blob = new Blob([await r.text()], { type: 'application/json' });
             const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'link-topology-config.json'; a.click();
           };
+          document.getElementById('exportSnapshotHtmlBtn').onclick = exportSnapshotHtml;
+          document.getElementById('copyShareUrlBtn').onclick = copySnapshotShareUrl;
           const fileIn = document.getElementById('importFileInput');
           const importBtn = document.getElementById('importTopoCfgBtn');
           importBtn.onclick = () => fileIn.click();
@@ -5217,6 +5868,10 @@
                 <div><div style="font-size:13px;font-weight:500">开启公开只读状态页</div><div class="field-hint">开启后未登录访客可查看脱敏拓扑（自动隐藏真实目标 IP、编辑与后台入口）</div></div>
                 <input type="checkbox" name="public_readonly" ${state.data.publicReadonly ? 'checked' : ''} />
               </label>
+              <label class="switch-row" style="cursor:pointer">
+                <div><div style="font-size:13px;font-weight:500">禁止内网与保留 IP 探测目标（防 SSRF）</div><div class="field-hint">开启后新增或修改探测目标时拒绝私网、回环、链路本地、CGNAT 与 NAT64 地址（内网隧道探测请保持关闭）</div></div>
+                <input type="checkbox" name="block_private_probe_targets" ${state.data.blockPrivateTargets ? 'checked' : ''} />
+              </label>
               <div class="field">
                 <label>对外访问域名（用于生成一键部署脚本及通知看板链接）</label>
                 <input name="domain" class="input mono" value="${esc(state.data.domain || '')}" placeholder="如：link.example.com" />
@@ -5250,6 +5905,7 @@
           try {
             await apiPost('/api/admin/settings', {
               public_readonly: Boolean(fd.get('public_readonly')),
+              block_private_probe_targets: Boolean(fd.get('block_private_probe_targets')),
               domain: fd.get('domain'),
             });
             showToast('站点设置已保存');
@@ -5359,16 +6015,30 @@
       document.querySelectorAll('#rangeTabs button').forEach(b => b.classList.toggle('active', b.getAttribute('data-range') === state.range));
       document.getElementById('flowToggleBtn').classList.toggle('active', state.flowAnim);
       document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
+      document.getElementById('routeRailToggleBtn').classList.toggle('active', state.showRouteRail);
       document.getElementById('targetToggleBtn').classList.toggle('active', state.showPorts);
       syncZoomInput();
 
       updateEditBarUi();
+      renderRouteRail(links);
       renderTopology(links);
 
       const hint = document.getElementById('selectionHint'), clr = document.getElementById('clearSelectionBtn');
       if (state.editMode) {
         hint.textContent = '编辑模式：拖动节点调位置 · 点击节点/连线直接编辑';
         clr.classList.add('hidden');
+      } else if (state.selectedRouteKey) {
+        const route = state.cachedRoutes.find(r => r.key === state.selectedRouteKey);
+        if (route) {
+          const pathLabel = route.nodeIds.map(nid => state.data.nodes[nid]?.name || nid).join(' → ');
+          const rttInfo = route.total !== null ? ` · 端到端全程 ≈ ${route.total.toFixed(1)} ms` : '';
+          hint.textContent = `当前路线：${pathLabel}${rttInfo}`;
+          clr.classList.remove('hidden');
+        } else {
+          state.selectedRouteKey = null;
+          hint.textContent = '单击节点或连线高亮 · 再次点击查看详情';
+          clr.classList.add('hidden');
+        }
       } else if (state.selectedNode && state.data.nodes[state.selectedNode]) {
         hint.textContent = `当前节点：${state.data.nodes[state.selectedNode].name}${state.upstreamSummary}${state.e2eSummary}（再次点击查看详情）`;
         clr.classList.remove('hidden');
@@ -5477,12 +6147,12 @@
           <strong style="font-size:15px">功能菜单</strong>
           <button type="button" id="closeMobileMenuBtn" class="btn sm">关闭</button>
         </div>
-        <div class="mobile-sec">
+        ${state.snapshotMode ? '' : `<div class="mobile-sec">
           <div class="mobile-sec-title">统计时间范围</div>
           <div class="mobile-menu-grid">
             ${ranges.map(([k, lbl]) => `<button type="button" class="btn ${state.range === k ? 'solid' : ''}" data-mrange="${k}">${lbl}</button>`).join('')}
           </div>
-        </div>
+        </div>`}
         <div class="mobile-sec">
           <div class="mobile-sec-title">画布快捷开关</div>
           <label class="switch-row" style="cursor:pointer">
@@ -5493,6 +6163,10 @@
             <span style="font-size:12.5px">平滑流线</span>
             <input type="checkbox" id="mCurveChk" ${state.smooth ? 'checked' : ''} />
           </label>
+          <label class="switch-row" style="cursor:pointer">
+            <span style="font-size:12.5px">端到端路线总览</span>
+            <input type="checkbox" id="mRouteRailChk" ${state.showRouteRail ? 'checked' : ''} />
+          </label>
           ${state.isAdmin ? `<label class="switch-row" style="cursor:pointer"><span style="font-size:12.5px">显示 IP 与端口</span><input type="checkbox" id="mPortsChk" ${state.showPorts ? 'checked' : ''} /></label>` : ''}
         </div>
         <div class="mobile-sec">
@@ -5501,11 +6175,12 @@
           ${state.isAdmin ? `
             <button type="button" id="mAdminBtn" class="btn solid" style="justify-content:center">后台管理</button>
             <button type="button" id="mEditTopoBtn" class="btn ${state.editMode ? 'active' : ''}" style="justify-content:center">${state.editMode ? '退出编辑' : '编辑拓扑'}</button>
+            <button type="button" id="mExportSnapBtn" class="btn" style="justify-content:center">导出离线快照</button>
           ` : ''}
-          <button type="button" id="mRefreshBtn" class="btn" style="justify-content:center">立即刷新数据</button>
-          ${state.isAdmin
+          ${state.snapshotMode ? '' : '<button type="button" id="mRefreshBtn" class="btn" style="justify-content:center">立即刷新数据</button>'}
+          ${state.snapshotMode ? '' : (state.isAdmin
             ? '<button type="button" id="mLogoutBtn" class="btn danger" style="justify-content:center">退出登录</button>'
-            : '<button type="button" id="mLoginBtn" class="btn solid" style="justify-content:center">管理员登录</button>'}
+            : '<button type="button" id="mLoginBtn" class="btn solid" style="justify-content:center">管理员登录</button>')}
         </div>
       `;
       sb.onclick = e => e.stopPropagation();
@@ -5533,6 +6208,12 @@
         document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
         if (state.data) renderTopology(getVisibleLinks());
       };
+      sb.querySelector('#mRouteRailChk').onchange = e => {
+        state.showRouteRail = e.target.checked;
+        localStorage.setItem('lm_route_rail', state.showRouteRail ? '1' : '0');
+        document.getElementById('routeRailToggleBtn').classList.toggle('active', state.showRouteRail);
+        if (state.data) renderAll();
+      };
       const mPortsChk = sb.querySelector('#mPortsChk');
       if (mPortsChk) {
         mPortsChk.onchange = e => {
@@ -5551,7 +6232,10 @@
       if (mAdminBtn) mAdminBtn.onclick = () => { closeMobileMenu(); openAdmin('nodes'); };
       const mEditBtn = sb.querySelector('#mEditTopoBtn');
       if (mEditBtn) mEditBtn.onclick = () => { closeMobileMenu(); toggleEditMode(); };
-      sb.querySelector('#mRefreshBtn').onclick = () => { closeMobileMenu(); fetchData(); };
+      const mSnapBtn = sb.querySelector('#mExportSnapBtn');
+      if (mSnapBtn) mSnapBtn.onclick = () => { closeMobileMenu(); exportSnapshotHtml(); };
+      const mRefreshBtn = sb.querySelector('#mRefreshBtn');
+      if (mRefreshBtn) mRefreshBtn.onclick = () => { closeMobileMenu(); fetchData(); };
       const mLogoutBtn = sb.querySelector('#mLogoutBtn');
       if (mLogoutBtn) mLogoutBtn.onclick = () => { closeMobileMenu(); document.getElementById('logoutBtn').click(); };
       const mLoginBtn = sb.querySelector('#mLoginBtn');
@@ -5825,10 +6509,11 @@
           closeLayoutSettings();
           return;
         }
-        if (!state.editMode && (state.selectedNode || state.selectedLink)) {
+        if (!state.editMode && (state.selectedNode || state.selectedLink || state.selectedRouteKey)) {
           e.preventDefault();
           state.selectedNode = null;
           state.selectedLink = null;
+          state.selectedRouteKey = null;
           renderAll();
         }
       }
@@ -5863,6 +6548,13 @@
       document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
       if (state.data) renderTopology(getVisibleLinks());
     };
+    document.getElementById('routeRailToggleBtn').onclick = () => {
+      state.showRouteRail = !state.showRouteRail;
+      localStorage.setItem('lm_route_rail', state.showRouteRail ? '1' : '0');
+      document.getElementById('routeRailToggleBtn').classList.toggle('active', state.showRouteRail);
+      if (state.data) renderAll();
+    };
+    document.getElementById('exportSnapshotBtn').onclick = exportSnapshotHtml;
     document.getElementById('targetToggleBtn').onclick = () => {
       state.showPorts = !state.showPorts;
       document.getElementById('targetToggleBtn').classList.toggle('active', state.showPorts);
@@ -5895,7 +6587,7 @@
         else renderTopology(getVisibleLinks());
       }, 120);
     });
-    document.getElementById('clearSelectionBtn').onclick = () => { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); };
+    document.getElementById('clearSelectionBtn').onclick = () => { state.selectedNode = null; state.selectedLink = null; state.selectedRouteKey = null; closeDrawer(); renderAll(); };
     document.getElementById('detailSearch').oninput = e => {
       state.detailQuery = e.target.value;
       clearTimeout(state.searchTimer);
@@ -5930,7 +6622,7 @@
       const { left, top, right, bottom } = detailDialog.getBoundingClientRect();
       if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) closeDrawer();
     };
-    topoSvg.onclick = () => { if (!state.editMode && (state.selectedNode || state.selectedLink)) { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); } };
+    topoSvg.onclick = () => { if (!state.editMode && (state.selectedNode || state.selectedLink || state.selectedRouteKey)) { state.selectedNode = null; state.selectedLink = null; state.selectedRouteKey = null; closeDrawer(); renderAll(); } };
 
     // Admin modal bindings (close via top-right button or Esc only — ignore backdrop click)
     document.getElementById('adminBtn').onclick = () => openAdmin('nodes');
@@ -5960,6 +6652,7 @@
       } else {
         state.selectedNode = null;
         state.selectedLink = null;
+        state.selectedRouteKey = null;
       }
       closeDrawer();
       renderAll();

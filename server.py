@@ -31,6 +31,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import sqlite3
 import sys
 import tarfile
@@ -226,12 +227,70 @@ def _single_display_ip(ip: str) -> dict:
 TARGET_FIELDS = ("targetHost", "targetPort", "targetMode", "targetIpv6", "targetIcmp")
 ICMP_METHODS = {"ICMP", "ICMP6", "反向ICMP", "三网ICMP", "三网ICMP6"}
 TCP_METHODS = {"TCPing", "TCPing6", "三网TCPing", "三网TCPing6"}
-LINK_ALERT_MODES = ("standard", "consecutive", "observe")
+LINK_ALERT_MODES = ("standard", "adaptive", "consecutive", "observe")
 DEFAULT_LINK_OUTAGE_FAILURES = 4
 LINK_PROBE_FIELDS = ("probeHost", "probePort", "probeMode", "probeIpv6", "probeIcmp")
+ADAPTIVE_BASELINE_WINDOW_SEC = 21600
+ADAPTIVE_HARD_ERR_MS = 1000.0
+CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+NAT64_NETS = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
 
 
-def _parse_probe_host(value: object, *, allow_empty: bool = False) -> tuple[str, bool | None]:
+def is_forbidden_ip(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    for attr in ("ipv4_mapped", "sixtofour"):
+        sub = getattr(address, attr, None)
+        if sub is not None and is_forbidden_ip(sub):
+            return True
+    teredo = getattr(address, "teredo", None)
+    if isinstance(teredo, tuple):
+        if any(sub is not None and is_forbidden_ip(sub) for sub in teredo):
+            return True
+    if (
+        not address.is_global
+        or address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_unspecified
+        or address.is_multicast
+        or address.is_reserved
+    ):
+        return True
+    if address.version == 4 and address in CGNAT_NET:
+        return True
+    if address.version == 6 and any(address in net for net in NAT64_NETS):
+        return True
+    return False
+
+
+def _validate_target_ssrf(host: str, address: ipaddress.IPv4Address | ipaddress.IPv6Address | None) -> None:
+    if not host:
+        return
+    if address is not None:
+        if is_forbidden_ip(address):
+            raise ValueError("已启用防 SSRF 限制：不允许填写内网、回环、链路本地或保留 IP")
+        return
+    if host.lower() in ("localhost", "localhost.localdomain") or host.lower().endswith(".localhost"):
+        raise ValueError("已启用防 SSRF 限制：不允许使用本地主机名")
+    try:
+        infos = socket.getaddrinfo(host, None, 0, socket.SOCK_STREAM)
+    except OSError:
+        return
+    for info in infos:
+        raw_ip = info[4][0].split("%", 1)[0]
+        try:
+            resolved = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            continue
+        if is_forbidden_ip(resolved):
+            raise ValueError("已启用防 SSRF 限制：目标域名解析到内网、回环或保留 IP")
+
+
+def _parse_probe_host(
+    value: object,
+    *,
+    allow_empty: bool = False,
+    check_ssrf: bool = False,
+) -> tuple[str, bool | None]:
     host = str(value or "").strip()
     bracketed = host.startswith("[") and host.endswith("]")
     if bracketed:
@@ -253,11 +312,15 @@ def _parse_probe_host(value: object, *, allow_empty: bool = False) -> tuple[str,
         valid = allow_empty and not bracketed
     if not valid or len(host) > 128:
         raise ValueError("请输入有效的 IPv4、IPv6 或域名，端口请单独填写")
+    if check_ssrf:
+        _validate_target_ssrf(host, address)
     return host, address.version == 6 if address is not None else None
 
 
-def _target_settings(data: dict, *, allow_empty: bool = False) -> dict:
-    host, literal_ipv6 = _parse_probe_host(data.get("targetHost"), allow_empty=allow_empty)
+def _target_settings(data: dict, *, allow_empty: bool = False, check_ssrf: bool | None = None) -> dict:
+    if check_ssrf is None:
+        check_ssrf = not allow_empty and bool(get_config().get("block_private_probe_targets", False))
+    host, literal_ipv6 = _parse_probe_host(data.get("targetHost"), allow_empty=allow_empty, check_ssrf=check_ssrf)
     ipv6 = bool(data.get("targetIpv6", False)) if literal_ipv6 is None else literal_ipv6
     mode = data.get("targetMode", "tcp")
     if mode not in ("tcp", "icmp"):
@@ -274,8 +337,10 @@ def _target_settings(data: dict, *, allow_empty: bool = False) -> dict:
             "targetIpv6": ipv6, "targetIcmp": bool(data.get("targetIcmp", True))}
 
 
-def _link_probe_settings(data: dict, *, allow_empty: bool = False) -> dict:
-    host, literal_ipv6 = _parse_probe_host(data.get("probeHost"), allow_empty=allow_empty)
+def _link_probe_settings(data: dict, *, allow_empty: bool = False, check_ssrf: bool | None = None) -> dict:
+    if check_ssrf is None:
+        check_ssrf = bool(get_config().get("block_private_probe_targets", False))
+    host, literal_ipv6 = _parse_probe_host(data.get("probeHost"), allow_empty=allow_empty, check_ssrf=check_ssrf)
     ipv6 = bool(data.get("probeIpv6", False)) if literal_ipv6 is None else literal_ipv6
     mode = data["probeMode"]
     if mode not in ("tcp", "echo", "icmp"):
@@ -515,9 +580,9 @@ def _normalize_topology(data: dict) -> dict:
         }
         if kind == "target":
             try:
-                node_obj.update(_target_settings(n, allow_empty=True))
+                node_obj.update(_target_settings(n, allow_empty=True, check_ssrf=False))
             except ValueError:
-                node_obj.update(_target_settings({}, allow_empty=True))
+                node_obj.update(_target_settings({}, allow_empty=True, check_ssrf=False))
         nodes[nid] = node_obj
 
     links: list[dict] = []
@@ -587,7 +652,7 @@ def _normalize_topology(data: dict) -> dict:
             if isinstance(l.get("probeKey"), str):
                 item["probeKey"] = l["probeKey"].strip()
             mode = l.get("alertMode")
-            if mode in ("consecutive", "observe"):
+            if mode in ("adaptive", "consecutive", "observe"):
                 item["alertMode"] = mode
             if mode == "consecutive":
                 count = l.get("alertConsecutiveFailures")
@@ -618,7 +683,7 @@ def _normalize_topology(data: dict) -> dict:
                 if not _is_reverse_probe(link, nid) or link["probeMode"] == "echo" or not link["probeHost"]:
                     continue
                 try:
-                    n.update(_target_settings({key: link[key.replace("target", "probe", 1)] for key in TARGET_FIELDS}))
+                    n.update(_target_settings({key: link[key.replace("target", "probe", 1)] for key in TARGET_FIELDS}, check_ssrf=False))
                 except ValueError:
                     continue
                 break
@@ -1171,6 +1236,32 @@ def _eval_latency(
     return "ok", eval_rtt, warn_pct
 
 
+def _compute_adaptive_baseline(rtts: list[float]) -> dict | None:
+    """Compute P20 floor + IQR jitter adaptive thresholds (matching 6h/5m baseline model)."""
+    s = sorted(float(v) for v in rtts if v is not None and math.isfinite(float(v)) and float(v) > 0)
+    if not s:
+        return None
+    n = len(s)
+
+    def pct(q: float) -> float:
+        idx = min(n - 1, max(0, int((n - 1) * q)))
+        return s[idx]
+
+    b = pct(0.20)
+    iqr = max(0.0, pct(0.75) - pct(0.25))
+    d_warn = min(80.0, max(4.0, 0.35 * b + 1.5, 3.0 * iqr))
+    d_bad = min(160.0, max(8.0, 0.75 * b + 3.0, 6.0 * iqr))
+    err_ms = min(ADAPTIVE_HARD_ERR_MS, round(b + d_bad, 1))
+    warn_ms = min(round(err_ms - 1.0, 1), round(b + d_warn, 1))
+    return {
+        "base": round(b, 1),
+        "iqr": round(iqr, 1),
+        "warnMs": max(1.0, warn_ms),
+        "errMs": max(2.0, err_ms),
+        "samples": n,
+    }
+
+
 def classify_link(
     meta: dict,
     current_rtt: float | None,
@@ -1183,6 +1274,7 @@ def classify_link(
     is_stale: bool,
     has_data: bool,
     policy: dict,
+    baseline: dict | None = None,
 ) -> tuple[str, float | None, float | None]:
     if not has_data or is_stale:
         return "unknown", None, None
@@ -1192,7 +1284,12 @@ def classify_link(
     if mode == "consecutive":
         required = meta.get("alertConsecutiveFailures", DEFAULT_LINK_OUTAGE_FAILURES)
         return ("error" if consec_fail >= required else "ok"), None, None
-    lat_lvl, eval_rtt, exceed_pct = _eval_latency(meta, current_rtt, recent_5m_ok_rtts, policy)
+    eff_meta = meta
+    if mode == "adaptive" and baseline is not None:
+        eff_meta = {**meta, "warnMs": baseline["warnMs"], "errMs": baseline["errMs"]}
+    lat_lvl, eval_rtt, exceed_pct = _eval_latency(eff_meta, current_rtt, recent_5m_ok_rtts, policy)
+    if mode == "adaptive" and current_rtt is not None and float(current_rtt) >= ADAPTIVE_HARD_ERR_MS:
+        lat_lvl = "error"
     eff_tcp_fail = recent_fail_pct if recent_total >= policy["fail_min_samples"] else 0.0
     eff_icmp_loss = recent_icmp_loss_pct if recent_icmp_sent >= policy["icmp_min_sent"] else 0.0
     if (
@@ -1248,7 +1345,9 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
     recent_5m = now - 300
     recent_90s = now - 90
 
+    adaptive_keys = [_link_probe_key(l) for l in real_links if l.get("alertMode") == "adaptive"]
     latest_map = _ensure_latest_cache()
+    baseline_rtts: dict[str, list[float]] = {k: [] for k in adaptive_keys}
     with DB_LOCK:
         conn = db_connect()
         try:
@@ -1256,6 +1355,15 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
                 "SELECT ts, link_id, ok, rtt_ms, icmp_sent, icmp_lost FROM samples WHERE ts >= ? ORDER BY ts ASC",
                 (since,),
             ).fetchall()
+            if adaptive_keys and win_sec < ADAPTIVE_BASELINE_WINDOW_SEC:
+                placeholders = ",".join("?" for _ in adaptive_keys)
+                b_rows = conn.execute(
+                    f"SELECT link_id, rtt_ms FROM samples WHERE ts >= ? AND ok = 1 AND rtt_ms IS NOT NULL AND link_id IN ({placeholders})",
+                    (now - ADAPTIVE_BASELINE_WINDOW_SEC, *adaptive_keys),
+                ).fetchall()
+                for b_lid, b_rtt in b_rows:
+                    if b_lid in baseline_rtts:
+                        baseline_rtts[b_lid].append(float(b_rtt))
         finally:
             conn.close()
 
@@ -1263,6 +1371,10 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
     for r in rows:
         if r[1] in by_link:
             by_link[r[1]].append(r)
+    if adaptive_keys and win_sec >= ADAPTIVE_BASELINE_WINDOW_SEC:
+        cutoff_6h = now - ADAPTIVE_BASELINE_WINDOW_SEC
+        for k in adaptive_keys:
+            baseline_rtts[k] = [float(p[3]) for p in by_link[k] if p[0] >= cutoff_6h and p[2] == 1 and p[3] is not None]
 
     computed: dict[str, dict] = {}
     for meta in real_links:
@@ -1343,12 +1455,37 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
                 })
                 idx += step
 
+        baseline = None
+        baseline_mode = ""
+        if meta.get("alertMode") == "adaptive":
+            rtts_6h = baseline_rtts.get(probe_key, [])
+            if len(rtts_6h) >= 6:
+                baseline = _compute_adaptive_baseline(rtts_6h)
+                baseline_mode = "6h"
+            elif len(recent_5m_ok_rtts) >= 3:
+                baseline = _compute_adaptive_baseline(recent_5m_ok_rtts)
+                baseline_mode = "5m"
+            else:
+                baseline_mode = "fallback"
+
         status, eval_rtt, exceed_pct = classify_link(
             meta, current_rtt, recent_5m_ok_rtts, consec_fail,
             recent_fail_pct, recent_total,
             recent_icmp_loss_pct, recent_icmp_sent,
             is_stale, has_data, policy,
+            baseline=baseline,
         )
+
+        extra_adaptive = {}
+        if meta.get("alertMode") == "adaptive":
+            extra_adaptive["baselineMode"] = baseline_mode
+            if baseline is not None:
+                extra_adaptive.update({
+                    "baselineMs": baseline["base"],
+                    "baselineIqr": baseline["iqr"],
+                    "adaptiveWarnMs": baseline["warnMs"],
+                    "adaptiveErrMs": baseline["errMs"],
+                })
 
         computed[lid] = {
             **meta,
@@ -1376,6 +1513,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
             "lastTs": last["ts"] if last else 0,
             "isStale": is_stale,
             "series": series,
+            **extra_adaptive,
         }
 
     out_links = []
@@ -1542,6 +1680,7 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
         "range": range_key,
         "readonly": False,
         "publicReadonly": bool(cfg.get("public_readonly", False)),
+        "blockPrivateTargets": bool(cfg.get("block_private_probe_targets", False)),
         "domain": cfg.get("domain", ""),
         "username": str(cfg.get("web_username", "admin")).strip() or "admin",
         "chains": chains,
@@ -1911,7 +2050,15 @@ def _evaluate_alerts() -> None:
             is_err = l["status"] == "error"
             loss_summary = f"TCP 失败 {l['recentFail']:.2f}% · {_recent_icmp_summary(l, 2)}"
             consecutive_only = l.get("alertMode") == "consecutive"
-            latency_summary = rtt_s if consecutive_only else f"{lat_detail}（告警 ≥{l['warnMs']}ms · 异常 ≥{l['errMs']}ms）"
+            if consecutive_only:
+                latency_summary = rtt_s
+            elif l.get("alertMode") == "adaptive" and l.get("adaptiveWarnMs") is not None:
+                latency_summary = (
+                    f"{lat_detail}（自适应基线 {l.get('baselineMs', '-')}ms"
+                    f" · 告警 ≥{l['adaptiveWarnMs']}ms · 异常 ≥{l['adaptiveErrMs']}ms）"
+                )
+            else:
+                latency_summary = f"{lat_detail}（告警 ≥{l['warnMs']}ms · 异常 ≥{l['errMs']}ms）"
             fields = [
                 ("🔗", "异常链路" if is_err else "告警链路", f"{src_name} → {dst_name}", False),
                 ("📂", "所属分组", ch_label, False),
@@ -2226,6 +2373,7 @@ if command -v crontab >/dev/null 2>&1; then
   (crontab -l 2>/dev/null | grep -v 'link-probe' || true) | crontab - 2>/dev/null || true
 fi
 step='移除探针文件、配置和缓存'
+rm -rf /var/cache/link-probe /etc/sysctl.d/99-link-probe.conf
 rm -f /usr/local/sbin/link-probe.py /usr/local/sbin/link-probe.sh /usr/local/sbin/link-probe-run.sh /etc/link-probe.json /etc/link-probe.env /var/cache/link-probe-targets.json /var/cache/link-probe-targets.tsv /var/cache/link-probe-interval /var/cache/link-probe-last-slot
 echo "[link-monitor] 探针卸载完成。"
 """
@@ -2248,6 +2396,11 @@ Type=simple
 ExecStart=/usr/bin/python3 /usr/local/sbin/link-echo.py {port}
 Restart=always
 RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+MemoryMax=32M
 
 [Install]
 WantedBy=multi-user.target
@@ -2262,13 +2415,15 @@ echo "[link-monitor] Echo 服务端安装完成，监听端口 {port}。"
 """
 
     # Default: kind == "probe"
+    block_private = "1" if cfg.get("block_private_probe_targets", False) else "0"
     return header + f"""NODE_ID="{node}"
 SERVER_URL="{base_url}"
 PUSH_TOKEN="{push_token}"
+BLOCK_PRIVATE="{block_private}"
 
 echo "[link-monitor] 正在为节点 $NODE_ID 安装云同步探针…"
 step='下载探针脚本'
-mkdir -p /usr/local/sbin /var/cache
+mkdir -p /usr/local/sbin /var/cache/link-probe
 install_probe_script() {{
   target="$2"
   staged=$(mktemp "${{target}}.XXXXXX")
@@ -2294,10 +2449,13 @@ if command -v python3 >/dev/null 2>&1; then
   "server_url": "${{SERVER_URL}}",
   "push_url": "${{SERVER_URL}}/api/push",
   "push_token": "${{PUSH_TOKEN}}",
+  "block_private": ${{BLOCK_PRIVATE}},
   "targets": []
 }}
 EOF
+  chmod 600 "$CONFIG_STAGE"
   mv -f "$CONFIG_STAGE" /etc/link-probe.json
+  CFG_FILE="/etc/link-probe.json"
   RUN_CMD="/usr/bin/env python3 ${{AGENT_PATH}} /etc/link-probe.json"
 else
   AGENT_TYPE="Shell"
@@ -2310,13 +2468,43 @@ NODE_ID="${{NODE_ID}}"
 SERVER_URL="${{SERVER_URL}}"
 PUSH_TOKEN="${{PUSH_TOKEN}}"
 EOF
+  chmod 600 "$CONFIG_STAGE"
   mv -f "$CONFIG_STAGE" /etc/link-probe.env
+  CFG_FILE="/etc/link-probe.env"
   RUN_CMD="/bin/sh ${{AGENT_PATH}}"
 fi
 
 step='配置定时任务'
 echo "[link-monitor] 正在配置探针定时任务…"
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  PROBE_USER="root"
+  PROBE_GROUP="root"
+  if ! id -u link-probe >/dev/null 2>&1; then
+    if command -v useradd >/dev/null 2>&1; then
+      useradd -r -s /usr/sbin/nologin -M link-probe 2>/dev/null || true
+    elif command -v adduser >/dev/null 2>&1; then
+      adduser -S -D -H -s /sbin/nologin link-probe 2>/dev/null || true
+    fi
+  fi
+  if id -u link-probe >/dev/null 2>&1; then
+    PROBE_USER="link-probe"
+    PROBE_GROUP="$(id -gn link-probe)"
+    PROBE_GID="$(id -g link-probe)"
+    chown "$PROBE_USER:$PROBE_GROUP" "$CFG_FILE"
+    chown -R "$PROBE_USER:$PROBE_GROUP" /var/cache/link-probe
+    if [ -r /proc/sys/net/ipv4/ping_group_range ] && command -v sysctl >/dev/null 2>&1; then
+      read -r CUR_LO CUR_HI < /proc/sys/net/ipv4/ping_group_range 2>/dev/null || {{ CUR_LO=1; CUR_HI=0; }}
+      if [ "$CUR_LO" -gt "$CUR_HI" ] 2>/dev/null; then
+        PG_LO="$PROBE_GID"; PG_HI="$PROBE_GID"
+      else
+        PG_LO=$(( CUR_LO < PROBE_GID ? CUR_LO : PROBE_GID ))
+        PG_HI=$(( CUR_HI > PROBE_GID ? CUR_HI : PROBE_GID ))
+      fi
+      mkdir -p /etc/sysctl.d
+      printf 'net.ipv4.ping_group_range = %s %s\n' "$PG_LO" "$PG_HI" > /etc/sysctl.d/99-link-probe.conf
+      sysctl -q -w "net.ipv4.ping_group_range=${{PG_LO}} ${{PG_HI}}" 2>/dev/null || true
+    fi
+  fi
   cat > /etc/systemd/system/link-probe.service <<UNIT
 [Unit]
 Description=Link Monitor 云同步探针（${{NODE_ID}}）
@@ -2324,7 +2512,17 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+User=${{PROBE_USER}}
+Group=${{PROBE_GROUP}}
+Environment=LINK_PROBE_CACHE_DIR=/var/cache/link-probe
+Environment=LINK_PROBE_BLOCK_PRIVATE=${{BLOCK_PRIVATE}}
 ExecStart=${{RUNNER}} 15 ${{RUN_CMD}}
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/cache/link-probe
+MemoryMax=64M
 UNIT
   cat > /etc/systemd/system/link-probe.timer <<'TIMER'
 [Unit]
@@ -2343,7 +2541,7 @@ TIMER
   systemctl restart link-probe.timer
   SCHED="systemd 定时器（按云端设置，默认 30 秒）"
 else
-  (crontab -l 2>/dev/null | grep -v 'link-probe' || true; echo "* * * * * ${{RUNNER}} 60 ${{RUN_CMD}} >/dev/null 2>&1") | crontab -
+  (crontab -l 2>/dev/null | grep -v 'link-probe' || true; echo "* * * * * LINK_PROBE_CACHE_DIR=/var/cache/link-probe LINK_PROBE_BLOCK_PRIVATE=${{BLOCK_PRIVATE}} ${{RUNNER}} 60 ${{RUN_CMD}} >/dev/null 2>&1") | crontab -
   if command -v rc-service >/dev/null 2>&1; then
     rc-update add crond default >/dev/null 2>&1 || true
     rc-service crond start >/dev/null 2>&1 || true
@@ -2356,7 +2554,7 @@ echo "[link-monitor] 正在进行首次云端同步和探测…"
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl start link-probe.service
 else
-  "$RUNNER" 60 $RUN_CMD
+  LINK_PROBE_CACHE_DIR=/var/cache/link-probe LINK_PROBE_BLOCK_PRIVATE="$BLOCK_PRIVATE" "$RUNNER" 60 $RUN_CMD
 fi
 echo "[link-monitor] 探针安装完成。节点 $NODE_ID，类型 $AGENT_TYPE，调度方式 $SCHED。"
 """
@@ -2390,6 +2588,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _accepts_gzip(self) -> bool:
         return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
 
+    def _send_security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob: https: http:; connect-src 'self'; font-src 'self'; "
+            "object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'",
+        )
+
     def _send_json(self, code: int, data: object, extra_headers: dict | None = None) -> None:
         raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         use_gz = len(raw) > 512 and self._accepts_gzip()
@@ -2398,6 +2608,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         if use_gz:
             self.send_header("Content-Encoding", "gzip")
             self.send_header("Vary", "Accept-Encoding")
@@ -2407,12 +2618,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_text(self, code: int, text: str, content_type: str = "text/plain; charset=utf-8") -> None:
+    def _send_text(
+        self,
+        code: int,
+        text: str,
+        content_type: str = "text/plain; charset=utf-8",
+        extra_headers: dict | None = None,
+    ) -> None:
         raw = text.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -2508,6 +2729,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "public, max-age=86400")
+            self._send_security_headers()
             self.end_headers()
             self.wfile.write(raw)
             return
@@ -2518,6 +2740,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_response(304)
                 self.send_header("ETag", etag)
                 self.send_header("Cache-Control", "no-cache")
+                self._send_security_headers()
                 self.end_headers()
                 return
             use_gz = self._accepts_gzip()
@@ -2527,6 +2750,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("ETag", etag)
             self.send_header("Cache-Control", "no-cache")
+            self._send_security_headers()
             if use_gz:
                 self.send_header("Content-Encoding", "gzip")
                 self.send_header("Vary", "Accept-Encoding")
@@ -2599,6 +2823,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", f'attachment; filename="{name}"')
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
             self.end_headers()
             self.wfile.write(raw)
             return
@@ -2623,6 +2848,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", found[1])
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "public, max-age=3600")
+            self._send_security_headers()
             self.end_headers()
             self.wfile.write(raw)
             return
@@ -2671,15 +2897,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ]
                 if qs.get("schedule") == ["1"]:
                     lines.insert(0, f"#interval_seconds\t{get_probe_interval(get_config())}")
-                self._send_text(200, "\n".join(lines) + ("\n" if lines else ""))
+                tsv_body = "\n".join(lines) + ("\n" if lines else "")
+                etag = f'"{hashlib.sha256(tsv_body.encode("utf-8")).hexdigest()[:16]}"'
+                if (self.headers.get("If-None-Match") or "").strip() == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "no-store")
+                    self._send_security_headers()
+                    self.end_headers()
+                    return
+                self._send_text(200, tsv_body, extra_headers={"ETag": etag})
                 return
-            self._send_json(200, {
+            payload_obj = {
                 "ok": True,
                 "node": node_id,
                 "push_url": f"{self._public_base_url()}/api/push",
                 "interval_seconds": get_probe_interval(get_config()),
                 "targets": targets,
-            })
+            }
+            etag = f'"{hashlib.sha256(json.dumps(payload_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]}"'
+            if (self.headers.get("If-None-Match") or "").strip() == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-store")
+                self._send_security_headers()
+                self.end_headers()
+                return
+            self._send_json(200, payload_obj, extra_headers={"ETag": etag})
             return
 
         # 10-minute signed one-click installer endpoints
@@ -2934,6 +3178,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 cfg["probe_interval_seconds"] = interval
             if "public_readonly" in body:
                 cfg["public_readonly"] = bool(body["public_readonly"])
+            if "block_private_probe_targets" in body:
+                cfg["block_private_probe_targets"] = bool(body["block_private_probe_targets"])
             if "domain" in body:
                 dom = str(body["domain"]).strip().rstrip("/")
                 dom = re.sub(r"^https?://", "", dom)[:128]
@@ -3705,6 +3951,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 target["errMs"] = err_ms
                 target["staleSec"] = stale_sec
                 target["alertEnabled"] = bool(body.get("alertEnabled", target.get("alertEnabled", True)))
+                if "alertMode" in body and not target.get("mirror_of"):
+                    req_mode = str(body.get("alertMode") or "standard").strip().lower()
+                    if req_mode not in LINK_ALERT_MODES:
+                        self._send_json(400, {"ok": False, "error": "无效的链路判定方式"})
+                        return
+                    req_count = body.get("alertConsecutiveFailures", target.get("alertConsecutiveFailures", DEFAULT_LINK_OUTAGE_FAILURES))
+                    if req_mode == "consecutive" and (type(req_count) is not int or not 1 <= req_count <= 10):
+                        self._send_json(400, {"ok": False, "error": "连续失败次数须为 1–10 的整数"})
+                        return
+                    if target.get("alertMode", "standard") != req_mode or (
+                        req_mode == "consecutive" and target.get("alertConsecutiveFailures") != req_count
+                    ):
+                        target.pop("alertMode", None)
+                        target.pop("alertConsecutiveFailures", None)
+                        if req_mode != "standard":
+                            target["alertMode"] = req_mode
+                        if req_mode == "consecutive":
+                            target["alertConsecutiveFailures"] = req_count
+                        target["alertPolicyRev"] = secrets.token_hex(8)
+                        target["alertPolicySince"] = int(time.time())
                 target["method"] = str(body.get("method", target["method"])).strip()[:20] or target["method"]
                 port = "ICMP" if target["probeMode"] == "icmp" else str(target["probePort"])
                 if "probePort" in body or "probeMode" in body:
@@ -3791,7 +4057,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except ValueError as exc:
                     self._send_json(400, {"ok": False, "error": str(exc)})
                     return
-                links.append({
+                new_link_obj = {
                     "id": lid,
                     "src": src,
                     "dst": dst,
@@ -3805,7 +4071,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "staleSec": stale_sec,
                     "alertEnabled": bool(body.get("alertEnabled", True)),
                     "note": str(body.get("note", "")).strip()[:240],
-                })
+                }
+                req_mode = str(body.get("alertMode") or "standard").strip().lower()
+                if req_mode not in LINK_ALERT_MODES:
+                    self._send_json(400, {"ok": False, "error": "无效的链路判定方式"})
+                    return
+                if req_mode != "standard":
+                    new_link_obj["alertMode"] = req_mode
+                if req_mode == "consecutive":
+                    req_count = body.get("alertConsecutiveFailures", DEFAULT_LINK_OUTAGE_FAILURES)
+                    if type(req_count) is not int or not 1 <= req_count <= 10:
+                        self._send_json(400, {"ok": False, "error": "连续失败次数须为 1–10 的整数"})
+                        return
+                    new_link_obj["alertConsecutiveFailures"] = req_count
+                links.append(new_link_obj)
                 for end_id in (src, dst):
                     nd = nodes[end_id]
                     if chain not in nd["chains"]:

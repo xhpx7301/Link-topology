@@ -9,6 +9,7 @@
   "session_secret": "REPLACE_WITH_RANDOM_HEX_SECRET",
   "web_username": "admin",
   "public_readonly": false,
+  "block_private_probe_targets": false,
   "web_password_salt": "GENERATED_BY_INSTALLER",
   "web_password_hash": "GENERATED_BY_INSTALLER",
   "backup": {
