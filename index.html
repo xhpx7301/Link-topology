@@ -266,64 +266,6 @@
       .topology-workspace:has(.layout-settings-panel:not(.hidden)) {
         display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 27vw, 350px); align-items: start; gap: 12px;
       }
-      .topology-workspace:has(.layout-settings-panel:not(.hidden)) .route-rail-panel { display: none; }
-    }
-    @media (min-width: 1120px) {
-      .topology-workspace:has(.route-rail-panel:not(.hidden)) {
-        display: grid; grid-template-columns: minmax(0, 1fr) 316px; align-items: stretch; gap: 12px;
-      }
-    }
-    .route-rail-panel {
-      display: flex; flex-direction: column; min-width: 0; max-height: 540px;
-      border-radius: 16px; border: 1px solid var(--border); background: var(--card); overflow: hidden;
-    }
-    @media (max-width: 1119px) {
-      .route-rail-panel { margin-top: 12px; max-height: 360px; }
-    }
-    .route-rail-head {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 11px 14px; border-bottom: 1px solid var(--border);
-      background: color-mix(in srgb, var(--surface) 72%, var(--card));
-    }
-    .route-rail-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
-    .route-rail-filters {
-      display: flex; align-items: center; gap: 5px; padding: 8px 12px;
-      border-bottom: 1px solid var(--border); overflow-x: auto; white-space: nowrap; flex-shrink: 0;
-    }
-    .route-rail-filters .filter-pill { padding: 4px 9px; font-size: 11px; }
-    .route-rail-list {
-      flex: 1; min-height: 0; overflow-y: auto; padding: 8px;
-      display: flex; flex-direction: column; gap: 7px;
-    }
-    .route-rail-item {
-      width: 100%; text-align: left; border-radius: 11px; border: 1px solid var(--border);
-      background: var(--surface); color: var(--fg); padding: 9px 11px; cursor: pointer;
-      display: flex; flex-direction: column; gap: 5px; transition: border-color 0.15s ease, background 0.15s ease;
-    }
-    .route-rail-item:hover { border-color: var(--primary); }
-    .route-rail-item.selected {
-      border-color: var(--primary);
-      background: color-mix(in srgb, var(--primary) 10%, var(--surface));
-    }
-    .route-rail-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-    .route-rail-path {
-      font-size: 12px; font-weight: 600; line-height: 1.35; min-width: 0;
-      display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
-    }
-    .route-rail-ms { font-size: 13px; font-weight: 700; flex-shrink: 0; white-space: nowrap; }
-    .route-seg-bar {
-      display: flex; gap: 2px; height: 6px; border-radius: 99px;
-      overflow: hidden; background: color-mix(in srgb, var(--border) 60%, transparent);
-    }
-    .route-seg-bar span { height: 100%; min-width: 5px; border-radius: 2px; }
-    .route-rail-sub {
-      display: flex; align-items: center; justify-content: space-between; gap: 6px;
-      font-size: 11px; color: var(--muted);
-    }
-    .route-fastest {
-      padding: 1px 6px; border-radius: 99px; font-size: 10px; font-weight: 600;
-      color: var(--ok); background: color-mix(in srgb, var(--ok) 15%, var(--surface));
-      border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
     }
     @media (min-width: 900px) and (max-width: 1130px) {
       .layout-settings-panel { top: 110px; max-height: calc(100dvh - 122px); }
@@ -374,13 +316,6 @@
     }
     .port-handle:hover, .port-handle.active { fill: var(--primary); stroke-width: 2.6; }
     .wire-preview { stroke: var(--primary); stroke-width: 2.2; stroke-dasharray: 6 4; fill: none; pointer-events: none; }
-    .topo-filter-bar {
-      display: flex; align-items: center; gap: 6px; padding: 8px 16px;
-      border-bottom: 1px solid var(--border);
-      background: color-mix(in srgb, var(--surface) 48%, var(--card));
-      overflow-x: auto; white-space: nowrap; font-size: 12px;
-    }
-    .topo-filter-bar .filter-pill { padding: 4px 10px; font-size: 11.5px; }
     .alignment-guide {
       stroke: var(--primary); stroke-width: 1.5; stroke-dasharray: 5 4;
       vector-effect: non-scaling-stroke; pointer-events: none;
@@ -1340,7 +1275,6 @@
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <button id="flowToggleBtn" class="btn active">流动动效</button>
             <button id="curveToggleBtn" class="btn active">平滑流线</button>
-            <button id="routeRailToggleBtn" class="btn active">路线总览</button>
             <button id="exportSnapshotBtn" class="btn hidden" title="导出脱敏后的离线交互式 HTML 快照">导出快照</button>
             <button id="targetToggleBtn" class="btn">显示 IP 与端口</button>
             <select id="latencyLabelMode" class="select">
@@ -1353,7 +1287,6 @@
           </div>
           <div id="ixFailoverPanel" class="ix-failover-strip hidden" role="group" aria-label="专线运行状态"></div>
         </div>
-        <div id="topoFilterBar" class="topo-filter-bar hidden" role="group" aria-label="拓扑子图筛选"></div>
         <div class="dot-grid-wrap">
           <div id="canvasBgImg" class="canvas-bg-img hidden"></div>
           <div id="canvasBgMask" class="canvas-bg-mask hidden"></div>
@@ -1379,7 +1312,6 @@
         </div>
       </section>
       <aside id="layoutSettingsPanel" class="layout-settings-panel hidden" aria-labelledby="layoutSettingsTitle"></aside>
-      <aside id="routeRailPanel" class="route-rail-panel" aria-label="端到端路线总览"></aside>
       </div>
 
       <section style="display:flex;flex-direction:column;gap:10px;">
@@ -1569,13 +1501,8 @@
       draftLayout: Object.create(null),
       selectedNode: null,
       selectedLink: null,
-      selectedRouteKey: null,
       hoverNode: null,
       hoverLink: null,
-      graphFilterNode: null,
-      routeRailEntryFilter: 'all',
-      showRouteRail: localStorage.getItem('lm_route_rail') !== '0',
-      cachedRoutes: [],
       focusLinks: new Set(),
       detailFilter: 'all', // all | abnormal | loss | muted
       detailChain: 'all',
@@ -1832,160 +1759,6 @@
       roots.forEach(r => dfs(r, [r], [], new Set([r])));
       results.sort((a, b) => a.total - b.total);
       return results;
-    }
-
-    function computeEndToEndRoutes(links) {
-      const nodes = (state.data && state.data.nodes) || {};
-      const outMap = new Map();
-      const inSet = new Set();
-      links.forEach(l => {
-        if (!nodes[l.src] || !nodes[l.dst]) return;
-        if (!outMap.has(l.src)) outMap.set(l.src, []);
-        outMap.get(l.src).push(l);
-        inSet.add(l.dst);
-      });
-      const roots = [...outMap.keys()].filter(id => !inSet.has(id));
-      const routes = [];
-      const rank = { error: 3, warning: 2, unknown: 1, observing: 0, ok: 0 };
-      const dfs = (cur, nodeIds, pathLinks, seen) => {
-        if (routes.length >= 120) return;
-        const outs = (outMap.get(cur) || []).filter(l => !seen.has(l.dst));
-        if (!outs.length) {
-          if (!pathLinks.length) return;
-          let total = 0;
-          let valid = true;
-          let worst = 'ok';
-          const segs = [];
-          pathLinks.forEach((lk, i) => {
-            if ((rank[lk.status] || 0) > (rank[worst] || 0)) worst = lk.status;
-            if (lk.isMirror) return;
-            const prev = i > 0 ? pathLinks[i - 1] : null;
-            if (isEmbeddedReverseHop(prev, lk)) return;
-            const measured = lk.current !== null && lk.current !== undefined && lk.status !== 'unknown';
-            const rtt = measured ? Number(lk.current) : null;
-            if (!measured) valid = false;
-            else total += rtt;
-            segs.push({
-              link: lk,
-              rtt,
-              color: lk.status === 'error' ? 'var(--err)' : lk.status === 'warning' ? 'var(--warn)' : measured ? rttColor(lk) : 'var(--muted)',
-              label: `${nodes[lk.src]?.name || lk.src} → ${nodes[lk.dst]?.name || lk.dst}`,
-            });
-          });
-          if (!segs.length) return;
-          routes.push({
-            key: pathLinks.map(l => l.id).join('|'),
-            rootId: nodeIds[0],
-            leafId: nodeIds[nodeIds.length - 1],
-            nodeIds,
-            linkIds: pathLinks.map(l => l.id),
-            segs,
-            total: valid ? Math.round(total * 10) / 10 : null,
-            worstStatus: worst,
-          });
-          return;
-        }
-        outs.forEach(l => {
-          const ns = new Set(seen); ns.add(l.dst);
-          dfs(l.dst, [...nodeIds, l.dst], [...pathLinks, l], ns);
-        });
-      };
-      roots.forEach(r => dfs(r, [r], [], new Set([r])));
-      routes.sort((a, b) => {
-        const aOk = a.total !== null && a.worstStatus !== 'error' ? 0 : 1;
-        const bOk = b.total !== null && b.worstStatus !== 'error' ? 0 : 1;
-        if (aOk !== bOk) return aOk - bOk;
-        if (a.total !== null && b.total !== null) return a.total - b.total;
-        if (a.total !== null) return -1;
-        if (b.total !== null) return 1;
-        return a.key.localeCompare(b.key);
-      });
-      return routes;
-    }
-
-    function renderRouteRail(links) {
-      const panel = document.getElementById('routeRailPanel');
-      if (!panel) return;
-      const layoutOpen = !layoutSettingsPanel.classList.contains('hidden');
-      const hidden = state.editMode || !state.showRouteRail || layoutOpen;
-      panel.classList.toggle('hidden', hidden);
-      if (hidden) return;
-      const nodes = (state.data && state.data.nodes) || {};
-      const routes = computeEndToEndRoutes(links);
-      state.cachedRoutes = routes;
-      if (state.selectedRouteKey && !routes.some(r => r.key === state.selectedRouteKey)) {
-        state.selectedRouteKey = null;
-      }
-      const rootIds = [...new Set(routes.map(r => r.rootId))];
-      if (state.routeRailEntryFilter !== 'all' && !rootIds.includes(state.routeRailEntryFilter)) {
-        state.routeRailEntryFilter = 'all';
-      }
-      const shown = state.routeRailEntryFilter === 'all'
-        ? routes
-        : routes.filter(r => r.rootId === state.routeRailEntryFilter);
-      const fastestKey = shown.find(r => r.total !== null && r.worstStatus !== 'error')?.key || '';
-      const filterBar = rootIds.length > 1
-        ? `<div class="route-rail-filters">
-            <button type="button" class="filter-pill ${state.routeRailEntryFilter === 'all' ? 'active' : ''}" data-rail-entry="all">全部入口</button>
-            ${rootIds.map(id => `<button type="button" class="filter-pill ${state.routeRailEntryFilter === id ? 'active' : ''}" data-rail-entry="${esc(id)}">${esc(nodes[id]?.name || id)}</button>`).join('')}
-          </div>`
-        : '';
-      const listHtml = shown.length ? shown.map(r => {
-        const isSel = state.selectedRouteKey === r.key;
-        const isFast = r.key === fastestKey;
-        const msTxt = r.total !== null ? `${r.total.toFixed(1)} ms` : (r.worstStatus === 'error' ? '异常' : '等待');
-        const msCol = r.worstStatus === 'error' ? 'var(--err)' : r.worstStatus === 'warning' ? 'var(--warn)' : r.total !== null ? 'var(--ok)' : 'var(--muted)';
-        const sumMeasured = r.segs.reduce((acc, s) => acc + (s.rtt !== null ? Math.max(1, s.rtt) : 10), 0) || 1;
-        const barHtml = r.segs.map(s => {
-          const w = Math.max(8, Math.round(((s.rtt !== null ? Math.max(1, s.rtt) : 10) / sumMeasured) * 100));
-          const tip = `${s.label}: ${s.rtt !== null ? s.rtt + ' ms' : '未就绪'}`;
-          return `<span style="width:${w}%;background:${s.color}" title="${esc(tip)}"></span>`;
-        }).join('');
-        const pathNames = r.nodeIds.map((nid, idx) => {
-          const nd = nodes[nid];
-          const f = idx === 0 || idx === r.nodeIds.length - 1 ? flagHtml(nd?.flag) : '';
-          return `${f}<span>${esc(nd?.name || nid)}</span>`;
-        }).join('<span style="color:var(--muted)">→</span>');
-        const breakdown = r.segs.map(s => s.rtt !== null ? `${s.rtt}ms` : '--').join(' + ');
-        return `<button type="button" class="route-rail-item ${isSel ? 'selected' : ''}" data-route-key="${esc(r.key)}">
-          <div class="route-rail-top">
-            <div class="route-rail-path">${pathNames}</div>
-            <span class="route-rail-ms mono" style="color:${msCol}">${msTxt}</span>
-          </div>
-          <div class="route-seg-bar">${barHtml}</div>
-          <div class="route-rail-sub">
-            <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(breakdown)}</span>
-            ${isFast ? '<span class="route-fastest">最快</span>' : `<span>${r.segs.length} 跳</span>`}
-          </div>
-        </button>`;
-      }).join('') : '<div class="empty-box" style="margin:6px">暂无完整端到端路线</div>';
-
-      panel.innerHTML = `
-        <div class="route-rail-head">
-          <span class="route-rail-title">路线总览 <span class="pill mono" style="padding:1px 7px;font-size:11px">${shown.length}</span></span>
-          ${state.selectedRouteKey ? '<button type="button" id="railClearBtn" class="btn sm">恢复全局</button>' : '<span class="field-hint">点击路线高亮</span>'}
-        </div>
-        ${filterBar}
-        <div class="route-rail-list">${listHtml}</div>
-      `;
-      const clr = panel.querySelector('#railClearBtn');
-      if (clr) clr.onclick = () => { state.selectedRouteKey = null; renderAll(); };
-      panel.querySelectorAll('[data-rail-entry]').forEach(btn => {
-        btn.onclick = () => {
-          state.routeRailEntryFilter = btn.dataset.railEntry || 'all';
-          renderRouteRail(links);
-        };
-      });
-      panel.querySelectorAll('[data-route-key]').forEach(btn => {
-        btn.onclick = () => {
-          const rk = btn.dataset.routeKey;
-          state.selectedNode = null;
-          state.selectedLink = null;
-          state.selectedRouteKey = state.selectedRouteKey === rk ? null : rk;
-          closeDrawer();
-          renderAll();
-        };
-      });
     }
 
     const stCol = s => ({ error: 'var(--err)', warning: 'var(--warn)', ok: 'var(--ok)', observing: 'var(--primary)' }[s] || 'var(--muted)');
@@ -2483,75 +2256,9 @@
       return f ? f.name : cid;
     }
 
-    function getChainLinks() {
+    function getVisibleLinks() {
       if (!state.data) return [];
       return state.data.links.filter(l => state.chain === 'all' || l.chain === state.chain);
-    }
-
-    function traceSubgraphLinkIds(links, nodeId) {
-      const ids = new Set();
-      const trace = (start, dir) => {
-        const q = [start];
-        const visited = new Set([start]);
-        while (q.length) {
-          const cur = q.shift();
-          links.forEach(l => {
-            if (dir === 'down' && l.src === cur) {
-              ids.add(l.id);
-              if (!visited.has(l.dst)) { visited.add(l.dst); q.push(l.dst); }
-            } else if (dir === 'up' && l.dst === cur) {
-              ids.add(l.id);
-              if (!visited.has(l.src)) { visited.add(l.src); q.push(l.src); }
-            }
-          });
-        }
-      };
-      trace(nodeId, 'up');
-      trace(nodeId, 'down');
-      return ids;
-    }
-
-    function getVisibleLinks() {
-      const chainLinks = getChainLinks();
-      if (state.editMode || !state.graphFilterNode || !state.data?.nodes?.[state.graphFilterNode]) {
-        return chainLinks;
-      }
-      const subIds = traceSubgraphLinkIds(chainLinks, state.graphFilterNode);
-      return chainLinks.filter(l => subIds.has(l.id));
-    }
-
-    function renderTopoFilterBar(chainLinks) {
-      const bar = document.getElementById('topoFilterBar');
-      if (!bar) return;
-      const nodesMap = (state.data && state.data.nodes) || {};
-      if (state.graphFilterNode && !nodesMap[state.graphFilterNode]) state.graphFilterNode = null;
-      const { activeNodes } = topologyColumns(chainLinks, nodesMap, state.chain);
-      if (state.editMode || activeNodes.length <= 2) {
-        bar.classList.add('hidden');
-        return;
-      }
-      if (state.graphFilterNode && !activeNodes.some(n => n.id === state.graphFilterNode)) {
-        state.graphFilterNode = null;
-      }
-      bar.classList.remove('hidden');
-      const ordered = [...activeNodes].sort((a, b) => (a.col - b.col) || a.name.localeCompare(b.name));
-      bar.innerHTML = `<span style="color:var(--muted)">视图筛选：</span>` +
-        `<button type="button" class="filter-pill ${!state.graphFilterNode ? 'active' : ''}" data-gfilter="">全部 (${activeNodes.length})</button>` +
-        ordered.map(n => `<button type="button" class="filter-pill ${state.graphFilterNode === n.id ? 'active' : ''}" data-gfilter="${esc(n.id)}">${flagHtml(n.flag)} ${esc(n.name)}</button>`).join('');
-      bar.querySelectorAll('[data-gfilter]').forEach(btn => {
-        btn.onclick = () => {
-          const next = btn.dataset.gfilter || '';
-          state.graphFilterNode = (!next || state.graphFilterNode === next) ? null : next;
-          state.selectedNode = null;
-          state.selectedLink = null;
-          state.selectedRouteKey = null;
-          state.hoverNode = null;
-          state.hoverLink = null;
-          state.autoZoom = true;
-          closeDrawer();
-          renderAll();
-        };
-      });
     }
 
     function renderChainTabs() {
@@ -2572,11 +2279,10 @@
           state.wireDrag = null;
           state.chain = next;
           state.detailChain = 'all';
-          state.graphFilterNode = null;
           state.hoverNode = null;
           state.hoverLink = null;
           state.autoZoom = true;
-          state.selectedNode = null; state.selectedLink = null; state.selectedRouteKey = null; closeDrawer(); renderAll();
+          state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll();
         };
       });
     }
@@ -2865,9 +2571,9 @@
       const realCount = links.filter(l => !l.isMirror).length;
       document.getElementById('graphCount').textContent = `节点 ${activeNodes.length} · 实测链路 ${realCount}`;
 
-      const effNode = state.selectedNode || (!state.selectedLink && !state.selectedRouteKey ? state.hoverNode : null);
-      const effLink = state.selectedLink || (!state.selectedNode && !state.selectedRouteKey ? state.hoverLink : null);
-      const hasFocus = !state.editMode && Boolean(effNode || effLink || state.selectedRouteKey);
+      const effNode = state.selectedNode || (!state.selectedLink ? state.hoverNode : null);
+      const effLink = state.selectedLink || (!state.selectedNode ? state.hoverLink : null);
+      const hasFocus = !state.editMode && Boolean(effNode || effLink);
       const focusNodes = new Set(), focusLinks = new Set();
       const traceDir = (startIds, dir, allowedChains) => {
         const queue = [...startIds];
@@ -2886,14 +2592,7 @@
           });
         }
       };
-      if (state.selectedRouteKey) {
-        const route = (state.cachedRoutes.length ? state.cachedRoutes : computeEndToEndRoutes(links))
-          .find(r => r.key === state.selectedRouteKey);
-        if (route) {
-          route.nodeIds.forEach(nid => focusNodes.add(nid));
-          route.linkIds.forEach(lid => focusLinks.add(lid));
-        }
-      } else if (effNode) {
+      if (effNode) {
         focusNodes.add(effNode);
         const seedChains = new Set(links.filter(l => l.src === effNode || l.dst === effNode).map(l => l.chain));
         traceDir([effNode], 'up', seedChains);
@@ -3153,14 +2852,14 @@
           openLinkEditDrawer(lk.isMirror && lk.mirror_of ? (state.data.links.find(x => x.id === lk.mirror_of) || lk) : lk);
           return;
         }
-        const alreadySelected = state.selectedLink === lid && !state.selectedNode && !state.selectedRouteKey;
-        state.selectedRouteKey = null; state.selectedNode = null; state.selectedLink = lid; renderAll();
+        const alreadySelected = state.selectedLink === lid && !state.selectedNode;
+        state.selectedNode = null; state.selectedLink = lid; renderAll();
         if (alreadySelected) openLinkDrawer(lk);
         else closeDrawer();
       };
 
       const setHoverLink = (lid, on) => {
-        if (state.editMode || state.selectedNode || state.selectedLink || state.selectedRouteKey) return;
+        if (state.editMode || state.selectedNode || state.selectedLink) return;
         const next = on ? lid : null;
         if (state.hoverLink === next && !state.hoverNode) return;
         state.hoverNode = null;
@@ -3285,20 +2984,20 @@
             if (state.editMode) {
               editTopologyNode(nid); return;
             }
-            const alreadySelected = state.selectedNode === nid && !state.selectedLink && !state.selectedRouteKey;
+            const alreadySelected = state.selectedNode === nid && !state.selectedLink;
             state.hoverNode = null; state.hoverLink = null;
-            state.selectedRouteKey = null; state.selectedLink = null; state.selectedNode = nid; renderAll();
+            state.selectedLink = null; state.selectedNode = nid; renderAll();
             if (alreadySelected) openNodeDrawer(nid, getVisibleLinks());
             else closeDrawer();
           };
           g.onpointerenter = e => {
-            if (e.pointerType === 'touch' || state.editMode || state.selectedNode || state.selectedLink || state.selectedRouteKey) return;
+            if (e.pointerType === 'touch' || state.editMode || state.selectedNode || state.selectedLink) return;
             state.hoverLink = null;
             state.hoverNode = g.getAttribute('data-node');
             renderTopology(getVisibleLinks());
           };
           g.onpointerleave = e => {
-            if (e.pointerType === 'touch' || state.editMode || state.selectedNode || state.selectedLink || state.selectedRouteKey) return;
+            if (e.pointerType === 'touch' || state.editMode || state.selectedNode || state.selectedLink) return;
             if (state.hoverNode === g.getAttribute('data-node')) {
               state.hoverNode = null;
               renderTopology(getVisibleLinks());
@@ -3968,42 +3667,6 @@
         <div class="note-box"><strong style="color:var(--fg)">云端同步探针：</strong>上游节点自动拉取后台最新探测目标（0 MB 空闲常驻），通过 HTTPS 推送至主控端保存 7 天历史。</div>
       `;
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
-      if (chartMeta) {
-        const svgEl = drawer.querySelector('#drawerChartSvg');
-        const cross = drawer.querySelector('#chartCrosshair');
-        const dot = drawer.querySelector('#chartActiveDot');
-        const tip = drawer.querySelector('#chartTip');
-        const updateScrub = e => {
-          const rect = svgEl.getBoundingClientRect();
-          if (!rect.width) return;
-          const relX = ((e.clientX - rect.left) / rect.width) * chartMeta.cw;
-          const clampedX = Math.max(chartMeta.pL, Math.min(chartMeta.pL + chartMeta.pw, relX));
-          const idx = Math.min(chartMeta.ptsMeta.length - 1, Math.max(0, Math.round(((clampedX - chartMeta.pL) / chartMeta.pw) * (chartMeta.ptsMeta.length - 1))));
-          const pt = chartMeta.ptsMeta[idx];
-          cross.setAttribute('x1', pt.x.toFixed(1));
-          cross.setAttribute('x2', pt.x.toFixed(1));
-          cross.removeAttribute('display');
-          dot.setAttribute('cx', pt.x.toFixed(1));
-          dot.setAttribute('cy', pt.y.toFixed(1));
-          dot.setAttribute('fill', pt.rtt === null ? 'var(--err)' : col);
-          dot.removeAttribute('display');
-          const dtStr = new Date(pt.ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-          tip.innerHTML = `<div>${esc(dtStr)}</div><div style="font-weight:700;color:${pt.rtt === null ? 'var(--err)' : col}">${pt.rtt === null ? '超时 / 失败' : pt.rtt.toFixed(1) + ' ms'}</div>`;
-          tip.classList.remove('hidden');
-          const pct = (pt.x / chartMeta.cw) * 100;
-          if (pct > 55) { tip.style.left = ''; tip.style.right = `${Math.max(4, 100 - pct + 2).toFixed(1)}%`; }
-          else { tip.style.right = ''; tip.style.left = `${Math.max(4, pct + 2).toFixed(1)}%`; }
-        };
-        const hideScrub = () => {
-          cross.setAttribute('display', 'none');
-          dot.setAttribute('display', 'none');
-          tip.classList.add('hidden');
-        };
-        svgEl.addEventListener('pointerdown', updateScrub);
-        svgEl.addEventListener('pointermove', updateScrub);
-        svgEl.addEventListener('pointerleave', hideScrub);
-        svgEl.addEventListener('pointercancel', hideScrub);
-      }
       if (state.isAdmin) {
         drawer.querySelector('#editNodeBtn').onclick = () => openNodeEditDrawer(nodeId);
       }
@@ -4304,42 +3967,6 @@
         </form>
       `;
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
-      if (chartMeta) {
-        const svgEl = drawer.querySelector('#drawerChartSvg');
-        const cross = drawer.querySelector('#chartCrosshair');
-        const dot = drawer.querySelector('#chartActiveDot');
-        const tip = drawer.querySelector('#chartTip');
-        const updateScrub = e => {
-          const rect = svgEl.getBoundingClientRect();
-          if (!rect.width) return;
-          const relX = ((e.clientX - rect.left) / rect.width) * chartMeta.cw;
-          const clampedX = Math.max(chartMeta.pL, Math.min(chartMeta.pL + chartMeta.pw, relX));
-          const idx = Math.min(chartMeta.ptsMeta.length - 1, Math.max(0, Math.round(((clampedX - chartMeta.pL) / chartMeta.pw) * (chartMeta.ptsMeta.length - 1))));
-          const pt = chartMeta.ptsMeta[idx];
-          cross.setAttribute('x1', pt.x.toFixed(1));
-          cross.setAttribute('x2', pt.x.toFixed(1));
-          cross.removeAttribute('display');
-          dot.setAttribute('cx', pt.x.toFixed(1));
-          dot.setAttribute('cy', pt.y.toFixed(1));
-          dot.setAttribute('fill', pt.rtt === null ? 'var(--err)' : col);
-          dot.removeAttribute('display');
-          const dtStr = new Date(pt.ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-          tip.innerHTML = `<div>${esc(dtStr)}</div><div style="font-weight:700;color:${pt.rtt === null ? 'var(--err)' : col}">${pt.rtt === null ? '超时 / 失败' : pt.rtt.toFixed(1) + ' ms'}</div>`;
-          tip.classList.remove('hidden');
-          const pct = (pt.x / chartMeta.cw) * 100;
-          if (pct > 55) { tip.style.left = ''; tip.style.right = `${Math.max(4, 100 - pct + 2).toFixed(1)}%`; }
-          else { tip.style.right = ''; tip.style.left = `${Math.max(4, pct + 2).toFixed(1)}%`; }
-        };
-        const hideScrub = () => {
-          cross.setAttribute('display', 'none');
-          dot.setAttribute('display', 'none');
-          tip.classList.add('hidden');
-        };
-        svgEl.addEventListener('pointerdown', updateScrub);
-        svgEl.addEventListener('pointermove', updateScrub);
-        svgEl.addEventListener('pointerleave', hideScrub);
-        svgEl.addEventListener('pointercancel', hideScrub);
-      }
       drawer.querySelector('#cancelEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openNodeDrawer(nodeId, getVisibleLinks());
       setupFlagPicker(drawer.querySelector('#nodeEditForm'));
       drawer.querySelector('#delNodeBtn').onclick = e => openNodeDeleteDialog(nodeId, e.currentTarget);
@@ -4433,42 +4060,6 @@
         </form>
       `;
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
-      if (chartMeta) {
-        const svgEl = drawer.querySelector('#drawerChartSvg');
-        const cross = drawer.querySelector('#chartCrosshair');
-        const dot = drawer.querySelector('#chartActiveDot');
-        const tip = drawer.querySelector('#chartTip');
-        const updateScrub = e => {
-          const rect = svgEl.getBoundingClientRect();
-          if (!rect.width) return;
-          const relX = ((e.clientX - rect.left) / rect.width) * chartMeta.cw;
-          const clampedX = Math.max(chartMeta.pL, Math.min(chartMeta.pL + chartMeta.pw, relX));
-          const idx = Math.min(chartMeta.ptsMeta.length - 1, Math.max(0, Math.round(((clampedX - chartMeta.pL) / chartMeta.pw) * (chartMeta.ptsMeta.length - 1))));
-          const pt = chartMeta.ptsMeta[idx];
-          cross.setAttribute('x1', pt.x.toFixed(1));
-          cross.setAttribute('x2', pt.x.toFixed(1));
-          cross.removeAttribute('display');
-          dot.setAttribute('cx', pt.x.toFixed(1));
-          dot.setAttribute('cy', pt.y.toFixed(1));
-          dot.setAttribute('fill', pt.rtt === null ? 'var(--err)' : col);
-          dot.removeAttribute('display');
-          const dtStr = new Date(pt.ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-          tip.innerHTML = `<div>${esc(dtStr)}</div><div style="font-weight:700;color:${pt.rtt === null ? 'var(--err)' : col}">${pt.rtt === null ? '超时 / 失败' : pt.rtt.toFixed(1) + ' ms'}</div>`;
-          tip.classList.remove('hidden');
-          const pct = (pt.x / chartMeta.cw) * 100;
-          if (pct > 55) { tip.style.left = ''; tip.style.right = `${Math.max(4, 100 - pct + 2).toFixed(1)}%`; }
-          else { tip.style.right = ''; tip.style.left = `${Math.max(4, pct + 2).toFixed(1)}%`; }
-        };
-        const hideScrub = () => {
-          cross.setAttribute('display', 'none');
-          dot.setAttribute('display', 'none');
-          tip.classList.add('hidden');
-        };
-        svgEl.addEventListener('pointerdown', updateScrub);
-        svgEl.addEventListener('pointermove', updateScrub);
-        svgEl.addEventListener('pointerleave', hideScrub);
-        svgEl.addEventListener('pointercancel', hideScrub);
-      }
       drawer.querySelector('#cancelAddBtn').onclick = closeDrawer;
       setupFlagPicker(drawer.querySelector('#addNodeForm'));
       document.getElementById('addNodeForm').onsubmit = async e => {
@@ -4894,42 +4485,6 @@
         </form>
       `;
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
-      if (chartMeta) {
-        const svgEl = drawer.querySelector('#drawerChartSvg');
-        const cross = drawer.querySelector('#chartCrosshair');
-        const dot = drawer.querySelector('#chartActiveDot');
-        const tip = drawer.querySelector('#chartTip');
-        const updateScrub = e => {
-          const rect = svgEl.getBoundingClientRect();
-          if (!rect.width) return;
-          const relX = ((e.clientX - rect.left) / rect.width) * chartMeta.cw;
-          const clampedX = Math.max(chartMeta.pL, Math.min(chartMeta.pL + chartMeta.pw, relX));
-          const idx = Math.min(chartMeta.ptsMeta.length - 1, Math.max(0, Math.round(((clampedX - chartMeta.pL) / chartMeta.pw) * (chartMeta.ptsMeta.length - 1))));
-          const pt = chartMeta.ptsMeta[idx];
-          cross.setAttribute('x1', pt.x.toFixed(1));
-          cross.setAttribute('x2', pt.x.toFixed(1));
-          cross.removeAttribute('display');
-          dot.setAttribute('cx', pt.x.toFixed(1));
-          dot.setAttribute('cy', pt.y.toFixed(1));
-          dot.setAttribute('fill', pt.rtt === null ? 'var(--err)' : col);
-          dot.removeAttribute('display');
-          const dtStr = new Date(pt.ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-          tip.innerHTML = `<div>${esc(dtStr)}</div><div style="font-weight:700;color:${pt.rtt === null ? 'var(--err)' : col}">${pt.rtt === null ? '超时 / 失败' : pt.rtt.toFixed(1) + ' ms'}</div>`;
-          tip.classList.remove('hidden');
-          const pct = (pt.x / chartMeta.cw) * 100;
-          if (pct > 55) { tip.style.left = ''; tip.style.right = `${Math.max(4, 100 - pct + 2).toFixed(1)}%`; }
-          else { tip.style.right = ''; tip.style.left = `${Math.max(4, pct + 2).toFixed(1)}%`; }
-        };
-        const hideScrub = () => {
-          cross.setAttribute('display', 'none');
-          dot.setAttribute('display', 'none');
-          tip.classList.add('hidden');
-        };
-        svgEl.addEventListener('pointerdown', updateScrub);
-        svgEl.addEventListener('pointermove', updateScrub);
-        svgEl.addEventListener('pointerleave', hideScrub);
-        svgEl.addEventListener('pointercancel', hideScrub);
-      }
       drawer.querySelector('#copyLinkBtn').onclick = () => openAddLinkDrawer(l);
       drawer.querySelector('#cancelLinkEditBtn').onclick = () => state.adminOpen ? closeDrawer() : openLinkDrawer(l);
       drawer.querySelector('#delLinkBtn').onclick = e => openLinkDeleteDialog(l, e.currentTarget, true);
@@ -5080,42 +4635,6 @@
       setupLinkProbeFields(form, nodes);
       setupLinkAlertModeFields(form);
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
-      if (chartMeta) {
-        const svgEl = drawer.querySelector('#drawerChartSvg');
-        const cross = drawer.querySelector('#chartCrosshair');
-        const dot = drawer.querySelector('#chartActiveDot');
-        const tip = drawer.querySelector('#chartTip');
-        const updateScrub = e => {
-          const rect = svgEl.getBoundingClientRect();
-          if (!rect.width) return;
-          const relX = ((e.clientX - rect.left) / rect.width) * chartMeta.cw;
-          const clampedX = Math.max(chartMeta.pL, Math.min(chartMeta.pL + chartMeta.pw, relX));
-          const idx = Math.min(chartMeta.ptsMeta.length - 1, Math.max(0, Math.round(((clampedX - chartMeta.pL) / chartMeta.pw) * (chartMeta.ptsMeta.length - 1))));
-          const pt = chartMeta.ptsMeta[idx];
-          cross.setAttribute('x1', pt.x.toFixed(1));
-          cross.setAttribute('x2', pt.x.toFixed(1));
-          cross.removeAttribute('display');
-          dot.setAttribute('cx', pt.x.toFixed(1));
-          dot.setAttribute('cy', pt.y.toFixed(1));
-          dot.setAttribute('fill', pt.rtt === null ? 'var(--err)' : col);
-          dot.removeAttribute('display');
-          const dtStr = new Date(pt.ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-          tip.innerHTML = `<div>${esc(dtStr)}</div><div style="font-weight:700;color:${pt.rtt === null ? 'var(--err)' : col}">${pt.rtt === null ? '超时 / 失败' : pt.rtt.toFixed(1) + ' ms'}</div>`;
-          tip.classList.remove('hidden');
-          const pct = (pt.x / chartMeta.cw) * 100;
-          if (pct > 55) { tip.style.left = ''; tip.style.right = `${Math.max(4, 100 - pct + 2).toFixed(1)}%`; }
-          else { tip.style.right = ''; tip.style.left = `${Math.max(4, pct + 2).toFixed(1)}%`; }
-        };
-        const hideScrub = () => {
-          cross.setAttribute('display', 'none');
-          dot.setAttribute('display', 'none');
-          tip.classList.add('hidden');
-        };
-        svgEl.addEventListener('pointerdown', updateScrub);
-        svgEl.addEventListener('pointermove', updateScrub);
-        svgEl.addEventListener('pointerleave', hideScrub);
-        svgEl.addEventListener('pointercancel', hideScrub);
-      }
       drawer.querySelector('#cancelAddLinkBtn').onclick = closeDrawer;
       form.onsubmit = async e => {
         e.preventDefault();
@@ -6445,8 +5964,6 @@
       if (!state.data) return;
       renderChainTabs();
       renderIxFailover();
-      const chainLinks = getChainLinks();
-      renderTopoFilterBar(chainLinks);
       const links = getVisibleLinks();
       const realLinks = links.filter(l => !l.isMirror);
       document.getElementById('cntOk').textContent = realLinks.filter(l => l.status === 'ok').length;
@@ -6470,30 +5987,16 @@
       document.querySelectorAll('#rangeTabs button').forEach(b => b.classList.toggle('active', b.getAttribute('data-range') === state.range));
       document.getElementById('flowToggleBtn').classList.toggle('active', state.flowAnim);
       document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
-      document.getElementById('routeRailToggleBtn').classList.toggle('active', state.showRouteRail);
       document.getElementById('targetToggleBtn').classList.toggle('active', state.showPorts);
       syncZoomInput();
 
       updateEditBarUi();
-      renderRouteRail(links);
       renderTopology(links);
 
       const hint = document.getElementById('selectionHint'), clr = document.getElementById('clearSelectionBtn');
       if (state.editMode) {
         hint.textContent = '编辑模式：拖动节点调位置 · 点击节点/连线直接编辑';
         clr.classList.add('hidden');
-      } else if (state.selectedRouteKey) {
-        const route = state.cachedRoutes.find(r => r.key === state.selectedRouteKey);
-        if (route) {
-          const pathLabel = route.nodeIds.map(nid => state.data.nodes[nid]?.name || nid).join(' → ');
-          const rttInfo = route.total !== null ? ` · 端到端全程 ≈ ${route.total.toFixed(1)} ms` : '';
-          hint.textContent = `当前路线：${pathLabel}${rttInfo}`;
-          clr.classList.remove('hidden');
-        } else {
-          state.selectedRouteKey = null;
-          hint.textContent = '单击节点或连线高亮 · 再次点击查看详情';
-          clr.classList.add('hidden');
-        }
       } else if (state.selectedNode && state.data.nodes[state.selectedNode]) {
         hint.textContent = `当前节点：${state.data.nodes[state.selectedNode].name}${state.upstreamSummary}${state.e2eSummary}（再次点击查看详情）`;
         clr.classList.remove('hidden');
@@ -6618,10 +6121,6 @@
             <span style="font-size:12.5px">平滑流线</span>
             <input type="checkbox" id="mCurveChk" ${state.smooth ? 'checked' : ''} />
           </label>
-          <label class="switch-row" style="cursor:pointer">
-            <span style="font-size:12.5px">端到端路线总览</span>
-            <input type="checkbox" id="mRouteRailChk" ${state.showRouteRail ? 'checked' : ''} />
-          </label>
           ${state.isAdmin ? `<label class="switch-row" style="cursor:pointer"><span style="font-size:12.5px">显示 IP 与端口</span><input type="checkbox" id="mPortsChk" ${state.showPorts ? 'checked' : ''} /></label>` : ''}
         </div>
         <div class="mobile-sec">
@@ -6662,12 +6161,6 @@
         state.smooth = e.target.checked;
         document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
         if (state.data) renderTopology(getVisibleLinks());
-      };
-      sb.querySelector('#mRouteRailChk').onchange = e => {
-        state.showRouteRail = e.target.checked;
-        localStorage.setItem('lm_route_rail', state.showRouteRail ? '1' : '0');
-        document.getElementById('routeRailToggleBtn').classList.toggle('active', state.showRouteRail);
-        if (state.data) renderAll();
       };
       const mPortsChk = sb.querySelector('#mPortsChk');
       if (mPortsChk) {
@@ -6964,11 +6457,10 @@
           closeLayoutSettings();
           return;
         }
-        if (!state.editMode && (state.selectedNode || state.selectedLink || state.selectedRouteKey)) {
+        if (!state.editMode && (state.selectedNode || state.selectedLink)) {
           e.preventDefault();
           state.selectedNode = null;
           state.selectedLink = null;
-          state.selectedRouteKey = null;
           renderAll();
         }
       }
@@ -7003,12 +6495,6 @@
       document.getElementById('curveToggleBtn').textContent = state.smooth ? '平滑流线' : '折线模式';
       if (state.data) renderTopology(getVisibleLinks());
     };
-    document.getElementById('routeRailToggleBtn').onclick = () => {
-      state.showRouteRail = !state.showRouteRail;
-      localStorage.setItem('lm_route_rail', state.showRouteRail ? '1' : '0');
-      document.getElementById('routeRailToggleBtn').classList.toggle('active', state.showRouteRail);
-      if (state.data) renderAll();
-    };
     document.getElementById('exportSnapshotBtn').onclick = exportSnapshotHtml;
     document.getElementById('targetToggleBtn').onclick = () => {
       state.showPorts = !state.showPorts;
@@ -7042,7 +6528,7 @@
         else renderTopology(getVisibleLinks());
       }, 120);
     });
-    document.getElementById('clearSelectionBtn').onclick = () => { state.selectedNode = null; state.selectedLink = null; state.selectedRouteKey = null; closeDrawer(); renderAll(); };
+    document.getElementById('clearSelectionBtn').onclick = () => { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); };
     document.getElementById('detailSearch').oninput = e => {
       state.detailQuery = e.target.value;
       clearTimeout(state.searchTimer);
@@ -7077,7 +6563,7 @@
       const { left, top, right, bottom } = detailDialog.getBoundingClientRect();
       if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) closeDrawer();
     };
-    topoSvg.onclick = () => { if (!state.editMode && (state.selectedNode || state.selectedLink || state.selectedRouteKey)) { state.selectedNode = null; state.selectedLink = null; state.selectedRouteKey = null; closeDrawer(); renderAll(); } };
+    topoSvg.onclick = () => { if (!state.editMode && (state.selectedNode || state.selectedLink)) { state.selectedNode = null; state.selectedLink = null; closeDrawer(); renderAll(); } };
 
     // Admin modal bindings (close via top-right button or Esc only — ignore backdrop click)
     document.getElementById('adminBtn').onclick = () => openAdmin('nodes');
@@ -7108,10 +6594,8 @@
       } else {
         state.selectedNode = null;
         state.selectedLink = null;
-        state.selectedRouteKey = null;
         state.hoverNode = null;
         state.hoverLink = null;
-        state.graphFilterNode = null;
       }
       closeDrawer();
       renderAll();
