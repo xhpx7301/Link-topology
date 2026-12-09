@@ -631,6 +631,7 @@ class LinkTopologyTests(unittest.TestCase):
             "topoLayerEdges", "syncKeyedLayer", "EMBEDDED_SNAPSHOT",
             "exportSnapshotHtml", "decodeSnapshotHash", "copySnapshotShareUrl", "buildSanitizedSnapshot",
             "port-handle", "topoLayerWirePreview", "inferNodeProbeHosts", "hoverFocusToggleBtn", "detectedIps", "updateAlertGuide",
+            "inferDefaultLinkChain", "nodeChainNames", "linkGroupHint",
             "drawerChartSvg", "chartCrosshair", "chartTip",
         ):
             self.assertIn(token, html)
@@ -787,6 +788,26 @@ class LinkTopologyTests(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+    def test_reverse_probe_chain_inference_from_bound_vps(self) -> None:
+        topo = {
+            "chains": [
+                {"id": "tunnel", "name": "隧道"},
+                {"id": "direct", "name": "直连"},
+                {"id": "us", "name": "美西"},
+            ],
+            "nodes": {
+                "vps-a": {"id": "vps-a", "name": "A", "chains": ["all", "direct"]},
+                "vps-b": {"id": "vps-b", "name": "B", "chains": ["all", "tunnel", "direct"]},
+                "target-1": {"id": "target-1", "name": "T1", "kind": "target", "chains": ["all"]},
+                "target-2": {"id": "target-2", "name": "T2", "kind": "target", "chains": ["all", "us"]},
+            },
+            "links": [],
+        }
+        self.assertEqual(server._infer_reverse_probe_chain(topo, topo["nodes"]["target-1"], ["vps-a"]), "direct")
+        self.assertEqual(server._infer_reverse_probe_chain(topo, topo["nodes"]["target-1"], ["vps-a", "vps-b"]), "direct")
+        self.assertEqual(server._infer_reverse_probe_chain(topo, topo["nodes"]["target-2"], ["vps-a"]), "us")
+        self.assertEqual(server._infer_reverse_probe_chain(topo, topo["nodes"]["target-1"], []), "tunnel")
 
 
 if __name__ == "__main__":

@@ -415,7 +415,7 @@
     .cselect.inline .cselect-btn { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
     .cselect-btn:hover:not(:disabled), .cselect.open .cselect-btn { border-color: var(--primary); }
     .cselect-btn:disabled { opacity: .6; cursor: default; }
-    .layout-settings-fields .cselect-lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cselect-lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .cselect.open .cselect-btn { box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
     .cselect-btn svg { flex-shrink: 0; color: var(--muted); transition: transform 0.15s ease; }
     .cselect.open .cselect-btn svg { transform: rotate(180deg); color: var(--primary); }
@@ -4121,7 +4121,17 @@
         targetIpv6.disabled = !isTarget || Boolean(family);
         targetIpv6.checked = family ? family === 'IPv6' : domainIpv6;
         const chains = getChains();
-        const first = chains.find(c => form.elements.namedItem(`chain_${c.id}`)?.checked) || chains[0];
+        const checkedBind = [...form.querySelectorAll('[name="bindNodes"]:checked')].map(el => el.value);
+        const bindSets = checkedBind
+          .map(id => new Set((state.data.nodes[id]?.chains || []).filter(c => c !== 'all')))
+          .filter(set => set.size > 0);
+        const sharedBind = bindSets.length
+          ? chains.find(c => bindSets.every(set => set.has(c.id)))
+          : null;
+        const anyBind = bindSets.length
+          ? chains.find(c => bindSets.some(set => set.has(c.id)))
+          : null;
+        const first = chains.find(c => form.elements.namedItem(`chain_${c.id}`)?.checked) || sharedBind || anyBind || chains[0];
         form.querySelector('#nodeTargetChainHint').textContent = first
           ? `${isNew ? '所选 VPS' : '首次关联的 VPS'}会在「${first.name}」分组下各创建一条反向链路。` : '';
       };
@@ -4271,7 +4281,11 @@
     function openAddNodeDrawer() {
       hideSideDrawer();
       state.editingForm = true; state.drawerOpen = true;
-      const defaultChain = state.chain === 'all' ? (getChains()[0]?.id || '') : state.chain;
+      const activeGroup = state.adminOpen ? (state.adminFilters.nodes?.group || 'all') : state.chain;
+      const chainsList = getChains();
+      const defaultChains = activeGroup !== 'all'
+        ? [activeGroup]
+        : (chainsList.length === 1 ? [chainsList[0].id] : []);
       const drawer = document.getElementById('detailDrawer');
       drawer.innerHTML = `
         <div class="drawer-head">
@@ -4299,7 +4313,7 @@
             </div>
             <div class="field">
               <label>所属分组</label>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px;font-size:12px;">${renderChainCheckboxes([defaultChain])}</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px;font-size:12px;">${renderChainCheckboxes(defaultChains)}</div>
             </div>
           </div>
           <label class="switch-row" style="cursor:pointer">
@@ -4514,8 +4528,57 @@
       }).join('');
     }
 
-    function renderLinkEndpoints(nodes, link) {
-      const options = selected => Object.values(nodes).map(n => `
+    function nodeChainNames(node, chains = getChains()) {
+      const byId = new Map(chains.map(c => [c.id, c.name]));
+      return (node?.chains || []).filter(c => c !== 'all' && byId.has(c)).map(c => byId.get(c));
+    }
+
+    function inferDefaultLinkChain(
+      srcId,
+      dstId,
+      nodes,
+      activeGroup = state.chain,
+      chains = getChains(),
+      links = [...(state.data?.links || []), ...(state.data?.pausedReverseLinks || [])],
+    ) {
+      if (!chains.length) return { chainId: '', reason: 'fallback' };
+      const validIds = new Set(chains.map(c => c.id));
+      if (activeGroup && activeGroup !== 'all' && validIds.has(activeGroup)) {
+        return { chainId: activeGroup, reason: 'view' };
+      }
+      const srcChains = new Set((nodes[srcId]?.chains || []).filter(c => c !== 'all' && validIds.has(c)));
+      const dstChains = new Set((nodes[dstId]?.chains || []).filter(c => c !== 'all' && validIds.has(c)));
+      const common = chains.filter(c => srcChains.has(c.id) && dstChains.has(c.id));
+      if (common.length === 1) return { chainId: common[0].id, reason: 'common' };
+      if (common.length > 1) {
+        const commonIds = new Set(common.map(c => c.id));
+        const pairLink = links.find(l =>
+          ((l.src === srcId && l.dst === dstId) || (l.src === dstId && l.dst === srcId)) && commonIds.has(l.chain));
+        return { chainId: pairLink ? pairLink.chain : common[0].id, reason: 'common' };
+      }
+      const srcOnly = chains.filter(c => srcChains.has(c.id));
+      const dstOnly = chains.filter(c => dstChains.has(c.id));
+      if (srcOnly.length && !dstOnly.length) return { chainId: srcOnly[0].id, reason: 'endpoint' };
+      if (dstOnly.length && !srcOnly.length) return { chainId: dstOnly[0].id, reason: 'endpoint' };
+      if (srcOnly.length && dstOnly.length) {
+        const chosen = dstOnly.length < srcOnly.length ? dstOnly[0].id : srcOnly[0].id;
+        return { chainId: chosen, reason: 'endpoint' };
+      }
+      const related = links.find(l =>
+        (l.src === srcId || l.dst === srcId || l.src === dstId || l.dst === dstId) && validIds.has(l.chain));
+      if (related) return { chainId: related.chain, reason: 'endpoint' };
+      return { chainId: chains[0].id, reason: 'fallback' };
+    }
+
+    function renderLinkEndpoints(nodes, link, activeGroup = 'all') {
+      const list = Object.values(nodes);
+      const ordered = (activeGroup && activeGroup !== 'all')
+        ? [
+          ...list.filter(n => (n.chains || []).includes(activeGroup)),
+          ...list.filter(n => !(n.chains || []).includes(activeGroup)),
+        ]
+        : list;
+      const options = selected => ordered.map(n => `
         <option value="${esc(n.id)}" ${n.id === selected ? 'selected' : ''}>${esc(n.name)} (${esc(n.id)})</option>`).join('');
       return `<div class="form-row2">
         <div class="field"><label for="linkSource">源节点（连线起点）</label><select name="src" id="linkSource" class="select">${options(link?.src)}</select></div>
@@ -4565,16 +4628,18 @@
       return out;
     }
 
-    function setupLinkProbeFields(form, nodes, { autoFillHost = false } = {}) {
+    function setupLinkProbeFields(form, nodes, { autoFillHost = false, autoSyncChain = false, activeGroup = state.chain } = {}) {
       const { src, dst, probeNode, probeHost, probeIpv6, probeMode, probePort, probeIcmp, method, chain } = form.elements;
       const addressHint = form.querySelector('#probeHostHint');
       const routeHint = form.querySelector('#probeRouteHint');
       const familyHint = form.querySelector('#probeFamilyHint');
+      const groupHint = form.querySelector('#linkGroupHint');
       const hostList = form.querySelector('#linkProbeHostOptions');
       let domainIpv6 = probeIpv6.checked;
       let tcpPort = Number(probePort.value) > 0 ? probePort.value : '443';
       let lastMode = probeMode.value, lastIpv6 = probeIpv6.checked;
       let lastAutoHost = '';
+      let chainEditedByUser = !autoSyncChain;
       const sync = () => {
         const source = nodes[src.value];
         const destination = nodes[dst.value];
@@ -4630,9 +4695,42 @@
           : probeIpv6.checked
             ? '当前仅使用 IPv6。执行节点需有 IPv6 连通性，域名需有 AAAA 记录，探测失败时不会回退至 IPv4。'
             : '当前使用 IPv4，域名查询 A 记录。开启 IPv6 探测可改用 AAAA 记录。';
+        if (groupHint && source && destination && chain) {
+          const srcNames = nodeChainNames(source);
+          const dstNames = nodeChainNames(destination);
+          const selectedChainId = chain.value;
+          const selectedChainLabel = chainName(selectedChainId);
+          const missing = [];
+          const seenMissing = new Set();
+          for (const ep of [source, destination]) {
+            if (!ep || seenMissing.has(ep.id)) continue;
+            if (selectedChainId && !(ep.chains || []).includes(selectedChainId)) {
+              seenMissing.add(ep.id);
+              missing.push(ep);
+            }
+          }
+          let msg = `节点分组：${source.name}（${srcNames.length ? srcNames.join(' / ') : '未归类子分组'}） · ${destination.name}（${dstNames.length ? dstNames.join(' / ') : '未归类子分组'}）`;
+          if (missing.length) {
+            msg += `；保存后会将${missing.map(n => `「${n.name}」`).join('、')}加入「${selectedChainLabel}」分组。`;
+          } else if (autoSyncChain && !chainEditedByUser && activeGroup === 'all') {
+            const inferred = inferDefaultLinkChain(source.id, destination.id, nodes, activeGroup);
+            if (inferred.chainId === selectedChainId && (inferred.reason === 'common' || inferred.reason === 'endpoint')) {
+              msg += `；已按${inferred.reason === 'common' ? '共同' : '端点'}分组自动匹配「${selectedChainLabel}」。`;
+            }
+          }
+          groupHint.textContent = msg;
+        }
       };
       form.addEventListener('change', e => {
         if (e.target === probeIpv6) domainIpv6 = probeIpv6.checked;
+        if (e.target === chain) chainEditedByUser = true;
+        if ((e.target === src || e.target === dst) && autoSyncChain && !chainEditedByUser && chain) {
+          const inferred = inferDefaultLinkChain(src.value, dst.value, nodes, activeGroup);
+          if (inferred.chainId && chain.value !== inferred.chainId) {
+            chain.value = inferred.chainId;
+            chain._syncCSelect?.();
+          }
+        }
         if ([src, dst, probeNode, probeMode, probePort, probeIpv6, chain].includes(e.target)) sync();
       });
       probeHost.addEventListener('input', sync);
@@ -4779,6 +4877,7 @@
             <div class="field"><label>离线判定超时 (秒)</label><input name="staleSec" type="number" min="60" max="3600" class="input mono" value="${l.staleSec || 180}" required /></div>
             <div class="field"><label>所属链路分组</label><select name="chain" class="select">${chainOpts}</select></div>
           </div>
+          <div id="linkGroupHint" class="field-hint link-probe-hint"></div>
           <label class="switch-row" style="cursor:pointer">
             <div><div style="font-size:13px;font-weight:500">启用企微 + Telegram 告警</div><div class="field-hint">关闭后静音，维护期间不再推送通知</div></div>
             <input type="checkbox" name="alertEnabled" ${l.alertEnabled !== false ? 'checked' : ''} />
@@ -4841,10 +4940,14 @@
       if (nodesArr.length < 2) { showToast('至少需要 2 个节点才能创建链路', 'err'); return; }
       hideSideDrawer();
       state.editingForm = true; state.drawerOpen = true;
-      const defaultChain = state.chain === 'all' ? (getChains()[0]?.id || '') : state.chain;
+      const activeGroup = state.adminOpen ? (state.adminFilters[state.adminTab]?.group || 'all') : state.chain;
+      const endpointDefaults = sourceLink || presetEndpoints || null;
+      const defaultChain = sourceLink?.chain
+        || (endpointDefaults
+          ? inferDefaultLinkChain(endpointDefaults.src, endpointDefaults.dst, nodes, activeGroup).chainId
+          : (activeGroup !== 'all' ? activeGroup : (getChains()[0]?.id || '')));
       const probeNodeOpts = renderProbeNodeOptions(nodesArr, '', sourceLink?.probeNode || '');
       const chainOpts = getChains().map(c => `<option value="${esc(c.id)}" ${defaultChain===c.id?'selected':''}>${esc(c.name)}</option>`).join('');
-      const endpointDefaults = sourceLink || presetEndpoints || null;
       const subtitle = (!sourceLink && presetEndpoints)
         ? `拖线新建：${nodes[presetEndpoints.src]?.name || presetEndpoints.src} → ${nodes[presetEndpoints.dst]?.name || presetEndpoints.dst}`
         : '保存后，执行节点会在下次同步时收到探测任务。';
@@ -4856,7 +4959,7 @@
         </div>
         <form id="addLinkForm" class="form-grid">
           <div class="field"><label for="addLinkId">链路 ID（英文唯一标识）</label><input id="addLinkId" name="id" class="input mono" placeholder="如：ah-us" maxlength="32" autocomplete="off" required pattern="[a-z0-9][a-z0-9_\\-]{1,31}" /></div>
-          ${renderLinkEndpoints(nodes, endpointDefaults)}
+          ${renderLinkEndpoints(nodes, endpointDefaults, activeGroup)}
           <div class="form-row2">
             <div class="field">
               <label for="linkProbeHost">被探测地址（IP 或域名）</label>
@@ -4877,6 +4980,7 @@
               </select>
             </div>
           </div>
+          <div id="linkGroupHint" class="field-hint link-probe-hint"></div>
           <div class="field">
             <label>执行探针节点（从哪台 VPS 发起）</label>
             <select name="probeNode" class="select">${probeNodeOpts}</select>
@@ -4925,7 +5029,11 @@
         </form>
       `;
       const form = document.getElementById('addLinkForm');
-      if (!sourceLink && !presetEndpoints) form.elements.dst.selectedIndex = 1;
+      if (!sourceLink && !presetEndpoints) {
+        form.elements.dst.selectedIndex = 1;
+        const inferred = inferDefaultLinkChain(form.elements.src.value, form.elements.dst.value, nodes, activeGroup);
+        if (inferred.chainId) form.elements.chain.value = inferred.chainId;
+      }
       if (!sourceLink && presetEndpoints) {
         const rawSlug = `${presetEndpoints.src}-${presetEndpoints.dst}`.toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 32);
         const existingIds = new Set([...state.data.links, ...(state.data.pausedReverseLinks || [])].flatMap(l => [l.id, l.probeKey]));
@@ -4942,7 +5050,11 @@
           if (sourceLink[field] != null) form.elements[field].checked = sourceLink[field];
         }
       }
-      setupLinkProbeFields(form, nodes, { autoFillHost: !sourceLink || !sourceLink.probeHost });
+      setupLinkProbeFields(form, nodes, {
+        autoFillHost: !sourceLink || !sourceLink.probeHost,
+        autoSyncChain: !sourceLink,
+        activeGroup,
+      });
       setupLinkAlertModeFields(form);
       drawer.querySelector('#closeDrawerBtn').onclick = closeDrawer;
       drawer.querySelector('#cancelAddLinkBtn').onclick = closeDrawer;

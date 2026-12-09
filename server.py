@@ -394,12 +394,33 @@ def _target_link_settings(node: dict) -> dict:
             "probeIcmp": icmp, "port": "ICMP" if mode == "icmp" else str(port), "method": method}
 
 
+def _infer_reverse_probe_chain(topology: dict, node: dict, vps_ids: list[str]) -> str:
+    chains = topology["chains"]
+    node_chains = set(node.get("chains", []))
+    direct = next((c["id"] for c in chains if c["id"] in node_chains), None)
+    if direct:
+        return direct
+    vps_sets = [
+        {c for c in topology["nodes"][vid].get("chains", []) if c != "all"}
+        for vid in vps_ids if vid in topology["nodes"]
+    ]
+    if vps_sets:
+        common = set.intersection(*vps_sets)
+        shared = next((c["id"] for c in chains if c["id"] in common), None)
+        if shared:
+            return shared
+        union = set.union(*vps_sets)
+        any_vps = next((c["id"] for c in chains if c["id"] in union), None)
+        if any_vps:
+            return any_vps
+    return chains[0]["id"]
+
+
 def _add_reverse_probe_links(topology: dict, node: dict, vps_ids: list[str],
                              warn_ms: int = 220, err_ms: int = 350) -> None:
     if not vps_ids:
         return
-    chain = next((c["id"] for c in topology["chains"] if c["id"] in node["chains"]),
-                 topology["chains"][0]["id"])
+    chain = _infer_reverse_probe_chain(topology, node, vps_ids)
     if chain not in node["chains"]:
         node["chains"].append(chain)
     links = topology["links"]
