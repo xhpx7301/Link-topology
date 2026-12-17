@@ -809,6 +809,172 @@ class LinkTopologyTests(unittest.TestCase):
         self.assertEqual(server._infer_reverse_probe_chain(topo, topo["nodes"]["target-2"], ["vps-a"]), "us")
         self.assertEqual(server._infer_reverse_probe_chain(topo, topo["nodes"]["target-1"], []), "tunnel")
 
+    def test_telegram_mute_one_day_and_recovery_clears_mute(self) -> None:
+        base_now = int(time.time())
+        server.save_config({
+            "domain": "https://link.example.com",
+            "alert": {
+                "enabled": True,
+                "telegram": True,
+                "telegram_bot_token": "12345:test-token",
+                "telegram_chat_ids": ["10001"],
+                "fail_streak": 1,
+                "recover_streak": 1,
+                "cooldown_seconds": 60,
+                "root_cause_min_links": 2,
+                "node_offline_seconds": 0,
+            },
+        })
+        long_link_id = "very-long-source-node-name-to-very-long-destination-node-name-exceeding-64-bytes"
+        with server.TOPO_LOCK:
+            server._save_topology_unlocked(server._normalize_topology({
+                "nodes": {
+                    "src-a": {"name": "阿里CDT A"},
+                    "src-b": {"name": "阿里CDT B"},
+                    "tw-nat": {"name": "台湾 NAT"},
+                },
+                "links": [
+                    {"id": "a-tw", "src": "src-a", "dst": "tw-nat", "alertMode": "consecutive", "alertConsecutiveFailures": 1},
+                    {"id": long_link_id, "src": "src-b", "dst": "tw-nat", "alertMode": "consecutive", "alertConsecutiveFailures": 1},
+                ],
+            }))
+
+        # Verify long alert key stays within Telegram's 64-byte callback_data limit
+        long_token = server._register_tg_callback_key(f"link:{long_link_id}", now=base_now)
+        self.assertLessEqual(len(f"m1d:{long_token}".encode("utf-8")), 64)
+        self.assertEqual(server._resolve_tg_callback_key(long_token), f"link:{long_link_id}")
+
+        tg_calls: list[tuple[str, dict]] = []
+        orig_tg_api = server._telegram_api
+        server._telegram_api = lambda method, payload, acfg, timeout=12: tg_calls.append((method, payload)) or {"ok": True}
+        try:
+            # 1) Root-cause convergence outage fires with inline mute button
+            server.insert_samples([
+                (base_now - 30, "a-tw", 0, None, 3, 3),
+                (base_now - 30, long_link_id, 0, None, 3, 3),
+            ])
+            server._evaluate_alerts()
+            send_msgs = [p for m, p in tg_calls if m == "sendMessage"]
+            self.assertEqual(len(send_msgs), 1)
+            self.assertIn("节点故障收敛告警", send_msgs[0]["text"])
+            btn = send_msgs[0]["reply_markup"]["inline_keyboard"][0][0]
+            self.assertEqual(btn["text"], "🔕 静音 1 天")
+            cb_data = btn["callback_data"]
+            self.assertTrue(cb_data.startswith("m1d:"))
+
+            # 2) Unauthorized chat cannot mute
+            unauth = server._handle_telegram_callback({
+                "id": "cb-unauth",
+                "data": cb_data,
+                "message": {"chat": {"id": 99999}, "message_id": 10},
+            }, now=base_now)
+            self.assertEqual(unauth["reason"], "unauthorized")
+
+            # 3) Authorized user presses "静音 1 天"
+            muted = server._handle_telegram_callback({
+                "id": "cb-mute-1",
+                "data": cb_data,
+                "message": {"chat": {"id": 10001}, "message_id": 10},
+            }, now=base_now)
+            self.assertEqual(muted["action"], "muted")
+            edit_calls = [p for m, p in tg_calls if m == "editMessageReplyMarkup"]
+            self.assertTrue(edit_calls[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].startswith("unm:"))
+
+            # 4) Even after cooldown (backdate last_alert_ts), repeat alert is suppressed while muted
+            with server.DB_LOCK:
+                conn = server.db_connect()
+                conn.execute("UPDATE alert_state SET last_alert_ts = ? WHERE key = 'dst:tw-nat'", (base_now - 3600,))
+                conn.commit()
+                conn.close()
+            server.insert_samples([
+                (base_now - 20, "a-tw", 0, None, 3, 3),
+                (base_now - 20, long_link_id, 0, None, 3, 3),
+            ])
+            server._evaluate_alerts()
+            self.assertEqual(len([p for m, p in tg_calls if m == "sendMessage"]), 1)
+
+            # 5) Unmuting allows periodic alert again; re-muting suppresses again
+            unmute_cb = edit_calls[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+            unmuted = server._handle_telegram_callback({
+                "id": "cb-unmute",
+                "data": unmute_cb,
+                "message": {"chat": {"id": 10001}, "message_id": 10},
+            }, now=base_now)
+            self.assertEqual(unmuted["action"], "unmuted")
+            server.insert_samples([
+                (base_now - 10, "a-tw", 0, None, 3, 3),
+                (base_now - 10, long_link_id, 0, None, 3, 3),
+            ])
+            server._evaluate_alerts()
+            self.assertEqual(len([p for m, p in tg_calls if m == "sendMessage"]), 2)
+
+            server._handle_telegram_callback({
+                "id": "cb-mute-2",
+                "data": cb_data,
+                "message": {"chat": {"id": 10001}, "message_id": 11},
+            }, now=base_now)
+
+            # 5b) After 1 day expires (mute_until <= now) while still down, periodic alerts resume
+            with server.DB_LOCK:
+                conn = server.db_connect()
+                conn.execute("UPDATE alert_state SET last_alert_ts = ?, mute_until = ? WHERE key = 'dst:tw-nat'", (base_now - 86500, base_now - 1))
+                conn.commit()
+                conn.close()
+            server.insert_samples([
+                (base_now - 8, "a-tw", 0, None, 3, 3),
+                (base_now - 8, long_link_id, 0, None, 3, 3),
+            ])
+            server._evaluate_alerts()
+            self.assertEqual(len([p for m, p in tg_calls if m == "sendMessage"]), 3)
+
+            # Re-mute before testing recovery
+            server._handle_telegram_callback({
+                "id": "cb-mute-3",
+                "data": cb_data,
+                "message": {"chat": {"id": 10001}, "message_id": 12},
+            }, now=base_now)
+
+            # 6) Recovery while muted STILL sends recovery notice and clears mute_until
+            server.insert_samples([
+                (base_now - 5, "a-tw", 1, 20.0, 3, 0),
+                (base_now - 5, long_link_id, 1, 20.0, 3, 0),
+            ])
+            server._evaluate_alerts()
+            send_msgs = [p for m, p in tg_calls if m == "sendMessage"]
+            self.assertEqual(len(send_msgs), 4)
+            self.assertIn("节点已恢复连通", send_msgs[-1]["text"])
+            self.assertNotIn("reply_markup", send_msgs[-1])
+
+            with server.DB_LOCK:
+                conn = server.db_connect()
+                row = conn.execute("SELECT status, mute_until FROM alert_state WHERE key = 'dst:tw-nat'").fetchone()
+                conn.close()
+            self.assertEqual(row, ("ok", 0))
+
+            # 7) Clicking old mute button after recovery removes inline keyboard and does not mute
+            stale = server._handle_telegram_callback({
+                "id": "cb-stale",
+                "data": cb_data,
+                "message": {"chat": {"id": 10001}, "message_id": 10},
+            }, now=base_now)
+            self.assertEqual(stale["action"], "already_recovered")
+            self.assertEqual(
+                [p for m, p in tg_calls if m == "editMessageReplyMarkup"][-1]["reply_markup"],
+                {"inline_keyboard": []},
+            )
+
+            # 8) A subsequent outage after recovery alerts immediately without being muted
+            server.insert_samples([
+                (base_now - 1, "a-tw", 0, None, 3, 3),
+                (base_now - 1, long_link_id, 0, None, 3, 3),
+            ])
+            server._evaluate_alerts()
+            send_msgs = [p for m, p in tg_calls if m == "sendMessage"]
+            self.assertEqual(len(send_msgs), 5)
+            self.assertIn("节点故障收敛告警", send_msgs[-1]["text"])
+        finally:
+            server._telegram_api = orig_tg_api
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,6 +38,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -905,7 +906,19 @@ def init_db() -> None:
                     last_level TEXT NOT NULL DEFAULT 'ok',
                     alert_started_ts INTEGER NOT NULL DEFAULT 0,
                     last_sample_ts INTEGER NOT NULL DEFAULT 0,
+                    mute_until INTEGER NOT NULL DEFAULT 0,
                     policy_revision TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE TABLE IF NOT EXISTS tg_callback_keys (
+                    token TEXT PRIMARY KEY,
+                    alert_key TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS app_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS alert_events (
@@ -943,6 +956,10 @@ def init_db() -> None:
                 pass
             try:
                 conn.execute("ALTER TABLE alert_state ADD COLUMN policy_revision TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                conn.execute("ALTER TABLE alert_state ADD COLUMN mute_until INTEGER NOT NULL DEFAULT 0")
             except sqlite3.OperationalError:
                 pass
             conn.commit()
@@ -1141,6 +1158,7 @@ def _delete_alert_state_keys(keys: list[str]) -> None:
         conn = db_connect()
         try:
             conn.executemany("DELETE FROM alert_state WHERE key = ?", [(k,) for k in clean])
+            conn.executemany("DELETE FROM tg_callback_keys WHERE alert_key = ?", [(k,) for k in clean])
             conn.commit()
         finally:
             conn.close()
@@ -1736,6 +1754,122 @@ def compute_topology_payload(range_key: str, is_admin: bool = True, use_cache: b
     return res_adm
 
 
+ALERT_MUTE_SECONDS = 86400
+TG_CALLBACK_RE = re.compile(r"^(m1d|unm):([0-9a-f]{16})$")
+
+
+def _alert_callback_token(alert_key: str) -> str:
+    """Return a short fixed-length token within Telegram's 64-byte callback_data limit."""
+    return hashlib.sha256(alert_key.encode("utf-8")).hexdigest()[:16]
+
+
+def _register_tg_callback_key(alert_key: str, now: int | None = None) -> str:
+    token = _alert_callback_token(alert_key)
+    ts = int(time.time()) if now is None else int(now)
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            conn.execute(
+                """
+                INSERT INTO tg_callback_keys(token, alert_key, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(token) DO UPDATE SET alert_key=excluded.alert_key, updated_at=excluded.updated_at
+                """,
+                (token, alert_key, ts),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return token
+
+
+def _resolve_tg_callback_key(token: str) -> str:
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            row = conn.execute("SELECT alert_key FROM tg_callback_keys WHERE token = ?", (token,)).fetchone()
+            if row:
+                return str(row[0])
+            for (k,) in conn.execute("SELECT key FROM alert_state").fetchall():
+                if _alert_callback_token(str(k)) == token:
+                    return str(k)
+            return ""
+        finally:
+            conn.close()
+
+
+def _meta_get(key: str, default: str = "") -> str:
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            row = conn.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
+            return str(row[0]) if row else default
+        finally:
+            conn.close()
+
+
+def _meta_set(key: str, value: str) -> None:
+    with DB_LOCK:
+        conn = db_connect()
+        try:
+            conn.execute(
+                "INSERT INTO app_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def _telegram_api(method: str, payload: dict, acfg: dict, timeout: int = 12) -> dict:
+    token, _, api_base = _resolve_telegram_creds(acfg)
+    if not token:
+        raise ValueError("Telegram Bot Token 未配置")
+    url = f"{api_base}/bot{token}/{method}"
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=raw, headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _tg_mute_keyboard(token: str, mute_until: int = 0) -> dict:
+    if mute_until > 0:
+        until_str = dt.datetime.fromtimestamp(mute_until, CST).strftime("%m-%d %H:%M")
+        return {"inline_keyboard": [[{"text": f"🔔 已静音至 {until_str} · 点击取消", "callback_data": f"unm:{token}"}]]}
+    return {"inline_keyboard": [[{"text": "🔕 静音 1 天", "callback_data": f"m1d:{token}"}]]}
+
+
+def _answer_tg_callback(callback_id: str, text: str, acfg: dict, show_alert: bool = False) -> None:
+    if not callback_id:
+        return
+    try:
+        _telegram_api(
+            "answerCallbackQuery",
+            {"callback_query_id": callback_id, "text": text, "show_alert": show_alert},
+            acfg,
+            timeout=10,
+        )
+    except Exception as exc:
+        print(f"[tg-poller] answerCallbackQuery error: {exc}", flush=True)
+
+
+def _edit_tg_reply_markup(chat_id: str, message_id: int | None, reply_markup: dict, acfg: dict) -> None:
+    if not chat_id or not message_id:
+        return
+    try:
+        _telegram_api(
+            "editMessageReplyMarkup",
+            {"chat_id": chat_id, "message_id": int(message_id), "reply_markup": reply_markup},
+            acfg,
+            timeout=10,
+        )
+    except urllib.error.HTTPError as exc:
+        # Ignore benign 400 errors when markup is already identical or message is too old/deleted.
+        if exc.code != 400:
+            print(f"[tg-poller] editMessageReplyMarkup HTTP {exc.code}", flush=True)
+    except Exception as exc:
+        print(f"[tg-poller] editMessageReplyMarkup error: {exc}", flush=True)
+
+
 def _resolve_telegram_creds(acfg: dict) -> tuple[str, list, str]:
     token = str(acfg.get("telegram_bot_token", "")).strip()
     chat_ids = [str(x).strip() for x in (acfg.get("telegram_chat_ids") or []) if str(x).strip()]
@@ -1745,24 +1879,23 @@ def _resolve_telegram_creds(acfg: dict) -> tuple[str, list, str]:
     return token, chat_ids, api_base
 
 
-def _send_telegram(html_msg: str, acfg: dict) -> tuple[bool, str]:
-    token, chat_ids, api_base = _resolve_telegram_creds(acfg)
+def _send_telegram(html_msg: str, acfg: dict, reply_markup: dict | None = None) -> tuple[bool, str]:
+    token, chat_ids, _ = _resolve_telegram_creds(acfg)
     if not token or not chat_ids:
         return False, "Telegram Bot Token 或 Chat IDs 未配置"
 
-    url = f"{api_base}/bot{token}/sendMessage"
     for cid in chat_ids:
-        payload = json.dumps({
+        payload: dict = {
             "chat_id": cid,
             "text": html_msg,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
-        }).encode("utf-8")
-        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-            if not body.get("ok"):
-                return False, f"chat {cid}: {body}"
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        body = _telegram_api("sendMessage", payload, acfg, timeout=12)
+        if not body.get("ok"):
+            return False, f"chat {cid}: {body}"
     return True, "ok"
 
 
@@ -1880,6 +2013,7 @@ def dispatch_alert(
     force: bool = False,
     channel: str = "all",
     dash_url: str = "",
+    alert_key: str = "",
 ) -> dict:
     cfg = get_config()
     acfg = cfg.get("alert", {})
@@ -1911,7 +2045,8 @@ def dispatch_alert(
 
     if want_tg:
         try:
-            ok, msg = _send_telegram(html_msg, acfg)
+            reply_markup = _tg_mute_keyboard(_register_tg_callback_key(alert_key)) if alert_key else None
+            ok, msg = _send_telegram(html_msg, acfg, reply_markup=reply_markup)
             results["telegram"] = {"ok": ok, "msg": msg}
             if not ok:
                 print(f"[alert] telegram: {msg}", flush=True)
@@ -2131,11 +2266,11 @@ def _evaluate_alerts() -> None:
                     sample_ts = int(info.get("sample_ts") or 0)
                     revision = info.get("policy_revision", "")
                     row = conn.execute(
-                        "SELECT status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts, last_sample_ts, policy_revision FROM alert_state WHERE key = ?",
+                        "SELECT status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts, last_sample_ts, mute_until, policy_revision FROM alert_state WHERE key = ?",
                         (key,),
                     ).fetchone()
-                    status, bad_s, ok_s, last_ts, last_lvl, started_ts, prev_sample_ts = (
-                        row[:-1] if row and row[-1] == revision else ("ok", 0, 0, 0, "ok", 0, info.get("policy_since", 0))
+                    status, bad_s, ok_s, last_ts, last_lvl, started_ts, prev_sample_ts, mute_until = (
+                        row[:-1] if row and row[-1] == revision else ("ok", 0, 0, 0, "ok", 0, info.get("policy_since", 0), 0)
                     )
                     if sample_ts <= prev_sample_ts:
                         continue
@@ -2145,17 +2280,22 @@ def _evaluate_alerts() -> None:
                         ok_s = 0
                         req_fail = int(info.get("req_fail", fail_streak_req))
                         should_notify = False
+                        if mute_until and mute_until <= now:
+                            mute_until = 0
+                        is_muted = mute_until > now
                         if status == "ok" and bad_s >= req_fail:
                             status = "alerting"
                             started_ts = now
+                            mute_until = 0
                             should_notify = True
                         elif status == "alerting":
                             if not started_ts:
                                 started_ts = last_ts or now
-                            if lvl == "error" and last_lvl == "warning":
-                                should_notify = True
-                            elif (now - last_ts) >= cooldown:
-                                should_notify = True
+                            if not is_muted:
+                                if lvl == "error" and last_lvl == "warning":
+                                    should_notify = True
+                                elif (now - last_ts) >= cooldown:
+                                    should_notify = True
                         if should_notify:
                             last_ts = now
                             last_lvl = lvl
@@ -2171,6 +2311,7 @@ def _evaluate_alerts() -> None:
                                 ok_s = 0
                                 last_lvl = "ok"
                                 started_ts = 0
+                                mute_until = 0
                                 rec_fields = list(info["recover_fields"])
                                 if dur > 0:
                                     rec_fields.insert(-1, ("⏳", "故障持续", _fmt_duration(dur), True))
@@ -2178,8 +2319,8 @@ def _evaluate_alerts() -> None:
 
                     conn.execute(
                         """
-                        INSERT INTO alert_state(key, status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts, last_sample_ts, policy_revision)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO alert_state(key, status, bad_streak, ok_streak, last_alert_ts, last_level, alert_started_ts, last_sample_ts, mute_until, policy_revision)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(key) DO UPDATE SET
                             status=excluded.status,
                             bad_streak=excluded.bad_streak,
@@ -2188,9 +2329,10 @@ def _evaluate_alerts() -> None:
                             last_level=excluded.last_level,
                             alert_started_ts=excluded.alert_started_ts,
                             last_sample_ts=excluded.last_sample_ts,
+                            mute_until=excluded.mute_until,
                             policy_revision=excluded.policy_revision
                         """,
-                        (key, status, bad_s, ok_s, last_ts, last_lvl, started_ts, sample_ts, revision),
+                        (key, status, bad_s, ok_s, last_ts, last_lvl, started_ts, sample_ts, mute_until, revision),
                     )
                 conn.commit()
             finally:
@@ -2199,9 +2341,83 @@ def _evaluate_alerts() -> None:
         for title, fields, ev_lvl, ev_key, dur in notifications:
             _, _, compact = format_alert_messages(title, fields, dash_url)
             log_alert_event(ev_lvl, ev_key, title, compact, dur)
-            dispatch_alert(title, fields, dash_url=dash_url)
+            dispatch_alert(
+                title,
+                fields,
+                dash_url=dash_url,
+                alert_key=(ev_key if ev_lvl in ("warning", "error") else ""),
+            )
     finally:
         ALERT_LOCK.release()
+
+
+def _handle_telegram_callback(cq: dict, acfg: dict | None = None, now: int | None = None) -> dict:
+    """Process a Telegram inline button callback (mute 1 day / unmute) for an active alert."""
+    if acfg is None:
+        acfg = get_config().get("alert", {})
+    callback_id = str(cq.get("id") or "")
+    data = str(cq.get("data") or "").strip()
+    msg = cq.get("message") or {}
+    chat_id = str((msg.get("chat") or {}).get("id") or "").strip()
+    message_id = msg.get("message_id")
+    _, allowed_chats, _ = _resolve_telegram_creds(acfg)
+
+    if not chat_id or chat_id not in allowed_chats:
+        _answer_tg_callback(callback_id, "⛔ 未授权操作", acfg, show_alert=True)
+        return {"ok": False, "reason": "unauthorized"}
+
+    m = TG_CALLBACK_RE.match(data)
+    if not m:
+        _answer_tg_callback(callback_id, "⚠️ 无效操作", acfg)
+        return {"ok": False, "reason": "invalid_data"}
+
+    action, token = m.group(1), m.group(2)
+    alert_key = _resolve_tg_callback_key(token)
+    if not alert_key:
+        _answer_tg_callback(callback_id, "✅ 该告警记录已恢复或已清理", acfg)
+        _edit_tg_reply_markup(chat_id, message_id, {"inline_keyboard": []}, acfg)
+        return {"ok": False, "reason": "unknown_key"}
+
+    ts = int(time.time()) if now is None else int(now)
+    cb_answer: tuple[str, bool] | None = None
+    markup_update: dict | None = None
+    event_to_log: tuple[str, str, str, str] | None = None
+    result: dict
+    with ALERT_LOCK:
+        with DB_LOCK:
+            conn = db_connect()
+            try:
+                row = conn.execute("SELECT status, mute_until FROM alert_state WHERE key = ?", (alert_key,)).fetchone()
+                if not row or row[0] != "alerting":
+                    cb_answer = ("✅ 该告警已恢复，无需静音" if action == "m1d" else "✅ 该告警已恢复", False)
+                    markup_update = {"inline_keyboard": []}
+                    result = {"ok": True, "action": "already_recovered", "alert_key": alert_key}
+                elif action == "m1d":
+                    mute_until = ts + ALERT_MUTE_SECONDS
+                    conn.execute("UPDATE alert_state SET mute_until = ? WHERE key = ?", (mute_until, alert_key))
+                    conn.commit()
+                    until_str = dt.datetime.fromtimestamp(mute_until, CST).strftime("%m-%d %H:%M")
+                    cb_answer = (f"🔕 已静音 1 天（至 {until_str}），恢复后自动解除", False)
+                    markup_update = _tg_mute_keyboard(token, mute_until)
+                    event_to_log = ("info", alert_key, "🔕 Telegram 静音告警 1 天", f"对象: {alert_key} | 静音至: {until_str} (UTC+8)")
+                    result = {"ok": True, "action": "muted", "alert_key": alert_key, "mute_until": mute_until}
+                else:
+                    conn.execute("UPDATE alert_state SET mute_until = 0 WHERE key = ?", (alert_key,))
+                    conn.commit()
+                    cb_answer = ("🔔 已取消静音，将按策略继续告警", False)
+                    markup_update = _tg_mute_keyboard(token, 0)
+                    event_to_log = ("info", alert_key, "🔔 Telegram 取消告警静音", f"对象: {alert_key}")
+                    result = {"ok": True, "action": "unmuted", "alert_key": alert_key}
+            finally:
+                conn.close()
+
+    if cb_answer is not None:
+        _answer_tg_callback(callback_id, cb_answer[0], acfg, show_alert=cb_answer[1])
+    if markup_update is not None:
+        _edit_tg_reply_markup(chat_id, message_id, markup_update, acfg)
+    if event_to_log is not None:
+        log_alert_event(*event_to_log)
+    return result
 
 
 # ---- Manual & Scheduled Hot Backup Engine ----
@@ -3800,6 +4016,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     try:
                         conn.execute("UPDATE alert_state SET key = ? WHERE key = ?", (f"dst:{new_id}", f"dst:{nid}"))
                         conn.execute("UPDATE alert_state SET key = ? WHERE key = ?", (f"probe:{new_id}", f"probe:{nid}"))
+                        conn.execute("UPDATE tg_callback_keys SET alert_key = ? WHERE alert_key = ?", (f"dst:{new_id}", f"dst:{nid}"))
+                        conn.execute("UPDATE tg_callback_keys SET alert_key = ? WHERE alert_key = ?", (f"probe:{new_id}", f"probe:{nid}"))
                         conn.commit()
                     finally:
                         conn.close()
@@ -4262,6 +4480,64 @@ def alert_watchdog_loop() -> None:
             print(f"[alert-watchdog] error: {exc}", flush=True)
 
 
+def telegram_poller_loop() -> None:
+    """Long-poll Telegram Bot callback_query updates for inline alert mute buttons."""
+    last_token = ""
+    conflict_logged = False
+    try:
+        offset = int(_meta_get("tg_update_offset", "0") or 0)
+    except (ValueError, TypeError):
+        offset = 0
+
+    while True:
+        try:
+            cfg = get_config()
+            acfg = cfg.get("alert", {})
+            if not acfg.get("enabled", True) or not acfg.get("telegram", False):
+                time.sleep(5)
+                continue
+            token, chat_ids, _ = _resolve_telegram_creds(acfg)
+            if not token or not chat_ids:
+                time.sleep(5)
+                continue
+            if token != last_token:
+                last_token = token
+                conflict_logged = False
+
+            resp = _telegram_api(
+                "getUpdates",
+                {"offset": offset, "timeout": 25, "allowed_updates": ["callback_query"]},
+                acfg,
+                timeout=35,
+            )
+            conflict_logged = False
+            updates = resp.get("result") or []
+            if updates:
+                for upd in updates:
+                    upd_id = int(upd.get("update_id") or 0)
+                    if upd_id >= offset:
+                        offset = upd_id + 1
+                    cq = upd.get("callback_query")
+                    if isinstance(cq, dict):
+                        try:
+                            _handle_telegram_callback(cq, acfg)
+                        except Exception as exc:
+                            print(f"[tg-poller] callback error: {exc}", flush=True)
+                _meta_set("tg_update_offset", str(offset))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 409:
+                if not conflict_logged:
+                    print("[tg-poller] getUpdates 409 conflict (webhook or another poller active), backing off", flush=True)
+                    conflict_logged = True
+                time.sleep(30)
+            else:
+                print(f"[tg-poller] HTTP {exc.code}: {exc.reason}", flush=True)
+                time.sleep(5)
+        except Exception as exc:
+            print(f"[tg-poller] error: {exc}", flush=True)
+            time.sleep(5)
+
+
 def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "--test-alert":
         cfg = load_config()
@@ -4280,6 +4556,7 @@ def main() -> None:
     threading.Thread(target=prune_loop, daemon=True).start()
     threading.Thread(target=backup_loop, daemon=True).start()
     threading.Thread(target=alert_watchdog_loop, daemon=True).start()
+    threading.Thread(target=telegram_poller_loop, daemon=True).start()
     listen_host = cfg.get("listen_host", "127.0.0.1")
     listen_port = int(cfg.get("listen_port", 18860))
     server = ThreadedHTTPServer((listen_host, listen_port), Handler)
